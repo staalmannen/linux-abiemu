@@ -123,6 +123,8 @@ struct abi_personality {
 	int  (*decode)(struct abi_ctx *ctx);
 	void (*set_result)(struct abi_ctx *ctx, long ret);
 	void (*fork_child)(struct abi_ctx *parent, struct pt_regs *child);
+	/* the same moment, with the new task (atomic context) */
+	void (*fork_task)(struct abi_ctx *parent, struct task_struct *child);
 	int  (*probe_elf)(struct linux_binprm *bprm, const struct elfhdr *eh);
 	int  (*load_binary)(struct linux_binprm *bprm);
 	void (*exec_setup)(struct pt_regs *regs);

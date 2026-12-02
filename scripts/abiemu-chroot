@@ -53,7 +53,10 @@ if [ "$OS" = plan9 ]; then
 	mounted "$ROOT/dev/draw" || mount -t p9draw none "$ROOT/dev/draw"
 	ln -sf p9mouse "$ROOT/dev/mouse"
 	ln -sf p9cursor "$ROOT/dev/cursor"
-	ln -sf tty "$ROOT/dev/cons"
+	[ -e "$ROOT/dev/cons" ] || ln -sf tty "$ROOT/dev/cons"
+	for f in bintime time pid ppid user hostowner sysname cputime osversion; do
+		ln -sf p9$f "$ROOT/dev/$f"
+	done
 	echo "${USER:-glenda}" > "$ROOT/env/user"
 	[ $# -gt 0 ] || set -- /bin/rc
 else

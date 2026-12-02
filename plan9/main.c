@@ -153,15 +153,57 @@ static void p9_exitmsg_flush(void)
 /*
  * Calling convention
  */
+/*
+ * Argument types.  On Plan 9 amd64 only pointers and vlongs are 64 bit;
+ * int, long and their unsigned forms are 32 bit, and the upper half of
+ * their stack slot is garbage.  p: pointer, v: vlong, i: int/long
+ * (sign extended), u: uint/ulong (zero extended).
+ */
+static const char *const p9_argtypes[] = {
+	[PLAN9_SYS__errstr] = "p",	[PLAN9_SYS_bind] = "ppi",
+	[PLAN9_SYS_chdir] = "p",	[PLAN9_SYS_close] = "i",
+	[PLAN9_SYS_dup] = "ii",		[PLAN9_SYS_alarm] = "u",
+	[PLAN9_SYS_exec] = "pp",	[PLAN9_SYS_exits] = "p",
+	[PLAN9_SYS_fauth] = "ip",	[PLAN9_SYS__fstat] = "ip",
+	[PLAN9_SYS_segbrk] = "pp",	[PLAN9_SYS_open] = "pi",
+	[PLAN9_SYS__read] = "ipi",	[PLAN9_SYS_oseek] = "iii",
+	[PLAN9_SYS_sleep] = "i",	[PLAN9_SYS__stat] = "pp",
+	[PLAN9_SYS_rfork] = "i",	[PLAN9_SYS__write] = "ipi",
+	[PLAN9_SYS_pipe] = "p",		[PLAN9_SYS_create] = "piu",
+	[PLAN9_SYS_fd2path] = "ipi",	[PLAN9_SYS_brk_] = "p",
+	[PLAN9_SYS_remove] = "p",	[PLAN9_SYS_notify] = "p",
+	[PLAN9_SYS_noted] = "i",	[PLAN9_SYS_segattach] = "ippu",
+	[PLAN9_SYS_segdetach] = "p",	[PLAN9_SYS_segfree] = "pu",
+	[PLAN9_SYS_segflush] = "pu",	[PLAN9_SYS_rendezvous] = "pp",
+	[PLAN9_SYS_unmount] = "pp",	[PLAN9_SYS__wait] = "p",
+	[PLAN9_SYS_semacquire] = "pi",	[PLAN9_SYS_semrelease] = "pi",
+	[PLAN9_SYS_seek] = "pivi",	[PLAN9_SYS_fversion] = "iipi",
+	[PLAN9_SYS_errstr] = "pu",	[PLAN9_SYS_stat] = "ppi",
+	[PLAN9_SYS_fstat] = "ipi",	[PLAN9_SYS_wstat] = "ppi",
+	[PLAN9_SYS_fwstat] = "ipi",	[PLAN9_SYS_mount] = "iipip",
+	[PLAN9_SYS_await] = "pi",	[PLAN9_SYS_pread] = "ipiv",
+	[PLAN9_SYS_pwrite] = "ipiv",	[PLAN9_SYS_tsemacquire] = "pu",
+};
+
 static int p9_decode(struct abi_ctx *ctx)
 {
 	unsigned long __user *ap = (unsigned long __user *)(ctx->regs->sp + 8);
+	const char *types = NULL;
 	int i;
 
 	ctx->nr = ctx->regs->bp;
-	for (i = 0; i < 6; i++)
+	if (ctx->nr < ARRAY_SIZE(p9_argtypes))
+		types = p9_argtypes[ctx->nr];
+	for (i = 0; i < 6; i++) {
 		if (get_user(ctx->args[i], ap + i))
 			ctx->args[i] = 0;
+		if (!types || !types[0] || i >= strlen(types))
+			continue;
+		if (types[i] == 'i')
+			ctx->args[i] = (long)(s32)ctx->args[i];
+		else if (types[i] == 'u')
+			ctx->args[i] = (u32)ctx->args[i];
+	}
 	return 0;
 }
 
@@ -194,6 +236,14 @@ static void p9_fork_return(struct pt_regs *regs)
 	u32 pid = task_tgid_vnr(current);
 
 	put_user(pid, (u32 __user *)(P9_TOS + P9_TOS_PID));
+	p9_mem_fork_return();
+}
+
+/* ctx->priv[5] is set by rfork when the child must not share memory */
+static void p9_fork_task(struct abi_ctx *parent, struct task_struct *child)
+{
+	if (parent->priv[5])
+		p9_mem_fork_task(child);
 }
 
 /*
@@ -341,6 +391,7 @@ static struct abi_personality plan9_personality = {
 	.set_result	= p9_set_result,
 	.fork_child	= p9_fork_child,
 	.fork_return	= p9_fork_return,
+	.fork_task	= p9_fork_task,
 	.load_binary	= p9_load_binary,
 	.exec_setup	= p9_exec_setup,
 	.sig_deliver	= p9_sig_deliver,
@@ -348,13 +399,22 @@ static struct abi_personality plan9_personality = {
 
 static int __init abi_plan9_init(void)
 {
+	int err;
+
 	plan9_personality.nsysent = plan9_nsysent;
-	return abi_register_personality(&plan9_personality);
+	err = p9_devcons_init();
+	if (err)
+		return err;
+	err = abi_register_personality(&plan9_personality);
+	if (err)
+		p9_devcons_exit();
+	return err;
 }
 
 static void __exit abi_plan9_exit(void)
 {
 	abi_unregister_personality(&plan9_personality);
+	p9_devcons_exit();
 	p9_exitmsg_flush();
 }
 

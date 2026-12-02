@@ -2,4 +2,4 @@
 ccflags-y := -I$(src)/../include
 
 obj-m := abi_plan9.o
-abi_plan9-y := main.o sys.o dir.o note.o
+abi_plan9-y := main.o sys.o dir.o note.o devcons.o mem.o

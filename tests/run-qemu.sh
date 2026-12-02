@@ -14,6 +14,8 @@
 #   KERNEL  kernel image (default /boot/vmlinuz-$KVER)
 #   BUSYBOX static busybox binary (default: from $PATH)
 #   QEMU_OPTS  extra QEMU options, e.g. "-enable-kvm"
+#   KMODS      kernel modules of $KVER to add, loaded in order before the
+#              script runs (e.g. "netfs 9pnet 9pnet_fd 9p")
 #   APPEND     extra kernel command line, e.g. "vga=0x318" for a frame buffer
 set -e
 
@@ -40,6 +42,18 @@ mkdir -p $R/bin $R/mod $R/t $R/proc $R/sys $R/dev $R/tmp $R/roots
 
 cp "$BUSYBOX" $R/bin/busybox
 for m in "$TOP"/*/*.ko; do cp "$m" $R/mod/; done
+mkdir -p $R/kmod
+for k in $KMODS; do
+	f=$(find /lib/modules/$KVER -name "$k.ko*" | head -1)
+	[ -n "$f" ] || { echo "no module $k" >&2; exit 1; }
+	case $f in
+	*.zst) zstd -dq "$f" -o $R/kmod/$k.ko ;;
+	*.xz) xz -dc "$f" > $R/kmod/$k.ko ;;
+	*.gz) gzip -dc "$f" > $R/kmod/$k.ko ;;
+	*) cp "$f" $R/kmod/$k.ko ;;
+	esac
+done
+echo "$KMODS" > $R/kmod/order
 cp "$SCRIPT" $R/t/run.sh
 for f in "$@"; do cp -a "$f" $R/t/; done
 for r in $ROOTS; do
@@ -55,6 +69,7 @@ mount -t proc proc /proc
 mount -t sysfs sys /sys
 mount -t devtmpfs dev /dev
 echo "=== guest $(uname -r) ==="
+for k in $(cat /kmod/order); do insmod /kmod/$k.ko; done
 . /t/env; export P9_SCREENSHOT; sh /t/run.sh
 echo "=== guest exit status $? ==="
 poweroff -f

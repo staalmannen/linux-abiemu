@@ -361,8 +361,16 @@ static long p9_sys_rfork(struct abi_ctx *ctx)
 		return abi_native1(ctx, __NR_unshare, cf);
 	}
 
-	if (flags & RFMEM)
-		pr_info_once("abiemu: plan9: rfork(RFMEM) is emulated without sharing memory\n");
+	/* RFMEM: share data and heap, but not the stack (see mem.c) */
+	ctx->priv[5] = 0;
+	if (flags & RFMEM) {
+		int err = p9_mem_share();
+
+		if (err)
+			return err;
+	} else if (p9_mem_shared()) {
+		ctx->priv[5] = 1;	/* the child gets a private copy */
+	}
 	cf = (flags & RFNOWAIT) ? 0 : SIGCHLD;
 	if (!(flags & (RFFDG | RFCFDG)))
 		cf |= CLONE_FILES;
@@ -477,6 +485,10 @@ static long p9_brk_post(struct abi_ctx *ctx, long ret)
 
 static long p9_sys_brk(struct abi_ctx *ctx)
 {
+	long ret = p9_mem_brk(ctx->args[0]);
+
+	if (ret != -ENOENT)
+		return ret;
 	ctx->post = p9_brk_post;
 	return abi_native1(ctx, __NR_brk, PAGE_ALIGN(ctx->args[0]));
 }
@@ -604,9 +616,10 @@ static long p9_sys_rendezvous(struct abi_ctx *ctx)
 static DEFINE_MUTEX(p9_sem_lock);
 static DECLARE_WAIT_QUEUE_HEAD(p9_sem_wq);
 
-static int p9_sem_try(long __user *addr)
+/* Plan 9 semaphores are longs: 32 bit */
+static int p9_sem_try(s32 __user *addr)
 {
-	long v;
+	s32 v;
 	int ret = 0;
 
 	mutex_lock(&p9_sem_lock);
@@ -621,7 +634,7 @@ static int p9_sem_try(long __user *addr)
 /* semacquire(long *addr, int block) / tsemacquire(long *addr, ulong ms) */
 static long p9_semacquire(struct abi_ctx *ctx, bool block, long timeout)
 {
-	long __user *addr = (long __user *)ctx->args[0];
+	s32 __user *addr = (s32 __user *)ctx->args[0];
 	long ret;
 
 	for (;;) {
@@ -650,17 +663,18 @@ static long p9_sys_tsemacquire(struct abi_ctx *ctx)
 	return p9_semacquire(ctx, true, msecs_to_jiffies(ctx->args[1]) ?: 1);
 }
 
-/* semrelease(long *addr, long count) */
+/* semrelease(long *addr, long count): long is 32 bit */
 static long p9_sys_semrelease(struct abi_ctx *ctx)
 {
-	long __user *addr = (long __user *)ctx->args[0];
-	long v, ret;
+	s32 __user *addr = (s32 __user *)ctx->args[0];
+	s32 v;
+	long ret;
 
 	mutex_lock(&p9_sem_lock);
 	ret = get_user(v, addr) ? -EFAULT : 0;
 	if (!ret)
-		ret = put_user(v + (long)ctx->args[1], addr) ? -EFAULT :
-		      v + (long)ctx->args[1];
+		ret = put_user(v + (s32)ctx->args[1], addr) ? -EFAULT :
+		      v + (s32)ctx->args[1];
 	mutex_unlock(&p9_sem_lock);
 	wake_up_all(&p9_sem_wq);
 	return ret;
