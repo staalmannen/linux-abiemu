@@ -18,6 +18,7 @@
 #include <asm/unistd.h>
 #include <asm/prctl.h>
 #include <asm/ioctls.h>
+#include <linux/futex.h>
 
 #include "openbsd.h"
 
@@ -188,6 +189,59 @@ static long openbsd_sys_seteuid(struct abi_ctx *ctx)
 static long openbsd_sys_setegid(struct abi_ctx *ctx)
 {
 	return abi_native3(ctx, __NR_setresgid, -1, ctx->args[0], -1);
+}
+
+/*
+ * Threads
+ */
+
+/* __tfork(const struct __tfork *param, size_t psize): { tcb, tid, stack } */
+long openbsd_sys_tfork(struct abi_ctx *ctx)
+{
+	struct { u64 tcb, tid, stack; } p = { };
+
+	if (ctx->args[1] < sizeof(p))
+		return -EINVAL;
+	if (copy_from_user(&p, (void __user *)ctx->args[0], sizeof(p)))
+		return -EFAULT;
+	/*
+	 * The child returns 0 from the call on the new stack; the tid is
+	 * stored for both and cleared with a futex wakeup at exit, which
+	 * is what __threxit() and pthread_join() rely on.
+	 */
+	return abi_bsd_clone_thread(ctx, 0, 0, p.stack, p.tcb, p.tid, p.tid,
+				    true);
+}
+
+/* __threxit(pid_t *notdead) */
+long openbsd_sys_threxit(struct abi_ctx *ctx)
+{
+	if (ctx->args[0])
+		put_user(0, (s32 __user *)ctx->args[0]);
+	return abi_native1(ctx, __NR_exit, 0);
+}
+
+/*
+ * futex(volatile uint32_t *p, int op, int val, const struct timespec *t,
+ *	 volatile uint32_t *g): WAIT 1, WAKE 2, REQUEUE 3, PRIVATE 128
+ */
+long openbsd_sys_futex(struct abi_ctx *ctx)
+{
+	int priv = ctx->args[1] & 128;
+
+	switch (ctx->args[1] & 127) {
+	case 1:
+		return abi_futex_wait(ctx, ctx->args[0], ctx->args[2],
+				      ctx->args[3], 0, false);
+	case 2:
+		return abi_native3(ctx, __NR_futex, ctx->args[0],
+				   FUTEX_WAKE | priv, ctx->args[2]);
+	case 3:	/* wake val, requeue up to (int)timeout onto g */
+		return abi_native5(ctx, __NR_futex, ctx->args[0],
+				   FUTEX_REQUEUE | priv, ctx->args[2],
+				   ctx->args[3], ctx->args[4]);
+	}
+	return -ENOSYS;
 }
 
 /*
@@ -412,6 +466,9 @@ const struct abi_sysent openbsd_sysent[] = {
 	S(__get_tcb)	= ABI_EMUL("__get_tcb", 0, openbsd_sys_get_tcb),
 	S(getentropy)	= ABI_EMUL("getentropy", 2, openbsd_sys_getentropy),
 	S(kbind)	= ABI_EMUL("kbind", 3, openbsd_sys_kbind),
+	S(__tfork)	= ABI_EMUL("__tfork", 2, openbsd_sys_tfork),
+	S(__threxit)	= ABI_EMUL("__threxit", 1, openbsd_sys_threxit),
+	S(futex)	= ABI_EMUL("futex", 5, openbsd_sys_futex),
 	/* security features with nothing to enforce here */
 	S(pledge)	= ABI_EMUL("pledge", 2, bsd_sys_zero),
 	S(unveil)	= ABI_EMUL("unveil", 2, bsd_sys_zero),
@@ -430,6 +487,11 @@ const struct abi_sysent openbsd_sysent[] = {
 	S(sigpending)	= ABI_EMUL("sigpending", 0, openbsd_sys_sigpending),
 	S(sigaltstack)	= ABI_EMUL("sigaltstack", 2, bsd_sys_sigaltstack),
 	S(sigreturn)	= ABI_EMUL("sigreturn", 1, openbsd_sys_sigreturn),
+
+	/* sockets */
+	S(socket)	= ABI_EMUL("socket", 3, bsd_sys_socket),
+	S(accept4)	= ABI_EMUL("accept4", 4, bsd_sys_accept4),
+	BSD_SOCKET_SYSENT(OPENBSD_SYS_),
 
 	/* files */
 	S(read)		= ABI_PASS("read", 3, __NR_read),
@@ -487,6 +549,7 @@ const struct abi_sysent openbsd_sysent[] = {
 	S(lchown)	= ABI_PASS("lchown", 3, __NR_lchown),
 	S(fchown)	= ABI_PASS("fchown", 3, __NR_fchown),
 	S(fchownat)	= ABI_EMUL("fchownat", 5, bsd_sys_fchownat),
+	S(futimens)	= ABI_EMUL("futimens", 2, bsd_sys_futimens),
 	S(utimensat)	= ABI_EMUL("utimensat", 4, bsd_sys_utimensat),
 	S(utimes)	= ABI_PASS("utimes", 2, __NR_utimes),
 	S(chflags)	= ABI_EMUL("chflags", 2, bsd_sys_zero),

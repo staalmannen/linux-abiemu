@@ -396,32 +396,6 @@ static long freebsd_sys_thr_self(struct abi_ctx *ctx)
 			(long __user *)ctx->args[0]) ? -EFAULT : 0;
 }
 
-/* thr_exit(long *state) */
-static long freebsd_sys_thr_exit(struct abi_ctx *ctx)
-{
-	if (ctx->args[0])
-		put_user(1L, (long __user *)ctx->args[0]);
-	return abi_native1(ctx, __NR_exit, 0);
-}
-
-/*
- * _umtx_op(void *obj, int op, u_long val, void *uaddr, void *uaddr2)
- *
- * Only what a single threaded process can run into.  Proper umtx
- * support (on top of futexes) is needed for libthr.
- */
-static long freebsd_sys_umtx_op(struct abi_ctx *ctx)
-{
-	switch ((int)ctx->args[1]) {
-	case 3:		/* UMTX_OP_WAKE */
-	case 16:	/* UMTX_OP_WAKE_PRIVATE */
-	case 21:	/* UMTX_OP_NWAKE_PRIVATE */
-	case 26:	/* UMTX_OP_ROBUST_LISTS */
-		return 0;
-	}
-	return -ENOSYS;
-}
-
 /* cpuset_getaffinity(level, which, id, setsize, mask) */
 static long freebsd_sys_cpuset_getaffinity(struct abi_ctx *ctx)
 {
@@ -580,6 +554,14 @@ const struct abi_sysent freebsd_sysent[] = {
 	S(__sysctlbyname) = ABI_EMUL("__sysctlbyname", 6, freebsd_sys_sysctlbyname),
 	S(thr_self)	= ABI_EMUL("thr_self", 1, freebsd_sys_thr_self),
 	S(thr_exit)	= ABI_EMUL("thr_exit", 1, freebsd_sys_thr_exit),
+	S(thr_new)	= ABI_EMUL("thr_new", 2, freebsd_sys_thr_new_entry),
+	S(thr_kill2)	= ABI_EMUL("thr_kill2", 3, freebsd_sys_thr_kill2),
+	S(thr_suspend)	= ABI_EMUL("thr_suspend", 1, freebsd_sys_thr_suspend),
+	S(thr_wake)	= ABI_EMUL("thr_wake", 1, freebsd_sys_thr_wake),
+	S(thr_set_name)	= ABI_EMUL("thr_set_name", 2, bsd_sys_zero),
+	S(rtprio_thread) = ABI_EMUL("rtprio_thread", 3, bsd_sys_zero),
+	S(cpuset_setaffinity) = ABI_EMUL("cpuset_setaffinity", 5, bsd_sys_zero),
+	S(getcontext)	= ABI_EMUL("getcontext", 1, freebsd_sys_getcontext),
 	S(thr_kill)	= ABI_EMUL("thr_kill", 2, freebsd_sys_thr_kill),
 	S(_umtx_op)	= ABI_EMUL("_umtx_op", 5, freebsd_sys_umtx_op),
 	S(cpuset_getaffinity) = ABI_EMUL("cpuset_getaffinity", 5,
@@ -596,6 +578,11 @@ const struct abi_sysent freebsd_sysent[] = {
 	S(sigaltstack)	= ABI_EMUL("sigaltstack", 2, bsd_sys_sigaltstack),
 	S(sigreturn)	= ABI_EMUL("sigreturn", 1, freebsd_sys_sigreturn),
 	S(setcontext)	= ABI_EMUL("setcontext", 1, freebsd_sys_sigreturn),
+
+	/* sockets */
+	S(socket)	= ABI_EMUL("socket", 3, bsd_sys_socket),
+	S(accept4)	= ABI_EMUL("accept4", 4, bsd_sys_accept4),
+	BSD_SOCKET_SYSENT(FREEBSD_SYS_),
 
 	/* files */
 	S(read)		= ABI_PASS("read", 3, __NR_read),
@@ -655,6 +642,11 @@ const struct abi_sysent freebsd_sysent[] = {
 	S(lchown)	= ABI_PASS("lchown", 3, __NR_lchown),
 	S(fchown)	= ABI_PASS("fchown", 3, __NR_fchown),
 	S(fchownat)	= ABI_EMUL("fchownat", 5, bsd_sys_fchownat),
+	S(futimens)	= ABI_EMUL("futimens", 2, bsd_sys_futimens),
+	S(__acl_get_fd)	= ABI_EMUL("__acl_get_fd", 3, freebsd_sys_eopnotsupp),
+	S(__acl_get_file) = ABI_EMUL("__acl_get_file", 3, freebsd_sys_eopnotsupp),
+	S(__acl_get_link) = ABI_EMUL("__acl_get_link", 3, freebsd_sys_eopnotsupp),
+	S(__acl_aclcheck_fd) = ABI_EMUL("__acl_aclcheck_fd", 3, freebsd_sys_eopnotsupp),
 	S(utimensat)	= ABI_EMUL("utimensat", 4, bsd_sys_utimensat),
 	S(pathconf)	= ABI_EMUL("pathconf", 2, freebsd_sys_pathconf),
 	S(lpathconf)	= ABI_EMUL("lpathconf", 2, freebsd_sys_pathconf),

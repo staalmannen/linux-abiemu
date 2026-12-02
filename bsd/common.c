@@ -69,6 +69,12 @@ void abi_bsd_fork_child(struct abi_ctx *parent, struct pt_regs *child)
 	child->ax = 0;
 	child->dx = 1;
 	child->flags &= ~X86_EFLAGS_CF;
+	/* a new thread: start it where the personality asked */
+	if (parent->flags & BSD_F_THREAD) {
+		child->ip = parent->priv[3];
+		child->di = parent->priv[4];
+		child->dx = 0;
+	}
 }
 EXPORT_SYMBOL_GPL(abi_bsd_fork_child);
 
@@ -501,8 +507,11 @@ static int __init abi_bsd_init(void)
 	return 0;
 }
 
+void abi_bsd_thread_exit(void);
+
 static void __exit abi_bsd_exit(void)
 {
+	abi_bsd_thread_exit();
 }
 
 module_init(abi_bsd_init);

@@ -117,6 +117,16 @@ long bsd_sys_utimensat(struct abi_ctx *ctx)
 }
 EXPORT_SYMBOL_GPL(bsd_sys_utimensat);
 
+/* futimens(fd, times[2]) = utimensat(fd, NULL, times, 0) */
+long bsd_sys_futimens(struct abi_ctx *ctx)
+{
+	ctx->args[2] = ctx->args[1];
+	ctx->args[1] = 0;
+	ctx->args[3] = 0;
+	return bsd_sys_utimensat(ctx);
+}
+EXPORT_SYMBOL_GPL(bsd_sys_futimens);
+
 /* The original pipe() returns the descriptors in %rax and %rdx. */
 static long bsd_pipe_post(struct abi_ctx *ctx, long ret)
 {

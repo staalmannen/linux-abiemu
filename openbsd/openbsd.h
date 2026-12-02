@@ -17,6 +17,9 @@ long openbsd_sys_sigsuspend(struct abi_ctx *ctx);
 long openbsd_sys_sigpending(struct abi_ctx *ctx);
 long openbsd_sys_sigreturn(struct abi_ctx *ctx);
 long openbsd_sys_thrkill(struct abi_ctx *ctx);
+long openbsd_sys_tfork(struct abi_ctx *ctx);
+long openbsd_sys_threxit(struct abi_ctx *ctx);
+long openbsd_sys_futex(struct abi_ctx *ctx);
 int openbsd_sig_deliver(struct abi_ctx *ctx, int lsig, unsigned long handler,
 			unsigned long lframe);
 long openbsd_sig_return(struct abi_ctx *ctx);

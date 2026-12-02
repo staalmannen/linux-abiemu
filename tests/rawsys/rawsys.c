@@ -10,6 +10,8 @@
 typedef unsigned long u64;
 typedef long s64;
 typedef unsigned int u32;
+#define STR_(x)	#x
+#define STR(x)	STR_(x)
 
 #if defined(OS_FREEBSD)
 # include "../../freebsd/syscall_nr.h"
@@ -35,6 +37,7 @@ typedef unsigned int u32;
 # include "../../netbsd/syscall_nr.h"
 # define P(x)		NETBSD_SYS_##x
 # define NR_exit	P(exit)
+# define NETBSD_SYS_socket NETBSD_SYS___socket30
 # define NR_open	P(open)
 # define NR_fork	P(fork)
 # define NR_fstat	P(__fstat50)
@@ -179,6 +182,138 @@ static int memfind(const char *h, long n, const char *needle)
 
 static volatile int got_signal;
 
+/*
+ * Threads: two threads add to a counter under a lock built the way the
+ * system's thread library builds it, then the thread exits and is
+ * joined the system's way.
+ */
+#if !defined(OS_ILLUMOS)
+#define NLOOP 20000
+static volatile unsigned lockword;
+static volatile long counter;
+static char tstack[64 * 1024] __attribute__((aligned(16)));
+
+static unsigned cas(volatile unsigned *p, unsigned old, unsigned new)
+{
+	return __sync_val_compare_and_swap(p, old, new);
+}
+
+#if defined(OS_FREEBSD)
+static volatile long thr_state;
+
+static unsigned self_id(void)
+{
+	long id;
+
+	sys1(P(thr_self), &id);
+	return id;
+}
+
+/* libthr's umutex protocol: owner id, contested bit, MUTEX_WAIT/WAKE2 */
+static void lock(void)
+{
+	unsigned id = self_id(), o;
+
+	for (;;) {
+		o = lockword;
+		if ((o & 0x7fffffff) == 0 && cas(&lockword, o, id | o) == o)
+			return;
+		sys6(P(_umtx_op), (u64)&lockword, 17, 0, 0, 0, 0);
+	}
+}
+
+static void unlock(void)
+{
+	unsigned o;
+
+	do o = lockword; while (cas(&lockword, o, 0) != o);
+	if (o & 0x80000000)
+		sys6(P(_umtx_op), (u64)&lockword, 22, 0, 0, 0, 0);
+}
+#else
+/* a plain futex style lock: 0 free, 1 locked, 2 contended */
+static void lock(void)
+{
+	unsigned c = cas(&lockword, 0, 1);
+
+	if (!c)
+		return;
+	if (c != 2)
+		c = __sync_lock_test_and_set(&lockword, 2);
+	while (c) {
+# if defined(OS_NETBSD)
+		sys6(P(__futex), (u64)&lockword, 0 /* WAIT */, 2, 0, 0, 0);
+# else
+		sys6(P(futex), (u64)&lockword, 1 /* WAIT */, 2, 0, 0, 0);
+# endif
+		c = __sync_lock_test_and_set(&lockword, 2);
+	}
+}
+
+static void unlock(void)
+{
+	if (__sync_fetch_and_sub(&lockword, 1) != 1) {
+		lockword = 0;
+# if defined(OS_NETBSD)
+		sys6(P(__futex), (u64)&lockword, 1 /* WAKE */, 1, 0, 0, 0);
+# else
+		sys6(P(futex), (u64)&lockword, 2 /* WAKE */, 1, 0, 0, 0);
+# endif
+	}
+}
+#endif
+
+static void work(void)
+{
+	int i;
+
+	for (i = 0; i < NLOOP; i++) {
+		lock();
+		counter++;
+		unlock();
+	}
+}
+
+#if defined(OS_NETBSD)
+static volatile int parked_ok;
+#endif
+
+void thread_main(void *arg)
+{
+	(void)arg;
+#if defined(OS_NETBSD)
+	/* wait to be unparked by the main thread */
+	parked_ok = sys6(P(___lwp_park60), 0, 0, 0, 0, 0, 0) == 0;
+#endif
+	work();
+#if defined(OS_FREEBSD)
+	sys1(P(thr_exit), &thr_state);
+#elif defined(OS_NETBSD)
+	sys0(P(_lwp_exit));
+#endif
+	for (;;)
+		;
+}
+
+#if defined(OS_OPENBSD)
+/* like libc's __tfork_thread: the child returns 0 on the new stack */
+long tfork_thread(void *param, u64 size, void (*fn)(void *), void *arg);
+__asm__(".text\ntfork_thread:\n"
+	"	movq %rdx, %r8\n	movq %rcx, %r9\n"
+	"	movq $" STR(OPENBSD_SYS___tfork) ", %rax\n	syscall\n"
+	"	jb 2f\n	testq %rax, %rax\n	jz 1f\n	ret\n"
+	"1:	movq %r9, %rdi\n	call *%r8\n	ud2\n"
+	"2:	negq %rax\n	ret\n");
+static void tfork_main(void *arg)
+{
+	work();
+	sys1(P(__threxit), (u64)arg);
+	for (;;)
+		;
+}
+#endif
+#endif /* !OS_ILLUMOS */
+
 static void handler(int sig)
 {
 	got_signal = sig;
@@ -289,6 +424,112 @@ int main(void)
 		check(sys2(NR_nanosleep, &ts, 0) == 0, "nanosleep");
 	}
 
+#if !defined(OS_ILLUMOS)
+	/* sockets: same numbers on the three BSDs; sockaddr has sa_len */
+	{
+		struct { unsigned char len, fam; unsigned short port; unsigned addr; char z[8]; }
+			sin = { 16, 2, 0x5c22 /* 8796 */, 0x0100007f, {0} }, peer;
+		unsigned plen = sizeof(peer);
+		long ls, cs, as, one = 1;
+		int sv[2], gotfd = -1;
+
+		ls = sys3(P(socket), 2, 1, 0);
+		check(ls >= 0, "socket(AF_INET, SOCK_STREAM)");
+		check(sys6(P(setsockopt), ls, 0xffff, 4, (u64)&one, 4, 0) == 0,
+		      "setsockopt(SOL_SOCKET, SO_REUSEADDR)");
+		check(sys3(P(bind), ls, &sin, 16) == 0 && sys2(P(listen), ls, 5) == 0,
+		      "bind and listen on 127.0.0.1:8796");
+		cs = sys3(P(socket), 2, 1, 0);
+		check(sys3(P(connect), cs, &sin, 16) == 0, "connect");
+		as = sys3(P(accept), ls, &peer, &plen);
+		check(as >= 0 && plen == 16 && peer.len == 16 && peer.fam == 2 &&
+		      peer.addr == 0x0100007f, "accept returns a BSD sockaddr");
+		sys6(P(sendto), cs, (u64)"ping", 4, 0, 0, 0);
+		n = sys6(P(recvfrom), as, (u64)buf, sizeof(buf), 0, 0, 0);
+		check(n == 4 && buf[0] == 'p', "TCP data over loopback");
+		plen = sizeof(peer);
+		check(sys3(P(getsockname), cs, &peer, &plen) == 0 && peer.fam == 2 &&
+		      peer.len == 16, "getsockname");
+
+		/* pass a descriptor with SCM_RIGHTS */
+		check(sys4(P(socketpair), 1, 1, 0, sv) == 0, "socketpair(AF_UNIX)");
+		{
+			struct { unsigned len; int level, type; int pad; int fd; int pad2; }
+				cm = { 20, 0xffff, 1, 0, 0, 0 }, rcm;
+			struct { u64 base; u64 len; } iov = { (u64)"x", 1 };
+			struct { u64 name; unsigned namelen; u64 iov; int iovlen;
+				 u64 control; unsigned controllen; int flags; } m;
+
+			cm.fd = as;
+			m = (typeof(m)){ 0, 0, (u64)&iov, 1, (u64)&cm, 24, 0 };
+			check(sys3(P(sendmsg), sv[0], &m, 0) == 1, "sendmsg with SCM_RIGHTS");
+			iov.base = (u64)buf;
+			m = (typeof(m)){ 0, 0, (u64)&iov, 1, (u64)&rcm, sizeof(rcm), 0 };
+			n = sys3(P(recvmsg), sv[1], &m, 0);
+			gotfd = rcm.fd;
+			check(n == 1 && rcm.level == 0xffff && rcm.type == 1 &&
+			      gotfd > 2 && gotfd != as, "recvmsg receives a descriptor");
+			sys6(P(sendto), cs, (u64)"pong", 4, 0, 0, 0);
+			n = sys3(NR_read, gotfd, buf, 4);
+			check(n == 4 && buf[1] == 'o', "the received descriptor works");
+		}
+	}
+#endif
+
+#if defined(OS_FREEBSD)
+	{
+		struct { u64 start, arg, stack, ssize, tls, tlssize, ctid, ptid;
+			 int flags; u64 rtp, spare[3]; } tp = {
+			(u64)thread_main, 0, (u64)tstack, sizeof(tstack), 0, 0,
+			(u64)&thr_state, (u64)&thr_state, 0, 0, {0} };
+		long tid;
+
+		check(sys2(P(thr_new), &tp, sizeof(tp)) == 0, "thr_new");
+		tid = thr_state;
+		work();
+		/* pthread_join: wait for the tid word to become 1 */
+		while (thr_state != 1)
+			sys6(P(_umtx_op), (u64)&thr_state, 2 /* WAIT */,
+			     thr_state, 0, 0, 0);
+		check(tid > 1 && counter == 2 * NLOOP,
+		      "two threads, umutex contention, thr_exit join");
+	}
+#elif defined(OS_NETBSD)
+	{
+		static u64 uc[128];
+		int lid = 0, departed = 0;
+		u64 *g = &uc[7];	/* gregs at offset 56 */
+
+		uc[0] = 0x4 | 0x00080000;	/* _UC_CPU | _UC_TLSBASE */
+		g[21] = (u64)thread_main;	/* RIP */
+		g[0] = 0;			/* RDI */
+		g[24] = (u64)(tstack + sizeof(tstack) - 8);	/* RSP */
+		uc[7 + 26] = 0;			/* no TLS */
+		check(sys3(P(_lwp_create), uc, 0, &lid) == 0 && lid > 0,
+		      "_lwp_create");
+		sys2(P(_lwp_unpark), lid, 0);
+		work();
+		check(sys2(P(_lwp_wait), lid, &departed) == 0 && departed == lid,
+		      "_lwp_wait");
+		check(parked_ok && counter == 2 * NLOOP,
+		      "two LWPs, park/unpark, futex contention");
+	}
+#elif defined(OS_OPENBSD)
+	{
+		static volatile int tid;
+		struct { u64 tcb, tid, stack; } tf = { 0, (u64)&tid,
+			(u64)(tstack + sizeof(tstack) - 16) };
+		long r = tfork_thread(&tf, sizeof(tf), tfork_main, (void *)&tid);
+		int t;
+
+		check(r > 0 && tid == r, "__tfork");
+		work();
+		while ((t = tid) != 0)
+			sys6(P(futex), (u64)&tid, 1, t, 0, 0, 0);
+		check(counter == 2 * NLOOP, "two threads, futex contention, join");
+	}
+#endif
+
 #if defined(OS_ILLUMOS)
 	n = sys1(NR_uname, buf);	/* struct utsname: 5 x 257 bytes */
 	check(n >= 0 && memfind(buf, 257, "SunOS"), "uname says SunOS");
@@ -302,8 +543,6 @@ int main(void)
 	return nfail != 0;
 }
 
-#define STR_(x)	#x
-#define STR(x)	STR_(x)
 
 __asm__(".text\n.globl _start\n_start:\n"
 	"	andq $-16, %rsp\n"

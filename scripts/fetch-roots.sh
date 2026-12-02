@@ -33,7 +33,7 @@ if [ ! -d "$DEST/netbsd/bin" ]; then
 	cp -a $N/usr/libexec $T/usr/
 	cp -a $N/usr/lib/*.so* $T/usr/lib/
 	for b in id head wc tr uname env sort uniq sed awk grep find xargs \
-		 less more vi tail touch true false basename dirname; do
+		 less more vi tail touch true false basename dirname nc ftp telnet getent; do
 		[ -e $N/usr/bin/$b ] && cp -a $N/usr/bin/$b $T/usr/bin/
 	done
 	chmod 1777 $T/tmp

@@ -14,6 +14,26 @@ extern const unsigned int netbsd_nsysent;
 
 long netbsd_sys_sysctl(struct abi_ctx *ctx);
 
+/* thread.c */
+long netbsd_sys_lwp_create(struct abi_ctx *ctx);
+long netbsd_sys_lwp_exit(struct abi_ctx *ctx);
+long netbsd_sys_lwp_wait(struct abi_ctx *ctx);
+long netbsd_sys_lwp_detach(struct abi_ctx *ctx);
+long netbsd_sys_lwp_park(struct abi_ctx *ctx);
+long netbsd_sys_lwp_unpark(struct abi_ctx *ctx);
+long netbsd_sys_lwp_unpark_all(struct abi_ctx *ctx);
+long netbsd_sys_lwp_ctl(struct abi_ctx *ctx);
+long netbsd_sys_getcontext(struct abi_ctx *ctx);
+long netbsd_sys_futex(struct abi_ctx *ctx);
+long netbsd_sys_ksem_init(struct abi_ctx *ctx);
+long netbsd_sys_ksem_post(struct abi_ctx *ctx);
+long netbsd_sys_ksem_wait(struct abi_ctx *ctx);
+long netbsd_sys_ksem_trywait(struct abi_ctx *ctx);
+long netbsd_sys_ksem_timedwait(struct abi_ctx *ctx);
+long netbsd_sys_ksem_getvalue(struct abi_ctx *ctx);
+long netbsd_sys_ksem_destroy(struct abi_ctx *ctx);
+void netbsd_ksem_exit(void);
+
 long netbsd_sys_sigaction(struct abi_ctx *ctx);
 long netbsd_sys_sigsuspend(struct abi_ctx *ctx);
 long netbsd_sys_sigpending(struct abi_ctx *ctx);

@@ -46,6 +46,10 @@ static const struct abi_bsd_ops netbsd_bsd_ops = {
 	.atflags	= netbsd_atflags,
 	.wcontinued	= 0x10,
 	.wcont_status	= 0xffff,
+	.af_inet6	= 24,
+	.sock_cloexec	= 0x10000000,
+	.sock_nonblock	= 0x20000000,
+	.msg_nosignal	= 0x400,
 	.f_dupfd_cloexec = 12,
 };
 
@@ -155,6 +159,7 @@ static int __init abi_netbsd_init(void)
 static void __exit abi_netbsd_exit(void)
 {
 	abi_unregister_personality(&netbsd_personality);
+	netbsd_ksem_exit();
 }
 
 module_init(abi_netbsd_init);
