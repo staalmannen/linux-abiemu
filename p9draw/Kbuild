@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: GPL-2.0
+obj-m := abi_p9draw.o
+abi_p9draw-y := devdraw.o draw.o mouse.o

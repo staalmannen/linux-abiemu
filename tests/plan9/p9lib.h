@@ -15,13 +15,13 @@ long p9sys(long nr, ...);
 #define RFPROC	(1 << 4)
 #define RFFDG	(1 << 2)
 
-static long slen(const char *s) { long n = 0; while (s[n]) n++; return n; }
-static int streq(const char *a, const char *b)
+static __attribute__((unused)) long slen(const char *s) { long n = 0; while (s[n]) n++; return n; }
+static __attribute__((unused)) int streq(const char *a, const char *b)
 {
 	while (*a && *a == *b) a++, b++;
 	return *a == *b;
 }
-static int contains(const char *h, long n, const char *needle)
+static __attribute__((unused)) int contains(const char *h, long n, const char *needle)
 {
 	long i, j, m = slen(needle);
 
@@ -33,14 +33,14 @@ static int contains(const char *h, long n, const char *needle)
 	}
 	return 0;
 }
-static char *scat(char *d, const char *s) { while (*d) d++; while ((*d++ = *s++)); return d - 1; }
+static __attribute__((unused)) char *scat(char *d, const char *s) { while (*d) d++; while ((*d++ = *s++)); return d - 1; }
 
-static long write(int fd, const void *b, long n) { return p9sys(SYS(pwrite), fd, b, n, -1L); }
-static long read(int fd, void *b, long n) { return p9sys(SYS(pread), fd, b, n, -1L); }
-static long open(const char *f, int m) { return p9sys(SYS(open), f, (long)m); }
-static void close(int fd) { p9sys(SYS(close), (long)fd); }
-static void puts_(const char *s) { write(1, s, slen(s)); }
-static void putnum(long v)
+static __attribute__((unused)) long write(int fd, const void *b, long n) { return p9sys(SYS(pwrite), fd, b, n, -1L); }
+static __attribute__((unused)) long read(int fd, void *b, long n) { return p9sys(SYS(pread), fd, b, n, -1L); }
+static __attribute__((unused)) long open(const char *f, int m) { return p9sys(SYS(open), f, (long)m); }
+static __attribute__((unused)) void close(int fd) { p9sys(SYS(close), (long)fd); }
+static __attribute__((unused)) void puts_(const char *s) { write(1, s, slen(s)); }
+static __attribute__((unused)) void putnum(long v)
 {
 	char b[24]; int i = 23;
 
@@ -50,8 +50,8 @@ static void putnum(long v)
 	puts_(b + i);
 }
 
-static int ntest, nfail;
-static void check(int ok, const char *what)
+static __attribute__((unused)) int ntest, nfail;
+static __attribute__((unused)) void check(int ok, const char *what)
 {
 	ntest++;
 	nfail += !ok;
@@ -62,7 +62,7 @@ static void check(int ok, const char *what)
 	puts_("\n");
 }
 
-static int done(void)
+static __attribute__((unused)) int done(void)
 {
 	puts_(nfail ? "# FAILED " : "# all passed ");
 	putnum(ntest - nfail);

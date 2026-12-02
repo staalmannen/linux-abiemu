@@ -14,6 +14,7 @@
 #   KERNEL  kernel image (default /boot/vmlinuz-$KVER)
 #   BUSYBOX static busybox binary (default: from $PATH)
 #   QEMU_OPTS  extra QEMU options, e.g. "-enable-kvm"
+#   APPEND     extra kernel command line, e.g. "vga=0x318" for a frame buffer
 set -e
 
 KVER=${KVER:-$(uname -r)}
@@ -46,6 +47,7 @@ for r in $ROOTS; do
 	cp -a "${r#*=}/." "$R/roots/${r%%=*}/"
 done
 
+echo "P9_SCREENSHOT=$P9_SCREENSHOT" > $R/t/env
 cat > $R/init <<'INIT'
 #!/bin/busybox sh
 /bin/busybox --install -s /bin
@@ -53,7 +55,7 @@ mount -t proc proc /proc
 mount -t sysfs sys /sys
 mount -t devtmpfs dev /dev
 echo "=== guest $(uname -r) ==="
-sh /t/run.sh
+. /t/env; export P9_SCREENSHOT; sh /t/run.sh
 echo "=== guest exit status $? ==="
 poweroff -f
 INIT
@@ -63,5 +65,5 @@ chmod +x $R/init
 
 timeout "$TIMEOUT" qemu-system-x86_64 -cpu max -m 1024 -smp 2 \
 	-kernel "$KERNEL" -initrd $WORK/initrd.gz \
-	-append "console=ttyS0 panic=-1 loglevel=6 quiet rdinit=/init" \
+	-append "console=ttyS0 panic=-1 loglevel=6 quiet rdinit=/init $APPEND" \
 	-nographic -no-reboot $QEMU_OPTS < /dev/null
