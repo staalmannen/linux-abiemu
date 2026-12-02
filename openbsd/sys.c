@@ -431,6 +431,11 @@ const struct abi_sysent openbsd_sysent[] = {
 	S(sigaltstack)	= ABI_EMUL("sigaltstack", 2, bsd_sys_sigaltstack),
 	S(sigreturn)	= ABI_EMUL("sigreturn", 1, openbsd_sys_sigreturn),
 
+	/* sockets */
+	S(socket)	= ABI_EMUL("socket", 3, bsd_sys_socket),
+	S(accept4)	= ABI_EMUL("accept4", 4, bsd_sys_accept4),
+	BSD_SOCKET_SYSENT(OPENBSD_SYS_),
+
 	/* files */
 	S(read)		= ABI_PASS("read", 3, __NR_read),
 	S(write)	= ABI_PASS("write", 3, __NR_write),

@@ -24,6 +24,10 @@ struct abi_bsd_ops {
 	unsigned int		wcontinued;	/* WCONTINUED option bit */
 	unsigned int		wcont_status;	/* "continued" wait status */
 	int			f_dupfd_cloexec; /* fcntl() command */
+	/* sockets */
+	int			af_inet6;
+	unsigned int		sock_cloexec, sock_nonblock;
+	unsigned int		msg_nosignal;
 };
 
 static inline const struct abi_bsd_ops *abi_bsd_ops(struct abi_ctx *ctx)
@@ -110,6 +114,42 @@ long bsd_sys_sigprocmask_set(struct abi_ctx *ctx);
 long bsd_sys_sigaltstack(struct abi_ctx *ctx);
 long bsd_sys_getrlimit(struct abi_ctx *ctx);
 long bsd_sys_setrlimit(struct abi_ctx *ctx);
+
+/* sockets (bsd/socket.c), same numbers on all three BSDs */
+long bsd_sys_socket(struct abi_ctx *ctx);
+long bsd_sys_socketpair(struct abi_ctx *ctx);
+long bsd_sys_connect(struct abi_ctx *ctx);
+long bsd_sys_bind(struct abi_ctx *ctx);
+long bsd_sys_listen(struct abi_ctx *ctx);
+long bsd_sys_accept(struct abi_ctx *ctx);
+long bsd_sys_accept4(struct abi_ctx *ctx);
+long bsd_sys_paccept(struct abi_ctx *ctx);
+long bsd_sys_getsockname(struct abi_ctx *ctx);
+long bsd_sys_getpeername(struct abi_ctx *ctx);
+long bsd_sys_sendto(struct abi_ctx *ctx);
+long bsd_sys_recvfrom(struct abi_ctx *ctx);
+long bsd_sys_sendmsg(struct abi_ctx *ctx);
+long bsd_sys_recvmsg(struct abi_ctx *ctx);
+long bsd_sys_setsockopt(struct abi_ctx *ctx);
+long bsd_sys_getsockopt(struct abi_ctx *ctx);
+long bsd_sys_shutdown(struct abi_ctx *ctx);
+
+/* socket() itself is added by each personality (NetBSD: __socket30) */
+#define BSD_SOCKET_SYSENT(P)						\
+	[P##socketpair] = ABI_EMUL("socketpair", 4, bsd_sys_socketpair), \
+	[P##connect] = ABI_EMUL("connect", 3, bsd_sys_connect),		\
+	[P##bind] = ABI_EMUL("bind", 3, bsd_sys_bind),			\
+	[P##listen] = ABI_EMUL("listen", 2, bsd_sys_listen),		\
+	[P##accept] = ABI_EMUL("accept", 3, bsd_sys_accept),		\
+	[P##getsockname] = ABI_EMUL("getsockname", 3, bsd_sys_getsockname), \
+	[P##getpeername] = ABI_EMUL("getpeername", 3, bsd_sys_getpeername), \
+	[P##sendto] = ABI_EMUL("sendto", 6, bsd_sys_sendto),		\
+	[P##recvfrom] = ABI_EMUL("recvfrom", 6, bsd_sys_recvfrom),	\
+	[P##sendmsg] = ABI_EMUL("sendmsg", 3, bsd_sys_sendmsg),		\
+	[P##recvmsg] = ABI_EMUL("recvmsg", 3, bsd_sys_recvmsg),		\
+	[P##setsockopt] = ABI_EMUL("setsockopt", 5, bsd_sys_setsockopt), \
+	[P##getsockopt] = ABI_EMUL("getsockopt", 5, bsd_sys_getsockopt), \
+	[P##shutdown] = ABI_EMUL("shutdown", 2, bsd_sys_shutdown)
 
 /* 4.4BSD mmap(): the flag bits that everybody still shares */
 #define BSD_MAP_SHARED		0x0001

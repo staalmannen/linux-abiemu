@@ -35,6 +35,7 @@ typedef unsigned int u32;
 # include "../../netbsd/syscall_nr.h"
 # define P(x)		NETBSD_SYS_##x
 # define NR_exit	P(exit)
+# define NETBSD_SYS_socket NETBSD_SYS___socket30
 # define NR_open	P(open)
 # define NR_fork	P(fork)
 # define NR_fstat	P(__fstat50)
@@ -288,6 +289,58 @@ int main(void)
 		struct { s64 sec, nsec; } ts = { 0, 1000000 };
 		check(sys2(NR_nanosleep, &ts, 0) == 0, "nanosleep");
 	}
+
+#if !defined(OS_ILLUMOS)
+	/* sockets: same numbers on the three BSDs; sockaddr has sa_len */
+	{
+		struct { unsigned char len, fam; unsigned short port; unsigned addr; char z[8]; }
+			sin = { 16, 2, 0x5c22 /* 8796 */, 0x0100007f, {0} }, peer;
+		unsigned plen = sizeof(peer);
+		long ls, cs, as, one = 1;
+		int sv[2], gotfd = -1;
+
+		ls = sys3(P(socket), 2, 1, 0);
+		check(ls >= 0, "socket(AF_INET, SOCK_STREAM)");
+		check(sys6(P(setsockopt), ls, 0xffff, 4, (u64)&one, 4, 0) == 0,
+		      "setsockopt(SOL_SOCKET, SO_REUSEADDR)");
+		check(sys3(P(bind), ls, &sin, 16) == 0 && sys2(P(listen), ls, 5) == 0,
+		      "bind and listen on 127.0.0.1:8796");
+		cs = sys3(P(socket), 2, 1, 0);
+		check(sys3(P(connect), cs, &sin, 16) == 0, "connect");
+		as = sys3(P(accept), ls, &peer, &plen);
+		check(as >= 0 && plen == 16 && peer.len == 16 && peer.fam == 2 &&
+		      peer.addr == 0x0100007f, "accept returns a BSD sockaddr");
+		sys6(P(sendto), cs, (u64)"ping", 4, 0, 0, 0);
+		n = sys6(P(recvfrom), as, (u64)buf, sizeof(buf), 0, 0, 0);
+		check(n == 4 && buf[0] == 'p', "TCP data over loopback");
+		plen = sizeof(peer);
+		check(sys3(P(getsockname), cs, &peer, &plen) == 0 && peer.fam == 2 &&
+		      peer.len == 16, "getsockname");
+
+		/* pass a descriptor with SCM_RIGHTS */
+		check(sys4(P(socketpair), 1, 1, 0, sv) == 0, "socketpair(AF_UNIX)");
+		{
+			struct { unsigned len; int level, type; int pad; int fd; int pad2; }
+				cm = { 20, 0xffff, 1, 0, 0, 0 }, rcm;
+			struct { u64 base; u64 len; } iov = { (u64)"x", 1 };
+			struct { u64 name; unsigned namelen; u64 iov; int iovlen;
+				 u64 control; unsigned controllen; int flags; } m;
+
+			cm.fd = as;
+			m = (typeof(m)){ 0, 0, (u64)&iov, 1, (u64)&cm, 24, 0 };
+			check(sys3(P(sendmsg), sv[0], &m, 0) == 1, "sendmsg with SCM_RIGHTS");
+			iov.base = (u64)buf;
+			m = (typeof(m)){ 0, 0, (u64)&iov, 1, (u64)&rcm, sizeof(rcm), 0 };
+			n = sys3(P(recvmsg), sv[1], &m, 0);
+			gotfd = rcm.fd;
+			check(n == 1 && rcm.level == 0xffff && rcm.type == 1 &&
+			      gotfd > 2 && gotfd != as, "recvmsg receives a descriptor");
+			sys6(P(sendto), cs, (u64)"pong", 4, 0, 0, 0);
+			n = sys3(NR_read, gotfd, buf, 4);
+			check(n == 4 && buf[1] == 'o', "the received descriptor works");
+		}
+	}
+#endif
 
 #if defined(OS_ILLUMOS)
 	n = sys1(NR_uname, buf);	/* struct utsname: 5 x 257 bytes */

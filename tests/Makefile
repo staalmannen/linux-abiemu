@@ -10,7 +10,7 @@ export KVER
 
 SUITES = freebsd netbsd
 
-run: run-rawsys run-plan9 run-9front $(SUITES:%=run-%)
+run: run-rawsys run-plan9 run-9front run-bsdnet $(SUITES:%=run-%)
 
 # Freestanding raw system call programs, one per OS; no roots needed.
 run-rawsys:
@@ -37,4 +37,11 @@ run-9front:
 			grep -a -E '^(RESULT|MISSING|\[)'; \
 	else echo "RESULT 9front: SKIP (no roots/9front)"; fi
 
-.PHONY: run run-rawsys run-plan9 run-9front
+# BSD networking between the FreeBSD and NetBSD roots
+run-bsdnet:
+	@if [ -d roots/freebsd/bin ] && [ -e roots/netbsd/usr/bin/nc ]; then \
+		./run-qemu.sh -r freebsd=roots/freebsd -r netbsd=roots/netbsd \
+			bsdnet/guest.sh | grep -a -E '^(RESULT|[A-Za-z]+BSD|\[)'; \
+	else echo "RESULT bsdnet: SKIP (needs roots/freebsd and roots/netbsd)"; fi
+
+.PHONY: run run-rawsys run-plan9 run-9front run-bsdnet

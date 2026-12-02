@@ -48,6 +48,10 @@ static const struct abi_bsd_ops freebsd_bsd_ops = {
 	.atflags	= freebsd_atflags,
 	.wcontinued	= 4,
 	.wcont_status	= 0x13,
+	.af_inet6	= 28,
+	.sock_cloexec	= 0x10000000,
+	.sock_nonblock	= 0x20000000,
+	.msg_nosignal	= 0x20000,
 	.f_dupfd_cloexec = 17,
 };
 

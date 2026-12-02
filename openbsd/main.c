@@ -41,6 +41,10 @@ static const struct abi_bsd_ops openbsd_bsd_ops = {
 	.atflags	= openbsd_atflags,
 	.wcontinued	= 8,
 	.wcont_status	= 0xffff,
+	.af_inet6	= 24,
+	.sock_cloexec	= 0x8000,
+	.sock_nonblock	= 0x4000,
+	.msg_nosignal	= 0x400,
 	.f_dupfd_cloexec = 10,
 };
 

@@ -597,6 +597,11 @@ const struct abi_sysent freebsd_sysent[] = {
 	S(sigreturn)	= ABI_EMUL("sigreturn", 1, freebsd_sys_sigreturn),
 	S(setcontext)	= ABI_EMUL("setcontext", 1, freebsd_sys_sigreturn),
 
+	/* sockets */
+	S(socket)	= ABI_EMUL("socket", 3, bsd_sys_socket),
+	S(accept4)	= ABI_EMUL("accept4", 4, bsd_sys_accept4),
+	BSD_SOCKET_SYSENT(FREEBSD_SYS_),
+
 	/* files */
 	S(read)		= ABI_PASS("read", 3, __NR_read),
 	S(write)	= ABI_PASS("write", 3, __NR_write),

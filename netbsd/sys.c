@@ -536,6 +536,11 @@ const struct abi_sysent netbsd_sysent[] = {
 	S(__sigaltstack14) = ABI_EMUL("sigaltstack", 2, bsd_sys_sigaltstack),
 	S(setcontext)	= ABI_EMUL("setcontext", 1, netbsd_sys_setcontext),
 
+	/* sockets */
+	S(__socket30)	= ABI_EMUL("socket", 3, bsd_sys_socket),
+	S(paccept)	= ABI_EMUL("paccept", 5, bsd_sys_paccept),
+	BSD_SOCKET_SYSENT(NETBSD_SYS_),
+
 	/* files */
 	S(read)		= ABI_PASS("read", 3, __NR_read),
 	S(write)	= ABI_PASS("write", 3, __NR_write),
