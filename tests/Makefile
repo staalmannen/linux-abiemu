@@ -10,7 +10,7 @@ export KVER
 
 SUITES = freebsd netbsd
 
-run: run-rawsys run-plan9 $(SUITES:%=run-%)
+run: run-rawsys run-plan9 run-9front $(SUITES:%=run-%)
 
 # Freestanding raw system call programs, one per OS; no roots needed.
 run-rawsys:
@@ -28,4 +28,13 @@ run-plan9:
 	@$(MAKE) -s -C plan9
 	@APPEND=vga=0x318 ./run-qemu.sh plan9/guest.sh plan9/p9test plan9/p9net plan9/p9draw | grep -a -E '^(RESULT|not ok)'
 
-.PHONY: run run-rawsys run-plan9
+# 9front's own binaries; needs Linux's 9P modules for ramfs
+run-9front:
+	@if [ -d roots/9front/bin ]; then \
+		KMODS="netfs 9pnet 9pnet_fd 9p" APPEND=vga=0x318 ./run-qemu.sh \
+			-r 9front=roots/9front 9front/guest.sh 9front/workload.rc \
+			9front/expected.txt ../scripts/abiemu-chroot | \
+			grep -a -E '^(RESULT|MISSING|\[)'; \
+	else echo "RESULT 9front: SKIP (no roots/9front)"; fi
+
+.PHONY: run run-rawsys run-plan9 run-9front

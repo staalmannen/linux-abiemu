@@ -67,6 +67,17 @@ long p9_sys_noted(struct abi_ctx *ctx);
 int p9_sig_deliver(struct abi_ctx *ctx, int lsig, unsigned long handler,
 		   unsigned long lframe);
 
+/* mem.c */
+int p9_mem_share(void);
+long p9_mem_brk(unsigned long addr);
+bool p9_mem_shared(void);
+void p9_mem_fork_task(struct task_struct *child);
+void p9_mem_fork_return(void);
+
+/* devcons.c */
+int p9_devcons_init(void);
+void p9_devcons_exit(void);
+
 /* sys.c */
 long p9_sys_exits(struct abi_ctx *ctx);
 

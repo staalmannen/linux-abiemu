@@ -632,7 +632,8 @@ static int read_sysfs(const char *path, char *buf, size_t n)
 	return 0;
 }
 
-static void fb_probe(void)
+/* at module load, outside any chroot of the clients */
+void fb_probe(void)
 {
 	char buf[64];
 	int w, h;
@@ -716,7 +717,6 @@ int draw_init(void)
 
 	if (screen_image)
 		return 0;
-	fb_probe();
 	r = (struct rect){ { 0, 0 }, { width, height } };
 	screen_image = dimg_alloc(XRGB32, false, r, r, 0x777777ff);
 	opaque = dimg_alloc(GREY1, true, (struct rect){ { 0, 0 }, { 1, 1 } },

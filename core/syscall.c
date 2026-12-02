@@ -351,4 +351,6 @@ void abi_tp_fork(void *data, struct task_struct *parent,
 	regs->orig_ax = -1;
 	if (t->pers->fork_child)
 		t->pers->fork_child(&t->ctx, regs);
+	if (t->pers->fork_task)
+		t->pers->fork_task(&t->ctx, child);
 }

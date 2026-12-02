@@ -86,6 +86,7 @@ struct dclient {
 extern struct dimg *screen_image;
 extern struct mutex draw_lock;		/* serialises all drawing */
 int draw_init(void);
+void fb_probe(void);
 void draw_exit(void);
 void draw_flush(const struct rect *r);
 struct dimg *dimg_alloc(u32 chan, bool repl, struct rect r, struct rect clipr,
