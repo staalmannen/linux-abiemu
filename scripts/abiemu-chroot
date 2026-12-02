@@ -1,0 +1,63 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0
+#
+# Run a command in a foreign root tree under abiemu.
+#
+#   abiemu-chroot <os> <root> [command [args...]]
+#
+#   os: freebsd, netbsd, openbsd, illumos or plan9
+#
+# Loads the modules (from MODDIR, default: the build tree next to this
+# script, else the installed ones), mounts what the foreign system
+# expects inside the root, and chroots.  Default command: /bin/sh
+# (Plan 9: /bin/rc).
+set -e
+
+usage() { echo "usage: $0 freebsd|netbsd|openbsd|illumos|plan9 <root> [cmd...]" >&2; exit 1; }
+[ $# -ge 2 ] || usage
+OS=$1 ROOT=$(cd "$2" && pwd); shift 2
+TOP=$(cd "$(dirname "$0")/.." && pwd)
+MODDIR=${MODDIR:-$TOP}
+
+load() {
+	for m in "$@"; do
+		grep -q "^${m} " /proc/modules && continue
+		f=$(find "$MODDIR" -name "$m.ko" 2>/dev/null | head -1)
+		if [ -n "$f" ]; then insmod "$f"; else modprobe "$m"; fi
+	done
+}
+
+mounted() { grep -q " $1 " /proc/mounts; }
+
+case $OS in
+freebsd|netbsd|openbsd)
+	load abiemu abi_bsd abi_$OS ;;
+illumos)
+	load abiemu abi_illumos ;;
+plan9)
+	load abiemu abi_plan9 abi_p9net abi_p9draw ;;
+*)
+	usage ;;
+esac
+
+mkdir -p "$ROOT/dev" "$ROOT/tmp"
+mounted "$ROOT/dev" || mount -t devtmpfs devtmpfs "$ROOT/dev"
+mounted "$ROOT/tmp" || mount -t tmpfs tmpfs "$ROOT/tmp"
+chmod 1777 "$ROOT/tmp"
+
+if [ "$OS" = plan9 ]; then
+	# the kernel devices of a Plan 9 terminal
+	mkdir -p "$ROOT/net" "$ROOT/env" "$ROOT/dev/draw"
+	mounted "$ROOT/net" || mount -t p9net none "$ROOT/net"
+	mounted "$ROOT/env" || mount -t tmpfs env "$ROOT/env"
+	mounted "$ROOT/dev/draw" || mount -t p9draw none "$ROOT/dev/draw"
+	ln -sf p9mouse "$ROOT/dev/mouse"
+	ln -sf p9cursor "$ROOT/dev/cursor"
+	ln -sf tty "$ROOT/dev/cons"
+	echo "${USER:-glenda}" > "$ROOT/env/user"
+	[ $# -gt 0 ] || set -- /bin/rc
+else
+	[ $# -gt 0 ] || set -- /bin/sh
+fi
+
+exec chroot "$ROOT" "$@"
