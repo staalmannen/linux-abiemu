@@ -10,7 +10,7 @@ export KVER
 
 SUITES = freebsd netbsd
 
-run: run-rawsys run-plan9 run-9front run-bsdnet $(SUITES:%=run-%)
+run: run-rawsys run-plan9 run-9front run-bsdnet run-threads $(SUITES:%=run-%)
 
 # Freestanding raw system call programs, one per OS; no roots needed.
 run-rawsys:
@@ -44,4 +44,14 @@ run-bsdnet:
 			bsdnet/guest.sh | grep -a -E '^(RESULT|[A-Za-z]+BSD|\[)'; \
 	else echo "RESULT bsdnet: SKIP (needs roots/freebsd and roots/netbsd)"; fi
 
-.PHONY: run run-rawsys run-plan9 run-9front run-bsdnet
+# POSIX threads with the BSDs' own libthr / libpthread
+run-threads:
+	@$(MAKE) -s -C xlink
+	@if [ -n "$$(ls xlink/pthreads-freebsd xlink/pthreads-netbsd 2>/dev/null)" ]; then \
+		./run-qemu.sh $$(for r in freebsd netbsd; do [ -d roots/$$r/bin ] && \
+			echo -r $$r=roots/$$r; done) xlink/guest.sh \
+			$$(ls xlink/pthreads-freebsd xlink/pthreads-netbsd 2>/dev/null) | \
+			grep -a -E '^(RESULT|counter|\[)'; \
+	else echo "RESULT threads: SKIP (needs roots/freebsd or roots/netbsd)"; fi
+
+.PHONY: run run-rawsys run-plan9 run-9front run-bsdnet run-threads

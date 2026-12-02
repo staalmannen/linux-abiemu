@@ -12,6 +12,7 @@
 
 #include <abiemu/abiemu.h>
 #include <linux/uaccess.h>
+#include <linux/time64.h>
 
 struct abi_flagmap {
 	unsigned int foreign;
@@ -100,6 +101,7 @@ long bsd_sys_fchmodat(struct abi_ctx *ctx);
 long bsd_sys_fchownat(struct abi_ctx *ctx);
 long bsd_sys_linkat(struct abi_ctx *ctx);
 long bsd_sys_utimensat(struct abi_ctx *ctx);
+long bsd_sys_futimens(struct abi_ctx *ctx);
 long bsd_sys_wait4(struct abi_ctx *ctx);
 long bsd_sys_kill(struct abi_ctx *ctx);
 long bsd_sys_pipe(struct abi_ctx *ctx);
@@ -150,6 +152,42 @@ long bsd_sys_shutdown(struct abi_ctx *ctx);
 	[P##setsockopt] = ABI_EMUL("setsockopt", 5, bsd_sys_setsockopt), \
 	[P##getsockopt] = ABI_EMUL("getsockopt", 5, bsd_sys_getsockopt), \
 	[P##shutdown] = ABI_EMUL("shutdown", 2, bsd_sys_shutdown)
+
+/*
+ * Threads (bsd/thread.c)
+ *
+ * abi_bsd_clone_thread() starts a thread with a native clone(); the
+ * new thread begins at @ip with @arg in %rdi (BSD_F_THREAD) or, if
+ * @ip is 0, returns from the system call with 0 like a fork child.
+ */
+#define BSD_F_THREAD	(ABI_F_PERS << 1)
+long abi_bsd_clone_thread(struct abi_ctx *ctx, unsigned long ip,
+			  unsigned long arg, unsigned long sp,
+			  unsigned long tls, unsigned long ptid,
+			  unsigned long ctid, bool clear_ctid);
+
+/* atomic compare and swap on a user word; returns the old value */
+int abi_cmpxchg_user(u32 __user *uaddr, u32 old, u32 new, u32 *cur);
+
+/* futex helpers: the native call ends the handler */
+long abi_futex_wait(struct abi_ctx *ctx, unsigned long uaddr, u32 val,
+		    unsigned long utime, unsigned long tsize, bool bsd_time);
+long abi_futex_wake(struct abi_ctx *ctx, unsigned long uaddr, int n);
+
+/* lwp parking: token based, like NetBSD's _lwp_park/_lwp_unpark */
+long abi_lwp_park(const struct timespec64 *ts, bool abs, int clock);
+int abi_lwp_unpark(pid_t tid);
+
+/* lwp exit registry for _lwp_wait */
+void abi_lwp_exited(pid_t tid);
+void abi_lwp_detach(pid_t tid);
+long abi_lwp_wait(pid_t tid, pid_t *departed);
+
+/* condition variables waiting in the kernel, keyed by user address */
+u32 abi_kcv_seq(unsigned long uaddr);
+long abi_kcv_wait(unsigned long uaddr, u32 seq, const struct timespec64 *ts,
+		  bool abs, int clock);
+void abi_kcv_wake(unsigned long uaddr, bool all);
 
 /* 4.4BSD mmap(): the flag bits that everybody still shares */
 #define BSD_MAP_SHARED		0x0001

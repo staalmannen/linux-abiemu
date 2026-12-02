@@ -330,3 +330,37 @@ long freebsd_sys_sigreturn(struct abi_ctx *ctx)
 			task_pid_nr(current));
 	return ret;
 }
+
+/*
+ * getcontext(ucontext_t *ucp): the registers as they will be when the
+ * call returns 0.  setcontext() and swapcontext() are only supported
+ * on contexts of our own signal frames.
+ */
+long freebsd_sys_getcontext(struct abi_ctx *ctx)
+{
+	struct pt_regs *regs = ctx->regs;
+	struct freebsd_ucontext *uc;
+	struct freebsd_mcontext *mc;
+	long ret = 0;
+
+	uc = kzalloc(sizeof(*uc), GFP_KERNEL);
+	if (!uc)
+		return -ENOMEM;
+	abi_bsd_sigset_from_linux(current->blocked.sig[0], uc->uc_sigmask);
+	mc = &uc->uc_mcontext;
+	mc->mc_rdi = ctx->sv_di; mc->mc_rsi = ctx->sv_si; mc->mc_rdx = ctx->sv_dx;
+	mc->mc_rcx = regs->cx; mc->mc_r8 = ctx->sv_r8; mc->mc_r9 = ctx->sv_r9;
+	mc->mc_rax = 0; mc->mc_rbx = regs->bx; mc->mc_rbp = regs->bp;
+	mc->mc_r10 = ctx->sv_r10; mc->mc_r11 = regs->r11; mc->mc_r12 = regs->r12;
+	mc->mc_r13 = regs->r13; mc->mc_r14 = regs->r14; mc->mc_r15 = regs->r15;
+	mc->mc_rip = regs->ip; mc->mc_cs = regs->cs; mc->mc_rflags = regs->flags;
+	mc->mc_rsp = regs->sp; mc->mc_ss = regs->ss;
+	mc->mc_len = sizeof(*mc);
+	mc->mc_fpformat = FREEBSD_MC_FPFMT_NODEV;
+	mc->mc_ownedfp = FREEBSD_MC_FPOWNED_NONE;
+	mc->mc_fsbase = current->thread.fsbase;
+	if (copy_to_user((void __user *)ctx->args[0], uc, sizeof(*uc)))
+		ret = -EFAULT;
+	kfree(uc);
+	return ret;
+}

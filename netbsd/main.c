@@ -159,6 +159,7 @@ static int __init abi_netbsd_init(void)
 static void __exit abi_netbsd_exit(void)
 {
 	abi_unregister_personality(&netbsd_personality);
+	netbsd_ksem_exit();
 }
 
 module_init(abi_netbsd_init);

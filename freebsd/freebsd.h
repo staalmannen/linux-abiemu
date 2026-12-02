@@ -20,7 +20,16 @@ extern const unsigned int freebsd_nsysent;
 long freebsd_sys_sysctl(struct abi_ctx *ctx);
 long freebsd_sys_sysctlbyname(struct abi_ctx *ctx);
 
+/* thread.c */
+long freebsd_sys_thr_new_entry(struct abi_ctx *ctx);
+long freebsd_sys_thr_exit(struct abi_ctx *ctx);
+long freebsd_sys_thr_kill2(struct abi_ctx *ctx);
+long freebsd_sys_thr_suspend(struct abi_ctx *ctx);
+long freebsd_sys_thr_wake(struct abi_ctx *ctx);
+long freebsd_sys_umtx_op(struct abi_ctx *ctx);
+
 /* signal.c */
+long freebsd_sys_getcontext(struct abi_ctx *ctx);
 long freebsd_sys_sigaction(struct abi_ctx *ctx);
 long freebsd_sys_sigreturn(struct abi_ctx *ctx);
 long freebsd_sys_sigsuspend(struct abi_ctx *ctx);

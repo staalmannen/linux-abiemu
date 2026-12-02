@@ -13,19 +13,29 @@ patches**. The old tree is kept in `legacy/` for reference.
 |-------------------|----------------------------------------|-----------------------------------------------|
 | `abiemu.ko`       | core: interception, exec, signals      | everything below                              |
 | `abi_bsd.ko`      | code shared by the BSDs                |                                               |
-| `abi_freebsd.ko`  | FreeBSD/amd64 ELF                      | FreeBSD 14.3 base system: `sh`, `ls`, `cp`, `dd`, … |
-| `abi_netbsd.ko`   | NetBSD/amd64 ELF                       | NetBSD 10.1 base system: `sh`, `ls`, `df`, `stty`, … |
-| `abi_openbsd.ko`  | OpenBSD/amd64 ELF                      | raw system call test programs only            |
+| `abi_freebsd.ko`  | FreeBSD/amd64 ELF                      | FreeBSD 14.3 base system: `sh`, `ls`, `cp`, `dd`, `fetch`, `bsdtar`; libthr |
+| `abi_netbsd.ko`   | NetBSD/amd64 ELF                       | NetBSD 10.1 base system: `sh`, `ls`, `df`, `httpd`, `ftp`, `nc`, `xz -T2`; libpthread |
+| `abi_openbsd.ko`  | OpenBSD/amd64 ELF                      | raw system call test programs (incl. sockets, threads) |
 | `abi_illumos.ko`  | illumos/amd64 ELF (OmniOS, SmartOS…)   | raw system call test programs only            |
-| `abi_plan9.ko`    | Plan 9 (9front) amd64 a.out            | Plan 9 test programs (built with gcc)         |
+| `abi_plan9.ko`    | Plan 9 (9front) amd64 a.out            | 9front's own `rc`, coreutils, `mk`, `ramfs`, `clock`, `colors`, `acme` |
 | `abi_p9net.ko`    | Plan 9 `/net` (`cs`, `tcp`, `udp`)     | dial/announce/listen from a Plan 9 a.out      |
 | `abi_p9draw.ko`   | Plan 9 `/dev/draw`, `/dev/mouse`, `/dev/cursor` | draw(3) protocol, output on the Linux frame buffer |
 
 Real FreeBSD and NetBSD userlands pass the same shell workload: pipes, file
 operations, symlinks, traps and signal handlers, job control, `wait`
-statuses and here-documents. OpenBSD and illumos userlands could not be
-downloaded in the development environment, so those personalities are only
-exercised by the freestanding test programs in `tests/rawsys`.
+statuses and here-documents. They also talk to each other over TCP
+(NetBSD's `httpd` serving FreeBSD's `fetch`), and their own thread
+libraries (FreeBSD libthr, NetBSD libpthread) run multithreaded programs.
+OpenBSD and illumos userlands could not be downloaded in the development
+environment, so those personalities are only exercised by the freestanding
+test programs in `tests/rawsys`.
+
+9front runs from the root archive of [nativix][7]: `rc`, the usual tools,
+`mk`, `ramfs` mounted over 9P, and graphical programs on `/dev/draw`:
+
+| `clock` | `colors` | `acme` |
+|---|---|---|
+| ![clock](docs/9front-clock.png) | ![colors](docs/9front-colors.png) | ![acme](docs/9front-acme.png) |
 
 The Plan 9 support follows [Glendix][6] (Plan 9 user space on Linux
 2.6/i386), but runs as modules on an unmodified kernel. It adds what Glendix
@@ -53,15 +63,21 @@ sudo make modules_install
 ## Running a foreign system in a chroot
 
 ```
-scripts/fetch-roots.sh /srv/roots      # FreeBSD 14.3 and NetBSD 10.1 trees
+scripts/fetch-roots.sh /srv/roots      # FreeBSD 14.3, NetBSD 10.1, 9front
 sudo scripts/abiemu-chroot freebsd /srv/roots/freebsd
 sudo scripts/abiemu-chroot netbsd /srv/roots/netbsd /bin/ls -l /
+sudo scripts/abiemu-chroot plan9 /srv/roots/9front     # rc
 ```
 
 `abiemu-chroot` loads the modules, mounts `devtmpfs` and a `tmpfs` on
 `/tmp` inside the tree and chroots. For Plan 9 it also mounts `/net`,
-`/dev/draw` and a `/env`, and links `/dev/mouse`, `/dev/cursor` and
-`/dev/cons`.
+`/dev/draw` and a `/env`, and links `/dev/mouse`, `/dev/cursor`,
+`/dev/cons`, `/dev/consctl` and the `#c` files (`/dev/bintime`, `/dev/pid`,
+`/dev/user`, …). Linux has no union directories, so a 9front tree needs a
+`/bin` holding links into `/amd64/bin` and `/rc/bin`; `fetch-roots.sh`
+builds one. Plan 9's `ramfs` and other file servers need Linux's 9P client
+(`modprobe 9p 9pnet_fd`). Graphical programs need a frame buffer
+(`/dev/fb0`) when `abi_p9draw` is loaded.
 
 FreeBSD's official `freebsd/freebsd-runtime` OCI image is a convenient
 source of a FreeBSD base system. `scripts/fetch-oci-rootfs.py` unpacks any
@@ -109,10 +125,15 @@ make test KVER=6.17.0-42-generic        # needs qemu-system-x86_64 and busybox
 
 Each suite boots the kernel in QEMU with a busybox initramfs:
 
-* `rawsys`: libc-free programs for FreeBSD, NetBSD, OpenBSD and illumos.
+* `rawsys`: libc-free programs for FreeBSD, NetBSD, OpenBSD and illumos,
+  including sockets and threads on the BSDs.
 * `plan9`: Plan 9 a.out programs covering the system calls, `/net` and
   `/dev/draw`. The last one also checks the frame buffer.
+* `9front`: 9front's own `rc`, tools, `ramfs` and `clock`.
 * `freebsd`, `netbsd`: a shell workload in a chroot of the real systems.
+* `bsdnet`: NetBSD's `httpd`, `ftp`, `nc` and FreeBSD's `fetch` over TCP.
+* `threads`: a pthreads program linked against FreeBSD's libthr and
+  NetBSD's libpthread (`tests/xlink`).
 
 ## Status and limitations
 
@@ -120,20 +141,25 @@ Working (tested):
 * FreeBSD and NetBSD base system tools; OpenBSD and illumos basics.
 * Processes, files, directories, pipes, terminals (termios), signals with
   handlers, resource limits, `sysctl` for the common nodes.
+* BSD sockets: IPv4/IPv6/Unix, `sa_len` sockaddrs, socket options,
+  `sendmsg`/`recvmsg` with descriptor passing, `accept4`/`paccept`.
+* BSD threads: FreeBSD `thr_new` and `_umtx_op` (mutexes, condition
+  variables, rwlocks, semaphores, waits), NetBSD LWPs (`_lwp_create`,
+  park/unpark, `_lwp_wait`, `_lwp_ctl`, kernel semaphores, `__futex`),
+  OpenBSD `__tfork`/`__threxit`/`futex`.
 * Plan 9: the a.out loader and `_tos`, all file system calls with
-  Plan 9 `Dir` records, `rfork` (name spaces, fd groups), `exec`, `exits`
-  and `await`, notes, `alarm`, `rendezvous`, semaphores, `bind`, `mount` of
-  9P servers (via the Linux 9P client, `trans=fd`), `/net`, `/dev/draw`.
+  Plan 9 `Dir` records, 32 bit `int`/`long` arguments, `rfork` (name
+  spaces, fd groups, and `RFMEM` with shared data and private stacks, as
+  in Plan 9), `exec`, `exits` and `await`, notes, `alarm`, `rendezvous`,
+  semaphores, `bind`, `mount` of 9P servers (via the Linux 9P client,
+  `trans=fd`), the `#c` files, `/net`, `/dev/draw`.
 
 Not done yet (roughly in order of importance):
-* Sockets for the BSDs and illumos (`socket`, `connect`, …), and with them
-  networking tools.
-* Threads: FreeBSD `thr_new`/`_umtx_op`, NetBSD `_lwp_create`, OpenBSD
-  `__tfork`/`futex`, illumos `lwp_create`. Single-threaded programs work.
-* Plan 9 `rfork(RFMEM)`: a Linux thread cannot have a private stack at
-  the same address, so it currently forks without sharing memory (this
-  breaks libthread's `proccreate`). Also missing are `#` device paths,
-  `/proc`, `/srv`, and Plan 9 i386 binaries (`int $64`, as in Glendix's
+* illumos sockets (`so_socket`) and threads (`lwp_create`).
+* BSD `kqueue`, process-shared (`pshared`) thread objects, `SO_NOSIGPIPE`.
+* Plan 9 `#` device paths, `/proc` (so no `ns`, `ps`, `kill`), `/srv`
+  (acme warns it cannot post its file system), keyboard raw mode on
+  `/dev/consctl`, and Plan 9 i386 binaries (`int $64`, as in Glendix's
   samples).
 * `/dev/draw`: overlapping windows have no occlusion or backing store
   (rio will draw, but windows paint over each other); arcs; line end
@@ -151,6 +177,8 @@ SourceForge, and the Glendix git sources on the same day from GitHub.
 4. A question about BSD kernel syscalls/ABI: https://www.reddit.com/r/BSD/comments/8vysxg/a_question_about_bsd_kernel_syscallsabi/e1vj277/
 5. Building external modules: https://docs.kernel.org/kbuild/modules.html
 6. Glendix: https://github.com/anantn/glendix
+7. Nativix: https://github.com/staalmannen/nativix
 
 [1]: http://linux-abi.sourceforge.net/
 [6]: https://github.com/anantn/glendix
+[7]: https://github.com/staalmannen/nativix

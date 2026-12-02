@@ -110,8 +110,16 @@ and finishes with a native `rt_sigreturn`.
 * `exits` messages are kept in a table until the parent's `await` picks
   them up, because Linux only passes an exit code.
 * `rfork` maps to `clone`/`unshare` (`RFNAMEG` = `CLONE_NEWNS`,
-  shared fd table unless `RFFDG`). `RFMEM` is not emulated (see the
-  README).
+  shared fd table unless `RFFDG`).
+* `RFMEM` shares data, bss and heap but not the stack. A Linux thread
+  cannot do that, so the first `RFMEM` moves the data segment and heap
+  into a sparse shmem mapping at the same address, and the child is an
+  ordinary forked process that inherits it (`plan9/mem.c`). Plan 9 `brk`
+  then only moves a marker inside the reservation; a later fork without
+  `RFMEM` gives its child a private copy.
+* `int` and `long` are 32 bit on Plan 9 amd64, so the upper half of their
+  stack slots is garbage: a table of argument types per call says which
+  ones to extend.
 * `bind` is a Linux bind mount. `mount(fd, …)` is a Linux 9P mount with
   `trans=fd,rfdno=fd,wfdno=fd,version=9p2000`, so user-space 9P servers can
   be mounted as in Plan 9.
@@ -126,6 +134,25 @@ and finishes with a native `rt_sigreturn`.
 mounted inside the Plan 9 tree. `/dev/draw` keeps all images as
 premultiplied ARGB, converts at load and read time, and copies the screen
 to the frame buffer on `v` (flush) through `fbdev` writes.
+
+## BSD sockets and threads
+
+The three BSDs share the 4.4BSD socket call numbers, so `bsd/socket.c`
+serves all of them. It converts `sockaddr` (length byte, 8 bit family,
+per-OS `AF_INET6`), `SOL_SOCKET` options, `MSG_*` flags, and `msghdr`
+with `SCM_RIGHTS` control messages.
+
+Threads are Linux threads (`clone(CLONE_THREAD|…)`): the personality's
+`fork_child` hook points the new thread at its start function, or lets it
+return from the call on its new stack (OpenBSD). The synchronisation
+calls work on the same 32 bit words the thread libraries use, through
+Linux futexes. Mutex and semaphore wakeups wake all sleepers, who mark
+the word contested again before going back to sleep, so no wakeup is
+lost. NetBSD's park/unpark tokens, `_lwp_wait`, kernel semaphores and
+FreeBSD's kernel condition variables are small wait queues in
+`bsd/thread.c` and `netbsd/thread.c`. A call that needs several native
+calls in a row (`thr_exit`: wake, then exit) re-enters itself with
+`ABI_F_REDO`.
 
 ## Adding a personality
 

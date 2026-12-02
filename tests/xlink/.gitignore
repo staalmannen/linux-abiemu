@@ -1,0 +1,3 @@
+pthreads-freebsd
+pthreads-netbsd
+*.o
