@@ -1,0 +1,17 @@
+hello from rc
+3 items: a b c
+hi glenda
+backquote works
+GMT
+5
+54321
+12
+hello plan9
+5
+0bee89b07a248e27c83fc3d5951213c1
+0000000  68690a00
+/tmp/d/f
+removed
+mk ran
+data
+done

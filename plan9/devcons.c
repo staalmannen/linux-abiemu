@@ -14,6 +14,7 @@
  *	sysname		the host name
  *	cputime		6 times in ms
  *	osversion	"2000"
+ *	consctl		writes are accepted and ignored
  */
 #include <linux/kernel.h>
 #include <linux/module.h>
@@ -34,11 +35,11 @@ module_param(user, charp, 0644);
 MODULE_PARM_DESC(user, "the Plan 9 user name in /dev/user and /dev/hostowner");
 
 enum { C_BINTIME, C_TIME, C_PID, C_PPID, C_USER, C_HOSTOWNER, C_SYSNAME,
-       C_CPUTIME, C_OSVERSION, NCONS };
+       C_CPUTIME, C_OSVERSION, C_CONSCTL, NCONS };
 
 static const char *const cons_names[NCONS] = {
 	"p9bintime", "p9time", "p9pid", "p9ppid", "p9user", "p9hostowner",
-	"p9sysname", "p9cputime", "p9osversion",
+	"p9sysname", "p9cputime", "p9osversion", "p9consctl",
 };
 
 static struct miscdevice cons_dev[NCONS];
@@ -108,9 +109,17 @@ static ssize_t cons_read(struct file *f, char __user *buf, size_t n,
 	return simple_read_from_buffer(buf, n, pos, s, len);
 }
 
+/* consctl: rawon/rawoff and friends are accepted (see the README) */
+static ssize_t cons_write(struct file *f, const char __user *buf, size_t n,
+			  loff_t *pos)
+{
+	return cons_which(f) == C_CONSCTL ? n : -EPERM;
+}
+
 static const struct file_operations cons_fops = {
 	.owner	= THIS_MODULE,
 	.read	= cons_read,
+	.write	= cons_write,
 	.llseek	= default_llseek,
 };
 
@@ -121,7 +130,8 @@ int p9_devcons_init(void)
 	for (i = 0; i < NCONS; i++) {
 		cons_dev[i] = (struct miscdevice){
 			.minor = MISC_DYNAMIC_MINOR, .name = cons_names[i],
-			.fops = &cons_fops, .mode = 0444,
+			.fops = &cons_fops,
+			.mode = i == C_CONSCTL ? 0666 : 0444,
 		};
 		err = misc_register(&cons_dev[i]);
 		if (err) {

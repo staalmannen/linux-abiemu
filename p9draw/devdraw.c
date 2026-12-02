@@ -389,7 +389,10 @@ static struct file_system_type draw_fs_type = {
 
 static int __init p9draw_init(void)
 {
-	int err = mouse_init();
+	int err;
+
+	fb_probe();
+	err = mouse_init();
 
 	if (err)
 		return err;

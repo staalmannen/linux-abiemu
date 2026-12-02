@@ -1,0 +1,21 @@
+# rc script run by tests/9front: real 9front binaries under abi_plan9
+cat /adm/timezone/GMT >/env/timezone
+echo hello from rc
+x=(a b c); echo $#x items: $x
+fn greet { echo hi $1 }; greet glenda
+echo `{echo backquote works}
+date | sed 's/[0-9]+:[0-9]+:[0-9]+/HH:MM:SS/' | awk '{print $5}'
+echo 2+3 | hoc
+seq 1 5 | sort -r | tr -d '
+'; echo
+echo 3 4 | awk '{print $1*$2}'
+echo hello world | sed 's/world/plan9/'
+grep -c 'dom=' /lib/ndb/local
+echo abc | md5sum
+echo hi | xd | sed 1q
+mkdir /tmp/d; touch /tmp/d/f; ls /tmp/d
+rm -rf /tmp/d; test -e /tmp/d || echo removed
+cd /tmp; echo 'all:V:
+	echo mk ran' > mkfile; mk >/dev/null; mk | sed 1d
+ramfs -m /mnt && echo data > /mnt/hello && cat /mnt/hello
+echo done
