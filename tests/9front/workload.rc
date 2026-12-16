@@ -19,7 +19,7 @@ cd /tmp; echo 'all:V:
 	echo mk ran' > mkfile; mk >/dev/null; mk | sed 1d
 ramfs -m /mnt && echo data > /mnt/hello && cat /mnt/hello
 unmount /mnt
-ramfs -S rtest && ls /srv && mount -c /srv/rtest /mnt && echo posted > /mnt/f && cat /mnt/f
+ramfs -S rtest && ls /srv && mount -c /srv/rtest /mnt && echo posted > /mnt/f && cat /mnt/f; unmount /mnt
 user=`{cat /dev/user}
 sleep 100 &
 sp=$apid

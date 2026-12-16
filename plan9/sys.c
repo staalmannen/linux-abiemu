@@ -482,26 +482,51 @@ static long p9_sys_fauth(struct abi_ctx *ctx)
 #define RFREND		(1 << 13)
 #define RFNOMNT		(1 << 14)
 
+/*
+ * A note group is a Linux process group.  setpgid is called in the
+ * kernel, so that it can go with the other rfork flags, and for a new
+ * process before it runs (p9_rfork_noteg, from the fork hook).
+ */
+typedef long (*p9_syscall_t)(const struct pt_regs *);
+static p9_syscall_t p9_setpgid;
+
+static int p9_setpgid_call(pid_t pid)
+{
+	struct pt_regs r = { .di = pid, .si = pid };
+
+	return p9_setpgid ? p9_setpgid(&r) : -ENOSYS;
+}
+
+void p9_rfork_noteg(struct abi_ctx *parent, struct task_struct *child)
+{
+	if (parent->priv[4])
+		p9_setpgid_call(task_tgid_vnr(child));
+}
+
 /* rfork(int flags) */
 static long p9_sys_rfork(struct abi_ctx *ctx)
 {
 	unsigned int flags = ctx->args[0];
 	unsigned long cf = 0;
 
+	if ((flags & RFNOTEG) && !p9_setpgid)
+		p9_setpgid = p9_ksym("__x64_sys_setpgid");
+	ctx->priv[4] = 0;
 	if (!(flags & RFPROC)) {
 		/* change the current process */
+		if (flags & RFNOTEG)
+			p9_setpgid_call(0);
 		if (flags & (RFNAMEG | RFCNAMEG))
 			cf |= CLONE_NEWNS;
 		if (flags & RFFDG)
 			cf |= CLONE_FILES;
 		if (flags & RFCFDG)
 			return abi_native3(ctx, __NR_close_range, 0, ~0U, 0);
-		if (flags & RFNOTEG && !cf)
-			return abi_native2(ctx, __NR_setpgid, 0, 0);
 		if (!cf)
 			return 0;
 		return abi_native1(ctx, __NR_unshare, cf);
 	}
+	ctx->priv[4] = !!(flags & RFNOTEG);
 
 	/* RFMEM: share data and heap, but not the stack (see mem.c) */
 	ctx->priv[5] = 0;

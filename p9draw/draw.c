@@ -25,6 +25,8 @@
 #include <linux/sched.h>
 #include <linux/uaccess.h>
 
+#include <linux/unaligned.h>
+
 #include "draw.h"
 
 static char *fbdev = "/dev/fb0";
@@ -763,13 +765,109 @@ void fb_probe(void)
 }
 
 /*
+ * The pointer: a 16x16 two-colour Plan 9 cursor, drawn over the screen
+ * as it is copied to the frame buffer, so it is in no image.  Plan 9's
+ * arrow until a program writes its own to /dev/cursor.
+ */
+struct pcursor {
+	struct pt	off;
+	u8		clr[32], set[32];
+};
+
+static const struct pcursor arrow = {
+	{ -1, -1 },
+	{ 0xFF, 0xFF, 0x80, 0x01, 0x80, 0x02, 0x80, 0x0C,
+	  0x80, 0x10, 0x80, 0x10, 0x80, 0x08, 0x80, 0x04,
+	  0x80, 0x02, 0x80, 0x01, 0x80, 0x02, 0x8C, 0x04,
+	  0x92, 0x08, 0x91, 0x10, 0xA0, 0xA0, 0xC0, 0x40 },
+	{ 0x00, 0x00, 0x7F, 0xFE, 0x7F, 0xFC, 0x7F, 0xF0,
+	  0x7F, 0xE0, 0x7F, 0xE0, 0x7F, 0xF0, 0x7F, 0xF8,
+	  0x7F, 0xFC, 0x7F, 0xFE, 0x7F, 0xFC, 0x73, 0xF8,
+	  0x61, 0xF0, 0x60, 0xE0, 0x40, 0x40, 0x00, 0x00 },
+};
+
+static struct pcursor cursor = arrow;
+static struct pt curpos;
+static bool cursor_on;		/* once the mouse is in use */
+
+static struct rect cursor_rect(void)
+{
+	struct pt p = { curpos.x + cursor.off.x, curpos.y + cursor.off.y };
+
+	return (struct rect){ p, { p.x + 16, p.y + 16 } };
+}
+
+/* the pixel at (x, y) of the frame buffer: the screen, or the pointer */
+static inline u32 fb_pixel(u32 s, int x, int y, const struct rect *cr)
+{
+	int cx, cy, i;
+	u8 m;
+
+	if (!cursor_on || x < cr->min.x || x >= cr->max.x ||
+	    y < cr->min.y || y >= cr->max.y)
+		return s;
+	cx = x - cr->min.x;
+	cy = y - cr->min.y;
+	i = cy * 2 + cx / 8;
+	m = 0x80 >> (cx % 8);
+	if (cursor.set[i] & m)
+		return 0xff000000;
+	if (cursor.clr[i] & m)
+		return 0xffffffff;
+	return s;
+}
+
+static void cursor_redraw(struct rect old)
+{
+	struct rect now = cursor_rect();
+
+	draw_flush(&old);
+	draw_flush(&now);
+}
+
+/* the pointer moved; called by readers of /dev/mouse, which have an mm */
+void draw_cursor_move(int x, int y)
+{
+	struct rect old;
+
+	mutex_lock(&draw_lock);
+	if (!cursor_on || curpos.x != x || curpos.y != y) {
+		old = cursor_rect();
+		curpos = (struct pt){ x, y };
+		cursor_on = true;
+		cursor_redraw(old);
+	}
+	mutex_unlock(&draw_lock);
+}
+
+/* /dev/cursor: offset[2*4] clr[32] set[32], or nothing for the arrow */
+void draw_cursor_set(const u8 *buf, size_t n)
+{
+	struct rect old;
+
+	mutex_lock(&draw_lock);
+	old = cursor_rect();
+	if (n >= 72) {
+		cursor.off = (struct pt){ (s32)get_unaligned_le32(buf),
+					  (s32)get_unaligned_le32(buf + 4) };
+		memcpy(cursor.clr, buf + 8, 32);
+		memcpy(cursor.set, buf + 40, 32);
+	} else {
+		cursor = arrow;
+	}
+	if (cursor_on)
+		cursor_redraw(old);
+	mutex_unlock(&draw_lock);
+}
+
+/*
  * Copy the screen to the frame buffer.  fbdev cannot be written from
  * kernel buffers, so the rows go through a scratch page in the address
  * space of the client whose system call we are in.
  */
 void draw_flush(const struct rect *rp)
 {
-	struct rect r = rp ? *rp : screen_image->r;
+	struct rect r = rp ? *rp : screen_image->r, cr;
 	size_t len, map;
 	unsigned long ubuf;
 	u8 *row;
@@ -784,23 +882,26 @@ void draw_flush(const struct rect *rp)
 		       MAP_PRIVATE | MAP_ANONYMOUS, 0);
 	if (!row || IS_ERR_VALUE(ubuf))
 		goto out;
+	cr = cursor_rect();
 	for (y = r.min.y; y < r.max.y; y++) {
 		u32 *s = pixel(screen_image, r.min.x, y);
 		loff_t pos = (loff_t)y * fb_stride + r.min.x * bpp;
 
 		for (x = 0; x < rect_dx(&r); x++) {
+			u32 p = fb_pixel(s[x], r.min.x + x, y, &cr);
+
 			switch (bpp) {
 			case 4:
-				((u32 *)row)[x] = s[x];
+				((u32 *)row)[x] = p;
 				break;
 			case 3:
-				row[3 * x] = B(s[x]);
-				row[3 * x + 1] = G(s[x]);
-				row[3 * x + 2] = R(s[x]);
+				row[3 * x] = B(p);
+				row[3 * x + 1] = G(p);
+				row[3 * x + 2] = R(p);
 				break;
 			default:
-				((u16 *)row)[x] = (R(s[x]) >> 3) << 11 |
-						  (G(s[x]) >> 2) << 5 | B(s[x]) >> 3;
+				((u16 *)row)[x] = (R(p) >> 3) << 11 |
+						  (G(p) >> 2) << 5 | B(p) >> 3;
 			}
 		}
 		if (copy_to_user((void __user *)ubuf, row, len) ||

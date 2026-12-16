@@ -9,7 +9,7 @@ while IFS= read -r line; do
 done < /t/expected.txt
 # a graphical program: clock must change the screen
 (MODDIR=/mod sh /t/abiemu-chroot plan9 $R /bin/clock &) ; sleep 5
-px=$(dd if=/dev/fb0 bs=1 skip=$((5 * $(cat /sys/class/graphics/fb0/stride))) count=3 2>/dev/null | od -An -tx1 | tr -d ' ')
+px=$(dd if=/dev/fb0 bs=1 skip=$((5 * $(cat /sys/class/graphics/fb0/stride) + 300)) count=3 2>/dev/null | od -An -tx1 | tr -d ' ')
 echo "# clock background pixel: $px"
 [ "$px" = ffffea ] || [ "$px" = eaffff ] || { echo "MISSING: clock on /dev/draw"; fail=1; }
 killall clock 2>/dev/null
@@ -30,6 +30,28 @@ if [ -e /t/uiput ]; then
 	else
 		echo "MISSING: typing into acme"; fail=1
 	fi
+fi
+# rio: two overlapping windows, and commands typed into the rc one
+if [ -e /t/uiput ] && [ -x $R/bin/rio ]; then
+	killall acme 2>/dev/null; sleep 1
+	(MODDIR=/mod sh /t/abiemu-chroot -g plan9 $R /bin/rio \
+		-i 'window -r 40 40 400 300 clock; window -r 300 200 900 600 rc' >/tmp/rio.log 2>&1 &)
+	sleep 8
+	s=$(cat /sys/class/graphics/fb0/stride)
+	pixel() { dd if=/dev/fb0 bs=1 skip=$(($2 * s + $1 * 3)) count=3 2>/dev/null | od -An -tx1 | tr -d ' '; }
+	echo "# rio: clock $(pixel 100 100), overlap $(pixel 350 250)"
+	case $(pixel 100 100) in ffffea|eaffff) ;; *) echo "MISSING: rio clock window"; fail=1 ;; esac
+	[ "$(pixel 350 250)" = ffffff ] || { echo "MISSING: rio window on top"; fail=1; }
+	echo "m 600 400" > /dev/p9mouse; sleep 0.3
+	uiput click 1 sleep 300 type 'echo typed into rio >/tmp/rio.txt' key enter
+	sleep 3
+	if grep -q "typed into rio" $R/tmp/rio.txt 2>/dev/null; then
+		echo "# rio ran a command typed into its rc window"
+	else
+		echo "MISSING: rio rc window"; fail=1
+	fi
+	[ $fail = 0 ] || { echo "--- rio log"; cat /tmp/rio.log; ps -o pid,comm | grep -E "acme|rio|rc|clock"; }
+	killall rio 2>/dev/null
 fi
 dmesg | grep -E "abiemu: plan9|traps:|BUG|Oops|WARNING"
 [ $fail = 0 ] && echo "RESULT 9front: PASS" || echo "RESULT 9front: FAIL"

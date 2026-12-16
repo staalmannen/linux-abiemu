@@ -105,6 +105,8 @@ struct dimg *dimg_alloc(u32 chan, bool repl, struct rect r, struct rect clipr,
 void dimg_put(struct dimg *i);
 void dscreen_put(struct dscreen *s);
 void draw_flush_dirty(void);
+void draw_cursor_move(int x, int y);
+void draw_cursor_set(const u8 *buf, size_t n);
 int draw_mesg(struct dclient *c, const u8 *a, size_t n);
 int chan_to_str(u32 chan, char *buf, size_t n);
 int chan_depth(u32 chan);

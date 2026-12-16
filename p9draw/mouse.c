@@ -10,8 +10,8 @@
  *	m%11d %11d %11d %11ld 	(x, y, buttons, msec)
  *
  * and block until the state changes.  Writes of "m x y" move the
- * pointer.  Cursor images written to /dev/cursor are accepted (the
- * frame buffer console has no hardware cursor to show them on).
+ * pointer.  Cursor images written to /dev/cursor are drawn over the
+ * frame buffer by draw.c, once a program reads the mouse.
  */
 #include <linux/kernel.h>
 #include <linux/module.h>
@@ -181,6 +181,7 @@ static ssize_t p9mouse_read(struct file *f, char __user *buf, size_t n,
 	b = mbuttons;
 	mbuttons &= ~(8 | 16);			/* wheel clicks are momentary */
 	spin_unlock_irq(&mouse_lock);
+	draw_cursor_move(x, y);
 	len = scnprintf(s, sizeof(s), "m%11d %11d %11d %11u ", x, y, b,
 			jiffies_to_msecs(jiffies));
 	return copy_to_user(buf, s, len) ? -EFAULT : len;
@@ -204,9 +205,13 @@ static ssize_t p9mouse_write(struct file *f, const char __user *buf, size_t n,
 	mx = x;
 	my = y;
 	mouse_clamp();
+	x = mx;
+	y = my;
 	mseq++;
 	spin_unlock_irq(&mouse_lock);
 	wake_up_interruptible(&mouse_wq);
+	if (current->mm)
+		draw_cursor_move(x, y);
 	return n;
 }
 
@@ -218,6 +223,11 @@ static const struct file_operations p9mouse_fops = {
 static ssize_t p9cursor_write(struct file *f, const char __user *buf,
 			      size_t n, loff_t *pos)
 {
+	u8 c[72];
+
+	if (n >= sizeof(c) && copy_from_user(c, buf, sizeof(c)))
+		return -EFAULT;
+	draw_cursor_set(c, n >= sizeof(c) ? sizeof(c) : 0);
 	return n;
 }
 
