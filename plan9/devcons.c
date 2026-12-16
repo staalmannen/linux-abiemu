@@ -41,6 +41,11 @@ static char *user = "glenda";
 module_param(user, charp, 0644);
 MODULE_PARM_DESC(user, "the Plan 9 user name in /dev/user and /dev/hostowner");
 
+const char *p9_user_name(void)
+{
+	return user;
+}
+
 enum { C_BINTIME, C_TIME, C_PID, C_PPID, C_USER, C_HOSTOWNER, C_SYSNAME,
        C_CPUTIME, C_OSVERSION, C_CONSCTL, NCONS };
 

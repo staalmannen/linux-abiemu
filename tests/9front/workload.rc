@@ -20,4 +20,14 @@ cd /tmp; echo 'all:V:
 ramfs -m /mnt && echo data > /mnt/hello && cat /mnt/hello
 unmount /mnt
 ramfs -S rtest && ls /srv && mount -c /srv/rtest /mnt && echo posted > /mnt/f && cat /mnt/f
+user=`{cat /dev/user}
+sleep 100 &
+sp=$apid
+ps | awk '$2 == '$sp' {print "ps:", $1, $NF}'
+echo args: `{cat /proc/$sp/args}
+kill sleep | rc
+wait
+ps | grep -s ' sleep$' || echo sleep killed
+ns | grep -s 'bind  ''#s'' /srv' && echo ns shows /srv
+sed 1q /proc/$pid/fd
 echo done

@@ -78,7 +78,7 @@ if want 9front && [ ! -e "$DEST/9front/bin/rc" ]; then
 			 basename cleanname pwd touch chmod tr uniq mtime ns hoc dc \
 			 read sum md5sum sha1sum tee xargs fmt strings file diff ed \
 			 walk tar gzip gunzip mk split look factor primes cal dd \
-			 clock colors acme stats; do
+			 clock colors acme stats ps; do
 			[ -e $N/amd64/bin/$b ] && cp $N/amd64/bin/$b $T/amd64/bin/
 		done
 	fi

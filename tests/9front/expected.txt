@@ -16,4 +16,9 @@ mk ran
 data
 /srv/rtest
 posted
+ps: glenda sleep
+args: sleep 100
+sleep killed
+ns shows /srv
+/tmp
 done

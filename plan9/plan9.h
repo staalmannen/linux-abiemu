@@ -77,6 +77,13 @@ void p9_mem_fork_return(void);
 /* srv.c */
 int p9_srv_init(void);
 void p9_srv_exit(void);
+
+/* proc.c */
+int p9_proc_init(void);
+void p9_proc_exit(void);
+
+/* devcons.c */
+const char *p9_user_name(void);
 long p9_srv_open(const char __user *upath, bool cexec);
 
 /* devcons.c */

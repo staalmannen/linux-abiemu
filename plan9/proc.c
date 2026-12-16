@@ -1,0 +1,802 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * abi_plan9 - /proc, the process device (#p)
+ *
+ *	mount -t p9proc none /proc
+ *
+ * One directory per process (thread group) in the caller's pid
+ * namespace, holding the files Plan 9 programs such as ps, kill, slay,
+ * pstree and ns read:
+ *
+ *	status	text, user, state, six times in ms, memory in KB, priorities
+ *	args	the arguments, quoted as by %q
+ *	note	writing a note posts it (as the matching Linux signal)
+ *	notepg	the same, for the whole note group (process group)
+ *	ctl	kill, stop, start; the rest is accepted and ignored
+ *	noteid, ppid
+ *	fd	the current directory, then one line per descriptor
+ *	ns	the name space as bind/mount commands, then "cd dir"
+ *
+ * Linux processes show up too, as everything shares one kernel.  The
+ * name space comes from the target's /proc/N/mountinfo, read through a
+ * private procfs instance, so it reflects what the process really sees
+ * (paths relative to its root, which is the chroot).  As in Plan 9, fd
+ * and ns hand out one line per read().
+ */
+#include <linux/kernel.h>
+#include <linux/module.h>
+#include <linux/fs.h>
+#include <linux/fs_context.h>
+#include <linux/fs_struct.h>
+#include <linux/fdtable.h>
+#include <linux/file.h>
+#include <linux/mount.h>
+#include <linux/namei.h>
+#include <linux/pid_namespace.h>
+#include <linux/proc_fs.h>
+#include <linux/sched/mm.h>
+#include <linux/sched/signal.h>
+#include <linux/sched/cputime.h>
+#include <linux/sched/task.h>
+#include <linux/slab.h>
+#include <linux/uaccess.h>
+#include <linux/vmalloc.h>
+
+#include "plan9.h"
+
+#define P9PROC_MAGIC	0x39707263	/* "9prc" */
+#define P9PROC_BUF	(16 * 1024)
+
+enum {
+	Qdir, Qargs, Qctl, Qfd, Qnote, Qnoteid, Qnotepg, Qns, Qppid, Qstatus,
+	Qmax
+};
+
+static const struct {
+	const char	*name;
+	umode_t		mode;
+	bool		lines;		/* one line per read() */
+} procfiles[Qmax] = {
+	[Qargs]		= { "args",	0444 },
+	[Qctl]		= { "ctl",	0222 },
+	[Qfd]		= { "fd",	0444, true },
+	[Qnote]		= { "note",	0222 },
+	[Qnoteid]	= { "noteid",	0444 },
+	[Qnotepg]	= { "notepg",	0222 },
+	[Qns]		= { "ns",	0444, true },
+	[Qppid]		= { "ppid",	0444 },
+	[Qstatus]	= { "status",	0444 },
+};
+
+/* inode->i_private: the process; the file is in i_generation */
+#define PROC_PID(i)	((struct pid *)(i)->i_private)
+#define PROC_Q(i)	((i)->i_generation)
+
+static struct vfsmount *linux_proc;	/* for mountinfo */
+
+static const struct inode_operations proc_root_iops, proc_pid_iops;
+static const struct file_operations proc_root_fops, proc_pid_fops,
+				    proc_file_fops;
+
+/* ---- helpers ---- */
+
+static struct task_struct *proc_task(struct inode *inode)
+{
+	return get_pid_task(PROC_PID(inode), PIDTYPE_TGID);
+}
+
+static const char *task_user(struct task_struct *t, char *buf, size_t n)
+{
+	uid_t uid = from_kuid_munged(current_user_ns(), task_uid(t));
+
+	if (uid == from_kuid_munged(current_user_ns(), current_uid()))
+		return p9_user_name();
+	snprintf(buf, n, "%u", uid);
+	return buf;
+}
+
+static const char *task_state(struct task_struct *t)
+{
+	switch (task_state_to_char(t)) {
+	case 'R':	return "Running";
+	case 'S':	return "Sleep";
+	case 'D':	return "Wakeme";
+	case 'T':
+	case 't':	return "Stopped";
+	case 'Z':
+	case 'X':	return "Moribund";
+	case 'I':	return "Idle";
+	}
+	return "Ready";
+}
+
+/* Plan 9 %q: quote when needed, doubling quotes */
+static int quote(char *buf, size_t n, const char *s)
+{
+	const char *p;
+	size_t i = 0;
+	bool q = !*s;
+
+	for (p = s; *p; p++)
+		if (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\'' ||
+		    *p == '`' || *p == '^' || *p == '#' || *p == '=' ||
+		    *p == ';' || *p == '|' || *p == '&' || *p == '(' ||
+		    *p == ')' || *p == '{' || *p == '}' || *p == '<' ||
+		    *p == '>' || *p == '$')
+			q = true;
+	if (!q)
+		return scnprintf(buf, n, "%s", s);
+#define PUT(c) do { if (i + 1 < n) buf[i++] = (c); } while (0)
+	PUT('\'');
+	for (p = s; *p; p++) {
+		if (*p == '\'')
+			PUT('\'');
+		PUT(*p);
+	}
+	PUT('\'');
+#undef PUT
+	if (n)
+		buf[i] = 0;
+	return i;
+}
+
+static int gen_status(struct task_struct *t, char *buf, size_t n)
+{
+	char text[TASK_COMM_LEN], ubuf[16], *c;
+	struct task_struct *th;
+	u64 ut = 0, st = 0, real, cut, cst, mem = 0;
+	struct mm_struct *mm;
+	int nice;
+
+	strscpy(text, t->comm, sizeof(text));
+	for (c = text; *c; c++)
+		if (*c == ' ')
+			*c = '_';
+	rcu_read_lock();
+	for_each_thread(t, th) {
+		ut += th->utime;
+		st += th->stime;
+	}
+	rcu_read_unlock();
+	cut = t->signal->cutime;
+	cst = t->signal->cstime;
+	real = ktime_get_boottime_ns() - t->start_boottime;
+	mm = get_task_mm(t);
+	if (mm) {
+		mem = (u64)(get_mm_counter_sum(mm, MM_FILEPAGES) +
+			    get_mm_counter_sum(mm, MM_ANONPAGES) +
+			    get_mm_counter_sum(mm, MM_SHMEMPAGES))
+		      << (PAGE_SHIFT - 10);
+		mmput(mm);
+	}
+	nice = task_nice(t);
+	return scnprintf(buf, n,
+		"%-27s %-27s %-11s "
+		"%11llu %11llu %11llu "
+		"%11llu %11llu %11llu "
+		"%11llu %11d %11d\n",
+		text, task_user(t, ubuf, sizeof(ubuf)), task_state(t),
+		div_u64(ut, NSEC_PER_MSEC), div_u64(st, NSEC_PER_MSEC),
+		div_u64(real, NSEC_PER_MSEC),
+		div_u64(cut, NSEC_PER_MSEC), div_u64(cst, NSEC_PER_MSEC), 0ULL,
+		mem, 10 - nice / 2, 10 - nice / 2);
+}
+
+static int gen_args(struct task_struct *t, char *buf, size_t n)
+{
+	struct mm_struct *mm = get_task_mm(t);
+	unsigned long len;
+	char *raw, *a, *end;
+	int got, i = 0;
+
+	if (!mm)
+		return 0;
+	len = min_t(unsigned long, mm->arg_end - mm->arg_start, PAGE_SIZE - 1);
+	raw = kmalloc(PAGE_SIZE, GFP_KERNEL);
+	if (!raw) {
+		mmput(mm);
+		return -ENOMEM;
+	}
+	got = access_process_vm(t, mm->arg_start, raw, len, FOLL_FORCE);
+	mmput(mm);
+	if (got <= 0) {
+		kfree(raw);
+		return 0;
+	}
+	raw[got] = 0;
+	end = raw + got;
+	for (a = raw; a < end; a += strlen(a) + 1) {
+		if (i)
+			i += scnprintf(buf + i, n - i, " ");
+		i += quote(buf + i, n - i, a);
+	}
+	kfree(raw);
+	return i;
+}
+
+struct fdgen {
+	char	*buf;
+	size_t	n;
+	int	i;
+	char	*path;
+};
+
+static void fd_type(struct file *f, char *dc)
+{
+	umode_t m = file_inode(f)->i_mode;
+
+	*dc = S_ISFIFO(m) ? '|' : S_ISSOCK(m) ? 'I' :
+	      (S_ISCHR(m) || S_ISBLK(m)) ? 'c' : 'M';
+}
+
+static int fd_line(const void *v, struct file *f, unsigned int fd)
+{
+	struct fdgen *g = (struct fdgen *)v;
+	static const char modes[] = "r w rw";
+	char dc, *p;
+	int acc;
+
+	if ((f->f_mode & FMODE_READ) && (f->f_mode & FMODE_WRITE))
+		acc = 2;
+	else if (f->f_mode & FMODE_WRITE)
+		acc = 1;
+	else
+		acc = 0;
+	fd_type(f, &dc);
+	p = d_path(&f->f_path, g->path, PATH_MAX);
+	if (IS_ERR(p))
+		p = "?";
+	g->i += scnprintf(g->buf + g->i, g->n - g->i,
+		"%3u %.2s %c %4d (%.16llx %u %.2x) %5d %8lld %s\n",
+		fd, &modes[acc * 2], dc, 0,
+		(unsigned long long)file_inode(f)->i_ino, 0,
+		S_ISDIR(file_inode(f)->i_mode) ? 0x80 : 0, 0,
+		(long long)f->f_pos, p);
+	return g->i >= g->n - 1;	/* stop when full */
+}
+
+static int task_cwd(struct task_struct *t, char *path, char *buf, size_t n)
+{
+	struct path pwd;
+	char *p;
+
+	task_lock(t);
+	if (!t->fs) {
+		task_unlock(t);
+		return scnprintf(buf, n, "/\n");
+	}
+	get_fs_pwd(t->fs, &pwd);
+	task_unlock(t);
+	p = d_path(&pwd, path, PATH_MAX);
+	path_put(&pwd);
+	return scnprintf(buf, n, "%s\n", IS_ERR(p) ? "/" : p);
+}
+
+static int gen_fd(struct task_struct *t, char *buf, size_t n)
+{
+	struct fdgen g = { .buf = buf, .n = n };
+
+	g.path = kmalloc(PATH_MAX, GFP_KERNEL);
+	if (!g.path)
+		return -ENOMEM;
+	g.i = task_cwd(t, g.path, buf, n);
+	task_lock(t);
+	if (t->files)
+		iterate_fd(t->files, 0, fd_line, &g);
+	task_unlock(t);
+	kfree(g.path);
+	return g.i;
+}
+
+/* the device letter Plan 9 would show for a Linux file system */
+static const char *fs_dev(const char *fstype)
+{
+	static const struct { const char *fs, *dev; } map[] = {
+		{ "p9srv", "#s" }, { "p9proc", "#p" }, { "p9net", "#I" },
+		{ "p9draw", "#i" }, { "devtmpfs", "#c" },
+		{ "proc", "#p" }, { "sysfs", "#$" },
+	};
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(map); i++)
+		if (!strcmp(map[i].fs, fstype))
+			return map[i].dev;
+	return NULL;
+}
+
+/* unescape the \040 octal escapes of mountinfo */
+static void unoct(char *s)
+{
+	char *d = s;
+
+	while (*s) {
+		if (s[0] == '\\' && s[1] >= '0' && s[1] <= '7' &&
+		    s[2] >= '0' && s[2] <= '7' && s[3] >= '0' && s[3] <= '7') {
+			*d++ = (s[1] - '0') * 64 + (s[2] - '0') * 8 + (s[3] - '0');
+			s += 4;
+		} else
+			*d++ = *s++;
+	}
+	*d = 0;
+}
+
+/* one mountinfo line to one ns line */
+static int ns_line(char *l, char *buf, size_t n)
+{
+	char *f[12], *dev, src[256], q1[300], q2[300];
+	int nf = 0, i, dash = -1;
+
+	while (nf < ARRAY_SIZE(f) && (f[nf] = strsep(&l, " ")) != NULL) {
+		if (!strcmp(f[nf], "-"))
+			dash = nf;
+		if (dash < 0 && nf >= 6) {	/* skip optional fields */
+			continue;
+		}
+		nf++;
+	}
+	/* f: 0 id 1 parent 2 dev 3 root 4 mountpoint 5 opts [6 -] 7 fstype 8 source */
+	if (dash < 0 || nf < dash + 3)
+		return 0;
+	for (i = 3; i <= 4; i++)
+		unoct(f[i]);
+	unoct(f[dash + 2]);
+	quote(q2, sizeof(q2), f[4]);
+	if (!strcmp(f[dash + 1], "9p")) {
+		quote(q1, sizeof(q1), f[dash + 2]);
+		return scnprintf(buf, n, "mount -c %s %s\n", q1, q2);
+	}
+	if (strcmp(f[3], "/")) {		/* a bind of a subtree */
+		quote(q1, sizeof(q1), f[3]);
+		return scnprintf(buf, n, "bind %s %s\n", q1, q2);
+	}
+	/* abiemu-chroot mounts the environment as a tmpfs called "env" */
+	if (!strcmp(f[dash + 1], "tmpfs") && !strcmp(f[dash + 2], "env"))
+		dev = "#e";
+	else
+		dev = (char *)fs_dev(f[dash + 1]);
+	if (!dev) {
+		snprintf(src, sizeof(src), "#%s", f[dash + 1]);
+		dev = src;
+	}
+	quote(q1, sizeof(q1), dev);
+	return scnprintf(buf, n, "bind %s %s\n", q1, q2);
+}
+
+static int gen_ns(struct task_struct *t, char *buf, size_t n)
+{
+	char name[32], *mi, *l, *next, *path;
+	struct file *f;
+	loff_t pos = 0;
+	ssize_t got;
+	int i = 0;
+
+	if (!linux_proc)
+		return -ENOSYS;
+	snprintf(name, sizeof(name), "%d/mountinfo",
+		 pid_nr_ns(task_tgid(t), proc_pid_ns(linux_proc->mnt_sb)));
+	f = file_open_root_mnt(linux_proc, name, O_RDONLY, 0);
+	if (IS_ERR(f))
+		return PTR_ERR(f);
+	mi = kvmalloc(P9PROC_BUF, GFP_KERNEL);
+	path = kmalloc(PATH_MAX, GFP_KERNEL);
+	if (!mi || !path) {
+		fput(f);
+		kvfree(mi);
+		kfree(path);
+		return -ENOMEM;
+	}
+	got = kernel_read(f, mi, P9PROC_BUF - 1, &pos);
+	fput(f);
+	if (got < 0)
+		got = 0;
+	mi[got] = 0;
+	for (l = mi; l && *l; l = next) {
+		next = strchr(l, '\n');
+		if (next)
+			*next++ = 0;
+		i += ns_line(l, buf + i, n - i);
+	}
+	if (task_cwd(t, path, mi, P9PROC_BUF) > 0) {
+		strim(mi);
+		quote(path, PATH_MAX, mi);
+		i += scnprintf(buf + i, n - i, "cd %s\n", path);
+	}
+	kvfree(mi);
+	kfree(path);
+	return i;
+}
+
+/* ---- files ---- */
+
+struct procbuf {
+	int	len;
+	int	next;		/* for line files: byte offset of next line */
+	char	buf[];
+};
+
+static int proc_file_open(struct inode *inode, struct file *file)
+{
+	struct task_struct *t;
+	struct procbuf *pb;
+	int q = PROC_Q(inode), len = 0;
+
+	if (!(file->f_mode & FMODE_READ))
+		return 0;
+	t = proc_task(inode);
+	if (!t)
+		return -ESRCH;
+	pb = kvzalloc(sizeof(*pb) + P9PROC_BUF, GFP_KERNEL);
+	if (!pb) {
+		put_task_struct(t);
+		return -ENOMEM;
+	}
+	switch (q) {
+	case Qstatus:	len = gen_status(t, pb->buf, P9PROC_BUF); break;
+	case Qargs:	len = gen_args(t, pb->buf, P9PROC_BUF); break;
+	case Qfd:	len = gen_fd(t, pb->buf, P9PROC_BUF); break;
+	case Qns:	len = gen_ns(t, pb->buf, P9PROC_BUF); break;
+	case Qnoteid:
+		len = scnprintf(pb->buf, P9PROC_BUF, "%11d ",
+				pid_vnr(task_pgrp(t)));
+		break;
+	case Qppid:
+		rcu_read_lock();
+		len = scnprintf(pb->buf, P9PROC_BUF, "%11d ",
+				task_tgid_vnr(rcu_dereference(t->real_parent)));
+		rcu_read_unlock();
+		break;
+	}
+	put_task_struct(t);
+	if (len < 0) {
+		kvfree(pb);
+		return len;
+	}
+	pb->len = len;
+	file->private_data = pb;
+	return 0;
+}
+
+static int proc_file_release(struct inode *inode, struct file *file)
+{
+	kvfree(file->private_data);
+	return 0;
+}
+
+static ssize_t proc_file_read(struct file *file, char __user *ubuf,
+			      size_t n, loff_t *ppos)
+{
+	struct procbuf *pb = file->private_data;
+	char *s, *e;
+	size_t len;
+
+	if (!pb)
+		return -EBADF;
+	if (!procfiles[PROC_Q(file_inode(file))].lines)
+		return simple_read_from_buffer(ubuf, n, ppos, pb->buf, pb->len);
+	if (pb->next >= pb->len)
+		return 0;
+	s = pb->buf + pb->next;
+	e = memchr(s, '\n', pb->len - pb->next);
+	len = e ? e - s + 1 : pb->len - pb->next;
+	if (len > n)
+		return -ENAMETOOLONG;	/* Plan 9: "buffer too small" */
+	if (copy_to_user(ubuf, s, len))
+		return -EFAULT;
+	pb->next += len;
+	*ppos += len;
+	return len;
+}
+
+static int note_sig(const char *note)
+{
+	static const struct { const char *n; int sig; } map[] = {
+		{ "interrupt", SIGINT }, { "hangup", SIGHUP },
+		{ "quit", SIGQUIT }, { "alarm", SIGALRM },
+		{ "kill", SIGTERM }, { "usr1", SIGUSR1 }, { "usr2", SIGUSR2 },
+		{ "sys: write on closed pipe", SIGPIPE },
+	};
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(map); i++)
+		if (!strcmp(map[i].n, note))
+			return map[i].sig;
+	return SIGTERM;
+}
+
+static ssize_t proc_file_write(struct file *file, const char __user *ubuf,
+			       size_t n, loff_t *ppos)
+{
+	struct inode *inode = file_inode(file);
+	struct pid *pid = PROC_PID(inode);
+	char msg[P9_ERRMAX];
+	struct task_struct *t;
+	struct pid *pg;
+	int sig, err;
+
+	if (n >= sizeof(msg))
+		return -EINVAL;
+	if (copy_from_user(msg, ubuf, n))
+		return -EFAULT;
+	msg[n] = 0;
+	strim(msg);
+	switch (PROC_Q(inode)) {
+	case Qnote:
+		err = kill_pid(pid, note_sig(msg), 1);
+		break;
+	case Qnotepg:
+		t = get_pid_task(pid, PIDTYPE_TGID);
+		if (!t)
+			return -ESRCH;
+		pg = get_pid(task_pgrp(t));
+		put_task_struct(t);
+		err = kill_pgrp(pg, note_sig(msg), 1);
+		put_pid(pg);
+		break;
+	case Qctl:
+		if (!strcmp(msg, "kill"))
+			sig = SIGKILL;
+		else if (!strcmp(msg, "stop"))
+			sig = SIGSTOP;
+		else if (!strcmp(msg, "start"))
+			sig = SIGCONT;
+		else
+			return n;	/* hang, pri, wired, ...: ignored */
+		err = kill_pid(pid, sig, 1);
+		break;
+	default:
+		return -EPERM;
+	}
+	return err ? err : n;
+}
+
+static const struct file_operations proc_file_fops = {
+	.owner		= THIS_MODULE,
+	.open		= proc_file_open,
+	.release	= proc_file_release,
+	.read		= proc_file_read,
+	.write		= proc_file_write,
+	.llseek		= noop_llseek,
+};
+
+/* ---- directories ---- */
+
+static struct inode *proc_inode(struct super_block *sb, struct pid *pid,
+				int q, struct task_struct *t)
+{
+	struct inode *inode = new_inode(sb);
+
+	if (!inode)
+		return NULL;
+	inode->i_ino = pid ? ((u64)pid_vnr(pid) << 4 | q) : 1;
+	inode->i_private = pid ? get_pid(pid) : NULL;
+	inode->i_generation = q;
+	if (t) {
+		const struct cred *c;
+
+		rcu_read_lock();
+		c = __task_cred(t);
+		inode->i_uid = c->euid;
+		inode->i_gid = c->egid;
+		rcu_read_unlock();
+	}
+	simple_inode_init_ts(inode);
+	if (q == Qdir) {
+		inode->i_mode = S_IFDIR | 0555;
+		inode->i_op = pid ? &proc_pid_iops : &proc_root_iops;
+		inode->i_fop = pid ? &proc_pid_fops : &proc_root_fops;
+		set_nlink(inode, 2);
+	} else {
+		inode->i_mode = S_IFREG | procfiles[q].mode;
+		inode->i_fop = &proc_file_fops;
+	}
+	return inode;
+}
+
+static struct dentry *proc_root_lookup(struct inode *dir, struct dentry *d,
+				       unsigned int flags)
+{
+	struct task_struct *t;
+	struct inode *inode;
+	struct pid *pid;
+	unsigned int nr;
+
+	if (kstrtouint(d->d_name.name, 10, &nr))
+		return ERR_PTR(-ENOENT);
+	pid = find_get_pid(nr);
+	t = pid ? get_pid_task(pid, PIDTYPE_TGID) : NULL;
+	if (!t) {
+		put_pid(pid);
+		return ERR_PTR(-ENOENT);
+	}
+	inode = proc_inode(dir->i_sb, pid, Qdir, t);
+	put_task_struct(t);
+	put_pid(pid);
+	if (!inode)
+		return ERR_PTR(-ENOMEM);
+	return d_splice_alias(inode, d);
+}
+
+static int proc_root_iterate(struct file *file, struct dir_context *ctx)
+{
+	struct pid_namespace *ns = task_active_pid_ns(current);
+	char name[16];
+	struct pid *pid;
+	int nr, len;
+
+	if (!dir_emit_dots(file, ctx))
+		return 0;
+	for (nr = ctx->pos - 2 + 1; ; nr++) {
+		rcu_read_lock();
+		pid = find_ge_pid(nr, ns);
+		if (!pid) {
+			rcu_read_unlock();
+			break;
+		}
+		nr = pid_nr_ns(pid, ns);
+		if (!pid_task(pid, PIDTYPE_TGID)) {
+			rcu_read_unlock();
+			continue;
+		}
+		rcu_read_unlock();
+		len = snprintf(name, sizeof(name), "%d", nr);
+		ctx->pos = nr + 2 - 1;
+		if (!dir_emit(ctx, name, len, (u64)nr << 4, DT_DIR))
+			return 0;
+		ctx->pos = nr + 2;
+	}
+	ctx->pos = INT_MAX;
+	return 0;
+}
+
+static struct dentry *proc_pid_lookup(struct inode *dir, struct dentry *d,
+				      unsigned int flags)
+{
+	struct task_struct *t;
+	struct inode *inode;
+	int q;
+
+	for (q = Qdir + 1; q < Qmax; q++)
+		if (!strcmp(d->d_name.name, procfiles[q].name))
+			break;
+	if (q == Qmax)
+		return ERR_PTR(-ENOENT);
+	t = proc_task(dir);
+	if (!t)
+		return ERR_PTR(-ENOENT);
+	inode = proc_inode(dir->i_sb, PROC_PID(dir), q, t);
+	put_task_struct(t);
+	if (!inode)
+		return ERR_PTR(-ENOMEM);
+	return d_splice_alias(inode, d);
+}
+
+static int proc_pid_iterate(struct file *file, struct dir_context *ctx)
+{
+	struct inode *dir = file_inode(file);
+	int q;
+
+	if (!pid_has_task(PROC_PID(dir), PIDTYPE_TGID))
+		return -ENOENT;
+	if (!dir_emit_dots(file, ctx))
+		return 0;
+	for (q = ctx->pos - 2 + 1; q < Qmax; q++) {
+		if (!dir_emit(ctx, procfiles[q].name, strlen(procfiles[q].name),
+			      dir->i_ino | q, DT_REG))
+			return 0;
+		ctx->pos = q + 2;
+	}
+	return 0;
+}
+
+/* pid directories go away with their process */
+static int proc_revalidate(struct inode *dir, const struct qstr *name,
+			   struct dentry *d, unsigned int flags)
+{
+	struct inode *inode = d_inode_rcu(d);
+
+	if (!inode)
+		return 0;
+	if (!PROC_PID(inode))
+		return 1;
+	return pid_has_task(PROC_PID(inode), PIDTYPE_TGID);
+}
+
+static const struct dentry_operations proc_dops = {
+	.d_revalidate	= proc_revalidate,
+	.d_delete	= always_delete_dentry,
+};
+
+static const struct inode_operations proc_root_iops = {
+	.lookup	= proc_root_lookup,
+};
+
+static const struct inode_operations proc_pid_iops = {
+	.lookup	= proc_pid_lookup,
+};
+
+static const struct file_operations proc_root_fops = {
+	.read		= generic_read_dir,
+	.iterate_shared	= proc_root_iterate,
+	.llseek		= generic_file_llseek,
+};
+
+static const struct file_operations proc_pid_fops = {
+	.read		= generic_read_dir,
+	.iterate_shared	= proc_pid_iterate,
+	.llseek		= generic_file_llseek,
+};
+
+static void proc_evict(struct inode *inode)
+{
+	clear_inode(inode);
+	put_pid(PROC_PID(inode));
+}
+
+static const struct super_operations proc_sops = {
+	.statfs		= simple_statfs,
+	.evict_inode	= proc_evict,
+	.drop_inode	= generic_delete_inode,
+};
+
+static int proc_fill_super(struct super_block *sb, struct fs_context *fc)
+{
+	struct inode *root;
+
+	sb->s_blocksize = PAGE_SIZE;
+	sb->s_blocksize_bits = PAGE_SHIFT;
+	sb->s_magic = P9PROC_MAGIC;
+	sb->s_op = &proc_sops;
+	sb->s_time_gran = 1;
+	set_default_d_op(sb, &proc_dops);
+	root = proc_inode(sb, NULL, Qdir, NULL);
+	if (!root)
+		return -ENOMEM;
+	sb->s_root = d_make_root(root);
+	return sb->s_root ? 0 : -ENOMEM;
+}
+
+static int proc_get_tree(struct fs_context *fc)
+{
+	return get_tree_nodev(fc, proc_fill_super);
+}
+
+static const struct fs_context_operations proc_context_ops = {
+	.get_tree = proc_get_tree,
+};
+
+static int proc_init_fs_context(struct fs_context *fc)
+{
+	fc->ops = &proc_context_ops;
+	return 0;
+}
+
+static struct file_system_type proc_fs_type = {
+	.owner			= THIS_MODULE,
+	.name			= "p9proc",
+	.init_fs_context	= proc_init_fs_context,
+	.kill_sb		= kill_anon_super,
+};
+
+int p9_proc_init(void)
+{
+	struct file_system_type *lp = get_fs_type("proc");
+
+	if (lp) {
+		linux_proc = kern_mount(lp);
+		module_put(lp->owner);
+		if (IS_ERR(linux_proc)) {
+			pr_warn("no private procfs, /proc/N/ns will be empty\n");
+			linux_proc = NULL;
+		}
+	}
+	return register_filesystem(&proc_fs_type);
+}
+
+void p9_proc_exit(void)
+{
+	unregister_filesystem(&proc_fs_type);
+	if (linux_proc)
+		kern_unmount(linux_proc);
+}
+
+MODULE_ALIAS_FS("p9proc");

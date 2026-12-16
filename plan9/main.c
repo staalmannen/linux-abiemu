@@ -408,10 +408,15 @@ static int __init abi_plan9_init(void)
 	err = p9_srv_init();
 	if (err)
 		goto err_cons;
-	err = abi_register_personality(&plan9_personality);
+	err = p9_proc_init();
 	if (err)
 		goto err_srv;
+	err = abi_register_personality(&plan9_personality);
+	if (err)
+		goto err_proc;
 	return 0;
+err_proc:
+	p9_proc_exit();
 err_srv:
 	p9_srv_exit();
 err_cons:
@@ -422,6 +427,7 @@ err_cons:
 static void __exit abi_plan9_exit(void)
 {
 	abi_unregister_personality(&plan9_personality);
+	p9_proc_exit();
 	p9_srv_exit();
 	p9_devcons_exit();
 	p9_exitmsg_flush();
