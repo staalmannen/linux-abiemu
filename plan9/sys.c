@@ -6,6 +6,7 @@
 #include <linux/fs.h>
 #include <linux/file.h>
 #include <linux/fdtable.h>
+#include <linux/pid_namespace.h>
 #include <linux/namei.h>
 #include <linux/stat.h>
 #include <linux/slab.h>
@@ -487,10 +488,18 @@ static long p9_sys_fauth(struct abi_ctx *ctx)
 /*
  * A note group is a Linux process group.  setpgid is called in the
  * kernel, so that it can go with the other rfork flags, and for a new
- * process before it runs (p9_rfork_noteg, from the fork hook).
+ * process before it runs (p9_rfork_child, from the fork hook).
+ *
+ * RFNOWAIT: nobody will wait for the child.  On Linux it would stay a
+ * zombie until its parent exits, one per rio window, so it is given to
+ * init as an orphan would be, before it runs.
  */
+#define P9_FORK_NOTEG	1
+#define P9_FORK_NOWAIT	2
+
 typedef long (*p9_syscall_t)(const struct pt_regs *);
 static p9_syscall_t p9_setpgid;
+static rwlock_t *p9_tasklist_lock;
 
 static int p9_setpgid_call(pid_t pid)
 {
@@ -499,10 +508,30 @@ static int p9_setpgid_call(pid_t pid)
 	return p9_setpgid ? p9_setpgid(&r) : -ENOSYS;
 }
 
-void p9_rfork_noteg(struct abi_ctx *parent, struct task_struct *child)
+static void p9_orphan(struct task_struct *child)
 {
-	if (parent->priv[4])
+	struct task_struct *reaper = task_active_pid_ns(child)->child_reaper;
+
+	if (!p9_tasklist_lock || !reaper || reaper == current)
+		return;
+	write_lock_irq(p9_tasklist_lock);
+	if (child->real_parent == current && !child->ptrace &&
+	    !(reaper->flags & PF_EXITING)) {
+		child->real_parent = reaper;
+		child->parent = reaper;
+		list_move_tail(&child->sibling, &reaper->children);
+		child->exit_signal = SIGCHLD;
+		child->parent_exec_id = reaper->self_exec_id;
+	}
+	write_unlock_irq(p9_tasklist_lock);
+}
+
+void p9_rfork_child(struct abi_ctx *parent, struct task_struct *child)
+{
+	if (parent->priv[4] & P9_FORK_NOTEG)
 		p9_setpgid_call(task_tgid_vnr(child));
+	if (parent->priv[4] & P9_FORK_NOWAIT)
+		p9_orphan(child);
 }
 
 /* rfork(int flags) */
@@ -513,6 +542,8 @@ static long p9_sys_rfork(struct abi_ctx *ctx)
 
 	if ((flags & RFNOTEG) && !p9_setpgid)
 		p9_setpgid = p9_ksym("__x64_sys_setpgid");
+	if ((flags & RFNOWAIT) && !p9_tasklist_lock)
+		p9_tasklist_lock = p9_ksym_data("tasklist_lock");
 	ctx->priv[4] = 0;
 	if (!(flags & RFPROC)) {
 		/* change the current process */
@@ -528,7 +559,8 @@ static long p9_sys_rfork(struct abi_ctx *ctx)
 			return 0;
 		return abi_native1(ctx, __NR_unshare, cf);
 	}
-	ctx->priv[4] = !!(flags & RFNOTEG);
+	ctx->priv[4] = (flags & RFNOTEG ? P9_FORK_NOTEG : 0) |
+		       (flags & RFNOWAIT ? P9_FORK_NOWAIT : 0);
 
 	/* RFMEM: share data and heap, but not the stack (see mem.c) */
 	ctx->priv[5] = 0;

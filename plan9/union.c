@@ -16,6 +16,13 @@
  * mmap are the member file system's own.  Directories below a union are
  * not unions, as in Plan 9.
  *
+ * A namespace copied by rfork(RFNAMEG) has copies of these mounts, but
+ * the members still name the original's, and once that namespace is
+ * gone their mounts (/dev/draw on /dev, say) are no longer attached.
+ * So the union also keeps the namespace it was made in and each
+ * member's name: elsewhere the members are found again by name, and
+ * the bound-on directory as whatever is under the union.
+ *
  * Jumping needs nd_jump_link(), which only procfs may use; its address
  * is looked up once through a kprobe.  Without it bind -a/-b replace,
  * as before.  Creating files in a union (MCREATE) is not supported.
@@ -30,6 +37,7 @@
 #include <linux/namei.h>
 #include <linux/slab.h>
 #include <linux/fs_struct.h>
+#include <linux/nsproxy.h>
 
 #include "plan9.h"
 
@@ -40,6 +48,9 @@ struct p9union {
 	struct list_head list;		/* on unions, while mounted */
 	int		n;
 	struct path	m[P9UNION_MAX];
+	char		*name[P9UNION_MAX];	/* m[i] by name, or NULL */
+	bool		under[P9UNION_MAX];	/* m[i] is the bound-on dir */
+	void		*ns[P9UNION_MAX];	/* m[i]'s mount namespace (compared only) */
 	char		*where;		/* the bound-on directory, as named */
 };
 
@@ -60,21 +71,60 @@ static void union_free(struct p9union *u)
 
 	if (!u)
 		return;
-	for (i = 0; i < u->n; i++)
+	for (i = 0; i < u->n; i++) {
 		path_put(&u->m[i]);
+		kfree(u->name[i]);
+	}
 	kfree(u->where);
 	kfree(u);
+}
+
+static void *cur_ns(void)
+{
+	return current->nsproxy ? (void *)current->nsproxy->mnt_ns : NULL;
+}
+
+static bool is_union_root(const struct path *p)
+{
+	return p->dentry->d_sb->s_type == &union_fs_type &&
+	       p->dentry == p->mnt->mnt_root;
+}
+
+/* member @i as seen from the current namespace (a reference) */
+static void union_member(struct p9union *u, int i, struct path *p)
+{
+	if (u->ns[i] != cur_ns()) {
+		if (u->under[i] && u->where && !kern_path(u->where, LOOKUP_FOLLOW, p)) {
+			/* the union(s) here: step down to what they cover */
+			bool down = false;
+
+			while (is_union_root(p) && follow_up(p))
+				down = true;
+			if (down && !is_union_root(p))
+				return;
+			path_put(p);
+		} else if (!u->under[i] && u->name[i] &&
+			   !kern_path(u->name[i], LOOKUP_FOLLOW, p)) {
+			return;
+		}
+	}
+	*p = u->m[i];
+	path_get(p);
 }
 
 /* the first member that has @name */
 static int union_find(struct p9union *u, const char *name, struct path *p)
 {
-	int i;
+	struct path m;
+	int i, err;
 
-	for (i = 0; i < u->n; i++)
-		if (!vfs_path_lookup(u->m[i].dentry, u->m[i].mnt, name,
-				     LOOKUP_FOLLOW, p))
+	for (i = 0; i < u->n; i++) {
+		union_member(u, i, &m);
+		err = vfs_path_lookup(m.dentry, m.mnt, name, LOOKUP_FOLLOW, p);
+		path_put(&m);
+		if (!err)
 			return 0;
+	}
 	return -ENOENT;
 }
 
@@ -202,9 +252,12 @@ static int union_iterate(struct file *file, struct dir_context *ctx)
 		return 0;
 	INIT_LIST_HEAD(&r.names);
 	for (k = 0; k < u->n && !r.err; k++) {
-		struct file *f = dentry_open(&u->m[k], O_RDONLY | O_DIRECTORY,
-					     current_cred());
+		struct path m;
+		struct file *f;
 
+		union_member(u, k, &m);
+		f = dentry_open(&m, O_RDONLY | O_DIRECTORY, current_cred());
+		path_put(&m);
 		if (IS_ERR(f))
 			continue;
 		r.ctx.pos = 0;
@@ -338,6 +391,29 @@ static struct file_system_type union_fs_type = {
 	.kill_sb		= kill_anon_super,
 };
 
+/* name the members not named yet, from the binder's root */
+static void union_names(struct p9union *u)
+{
+	char *buf = kmalloc(PATH_MAX, GFP_KERNEL), *s;
+	int i;
+
+	if (!buf)
+		return;
+	for (i = 0; i < u->n; i++) {
+		if (u->name[i] || u->under[i])
+			continue;		/* copied from another union */
+		u->ns[i] = cur_ns();
+		s = d_path(&u->m[i], buf, PATH_MAX);
+		if (IS_ERR(s))
+			continue;
+		if (u->where && !strcmp(s, u->where))
+			u->under[i] = true;
+		else
+			u->name[i] = kstrdup(s, GFP_KERNEL);
+	}
+	kfree(buf);
+}
+
 /*
  * bind(new, old, MBEFORE or MAFTER): build the union of @old (or of its
  * members, if it already is one) and @new, and return an id for the
@@ -377,7 +453,11 @@ int p9_union_prepare(const char __user *unew, const char __user *uold,
 
 		for (i = 0; i < old->n && u->n < P9UNION_MAX - 1; i++) {
 			u->m[u->n] = old->m[i];
-			path_get(&u->m[u->n++]);
+			path_get(&u->m[u->n]);
+			if (old->name[i])
+				u->name[u->n] = kstrdup(old->name[i], GFP_KERNEL);
+			u->ns[u->n] = old->ns[i];
+			u->under[u->n++] = old->under[i];
 		}
 		path_put(&po);
 	} else {
@@ -406,6 +486,7 @@ int p9_union_prepare(const char __user *unew, const char __user *uold,
 		kfree(u->where);
 		u->where = abs;
 	}
+	union_names(u);
 	mutex_lock(&pending_lock);
 	id = idr_alloc(&pending, u, 1, 0, GFP_KERNEL);
 	mutex_unlock(&pending_lock);
@@ -438,11 +519,18 @@ char *p9_union_name(const struct path *p, char *name, char *buf, size_t n)
 		for (i = 0; i < u->n && u->where; i++) {
 			size_t l;
 
-			if (!path_is_under((struct path *)p, &u->m[i]))
-				continue;
-			m = d_path(&u->m[i], mbuf, PATH_MAX);
-			if (IS_ERR(m))
-				continue;
+			if (u->ns[i] == cur_ns()) {
+				if (!path_is_under((struct path *)p, &u->m[i]))
+					continue;
+				m = d_path(&u->m[i], mbuf, PATH_MAX);
+				if (IS_ERR(m))
+					continue;
+			} else {
+				/* a copied namespace: by name only */
+				m = u->under[i] ? u->where : u->name[i];
+				if (!m || !strcmp(m, "/"))
+					continue;
+			}
 			l = strlen(m);
 			if (strncmp(name, m, l) || (name[l] && name[l] != '/' &&
 						    strcmp(m, "/")))
@@ -497,6 +585,12 @@ static unsigned long (*lookup_name)(const char *name);
 void *p9_ksym(const char *name)
 {
 	return lookup_name ? callable((void *)lookup_name(name)) : NULL;
+}
+
+/* the same for data: no check that it is code */
+void *p9_ksym_data(const char *name)
+{
+	return lookup_name ? (void *)lookup_name(name) : NULL;
 }
 
 int p9_union_init(void)

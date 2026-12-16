@@ -39,4 +39,8 @@ bind -a /tmp/u3 /tmp/u2
 echo bind -a: `{cat /tmp/u2/a /tmp/u2/c}
 @{rfork n; bind -b /tmp/u1 /dev; cat /dev/a; test -e /dev/draw/new && echo dev/draw still there}
 test -e /dev/a || echo dev unchanged outside
+# a copy of a namespace with a union, used after the original is gone
+# (as rio does: a window's union stacks on rio's, in a copied namespace)
+@{rfork n; bind -b /tmp/u1 /dev; {rfork n; bind -b /tmp/u3 /dev; sleep 1; test -e /dev/draw/new && test -e /dev/c && echo copied union keeps /dev/draw} &}
+sleep 2
 echo done
