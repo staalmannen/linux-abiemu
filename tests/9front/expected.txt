@@ -14,4 +14,6 @@ hello plan9
 removed
 mk ran
 data
+/srv/rtest
+posted
 done

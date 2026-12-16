@@ -18,4 +18,6 @@ rm -rf /tmp/d; test -e /tmp/d || echo removed
 cd /tmp; echo 'all:V:
 	echo mk ran' > mkfile; mk >/dev/null; mk | sed 1d
 ramfs -m /mnt && echo data > /mnt/hello && cat /mnt/hello
+unmount /mnt
+ramfs -S rtest && ls /srv && mount -c /srv/rtest /mnt && echo posted > /mnt/f && cat /mnt/f
 echo done

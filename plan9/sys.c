@@ -100,6 +100,15 @@ static long p9_sys_open(struct abi_ctx *ctx)
 				   (ctx->args[1] & P9_OCEXEC) ? F_DUPFD_CLOEXEC :
 								F_DUPFD, 0);
 
+	/* a posted /srv entry opens as the posted channel */
+	if (len > 5 && !strncmp(name, "/srv/", 5)) {
+		long fd = p9_srv_open((const char __user *)ctx->args[0],
+				      ctx->args[1] & P9_OCEXEC);
+
+		if (fd != -ENOENT)
+			return fd;
+	}
+
 	return abi_native4(ctx, __NR_openat, AT_FDCWD, ctx->args[0],
 			   p9_omode(ctx->args[1]) | O_LARGEFILE, 0);
 }

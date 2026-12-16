@@ -56,6 +56,8 @@ if [ "$OS" = plan9 ]; then
 	mounted "$ROOT/net" || mount -t p9net none "$ROOT/net"
 	mounted "$ROOT/env" || mount -t tmpfs env "$ROOT/env"
 	mounted "$ROOT/dev/draw" || mount -t p9draw none "$ROOT/dev/draw"
+	mkdir -p "$ROOT/srv"
+	mounted "$ROOT/srv" || mount -t p9srv none "$ROOT/srv"
 	ln -sf p9mouse "$ROOT/dev/mouse"
 	ln -sf p9cursor "$ROOT/dev/cursor"
 	# /dev/cons: our terminal, or the console if we have none

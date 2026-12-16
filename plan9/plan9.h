@@ -74,6 +74,11 @@ bool p9_mem_shared(void);
 void p9_mem_fork_task(struct task_struct *child);
 void p9_mem_fork_return(void);
 
+/* srv.c */
+int p9_srv_init(void);
+void p9_srv_exit(void);
+long p9_srv_open(const char __user *upath, bool cexec);
+
 /* devcons.c */
 int p9_devcons_init(void);
 void p9_devcons_exit(void);
