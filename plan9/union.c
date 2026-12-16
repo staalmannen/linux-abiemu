@@ -1,0 +1,414 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * abi_plan9 - union directories for bind -a / bind -b
+ *
+ * Plan 9's bind(2) can put a directory before (MBEFORE) or after
+ * (MAFTER) another one: lookups then try each in turn, and a directory
+ * read shows the names of all of them.  rio depends on it: every window
+ * runs "bind -b /mnt/wsys /dev", so that its cons, mouse and winname
+ * come from rio while /dev/draw and the rest stay visible.
+ *
+ * Linux has no union mounts, so this is a small file system, p9union,
+ * mounted over the target.  It holds the member directories (struct
+ * paths, taken at bind time) in order.  Each name in it is a "magic
+ * link", like those in /proc/N/fd: following it jumps straight to the
+ * member's own dentry and mount, so opening, reading, writing, stat and
+ * mmap are the member file system's own.  Directories below a union are
+ * not unions, as in Plan 9.
+ *
+ * Jumping needs nd_jump_link(), which only procfs may use; its address
+ * is looked up once through a kprobe.  Without it bind -a/-b replace,
+ * as before.  Creating files in a union (MCREATE) is not supported.
+ */
+#include <linux/kernel.h>
+#include <linux/module.h>
+#include <linux/fs.h>
+#include <linux/fs_context.h>
+#include <linux/idr.h>
+#include <linux/kprobes.h>
+#include <linux/mount.h>
+#include <linux/namei.h>
+#include <linux/slab.h>
+
+#include "plan9.h"
+
+#define P9UNION_MAGIC	0x39756e69	/* "9uni" */
+#define P9UNION_MAX	16
+
+struct p9union {
+	int		n;
+	struct path	m[P9UNION_MAX];
+};
+
+static int (*jump_link)(const struct path *path);
+static DEFINE_IDR(pending);		/* bind in progress: id -> union */
+static DEFINE_MUTEX(pending_lock);
+
+static struct file_system_type union_fs_type;
+static const struct inode_operations union_dir_iops, union_link_iops;
+static const struct file_operations union_dir_fops;
+
+static void union_free(struct p9union *u)
+{
+	int i;
+
+	if (!u)
+		return;
+	for (i = 0; i < u->n; i++)
+		path_put(&u->m[i]);
+	kfree(u);
+}
+
+/* the first member that has @name */
+static int union_find(struct p9union *u, const char *name, struct path *p)
+{
+	int i;
+
+	for (i = 0; i < u->n; i++)
+		if (!vfs_path_lookup(u->m[i].dentry, u->m[i].mnt, name,
+				     LOOKUP_FOLLOW, p))
+			return 0;
+	return -ENOENT;
+}
+
+static struct inode *union_inode(struct super_block *sb, umode_t mode)
+{
+	struct inode *inode = new_inode(sb);
+
+	if (!inode)
+		return NULL;
+	inode->i_ino = get_next_ino();
+	inode->i_mode = mode;
+	simple_inode_init_ts(inode);
+	return inode;
+}
+
+static struct dentry *union_lookup(struct inode *dir, struct dentry *d,
+				   unsigned int flags)
+{
+	struct inode *inode = NULL;
+	struct path p;
+
+	if (!union_find(dir->i_sb->s_fs_info, d->d_name.name, &p)) {
+		path_put(&p);
+		inode = union_inode(dir->i_sb, S_IFLNK | 0777);
+		if (!inode)
+			return ERR_PTR(-ENOMEM);
+		inode->i_op = &union_link_iops;
+	}
+	return d_splice_alias(inode, d);
+}
+
+static const char *union_get_link(struct dentry *d, struct inode *inode,
+				  struct delayed_call *done)
+{
+	struct path p;
+	int err;
+
+	if (!d)
+		return ERR_PTR(-ECHILD);
+	err = union_find(d->d_sb->s_fs_info, d->d_name.name, &p);
+	if (err)
+		return ERR_PTR(err);
+	err = jump_link(&p);		/* takes the reference */
+	return err ? ERR_PTR(err) : NULL;
+}
+
+static int union_readlink(struct dentry *d, char __user *buf, int len)
+{
+	struct path p;
+	char *tmp, *s;
+	int err;
+
+	err = union_find(d->d_sb->s_fs_info, d->d_name.name, &p);
+	if (err)
+		return err;
+	tmp = kmalloc(PATH_MAX, GFP_KERNEL);
+	if (!tmp) {
+		path_put(&p);
+		return -ENOMEM;
+	}
+	s = d_path(&p, tmp, PATH_MAX);
+	path_put(&p);
+	if (IS_ERR(s))
+		err = PTR_ERR(s);
+	else {
+		err = min_t(int, strlen(s), len);
+		if (copy_to_user(buf, s, err))
+			err = -EFAULT;
+	}
+	kfree(tmp);
+	return err;
+}
+
+/* ---- reading the directory: the names of all members ---- */
+
+struct uname {
+	struct list_head list;
+	unsigned char	type;
+	int		len;
+	char		name[];
+};
+
+struct ureader {
+	struct dir_context ctx;
+	struct list_head names;
+	int		n;
+	int		err;
+};
+
+static bool union_collect(struct dir_context *ctx, const char *name, int len,
+			  loff_t off, u64 ino, unsigned int type)
+{
+	struct ureader *r = container_of(ctx, struct ureader, ctx);
+	struct uname *un;
+
+	if ((len == 1 && name[0] == '.') ||
+	    (len == 2 && name[0] == '.' && name[1] == '.'))
+		return true;
+	list_for_each_entry(un, &r->names, list)
+		if (un->len == len && !memcmp(un->name, name, len))
+			return true;
+	un = kmalloc(sizeof(*un) + len + 1, GFP_KERNEL);
+	if (!un) {
+		r->err = -ENOMEM;
+		return false;
+	}
+	un->type = type;
+	un->len = len;
+	memcpy(un->name, name, len);
+	un->name[len] = 0;
+	list_add_tail(&un->list, &r->names);
+	r->n++;
+	return true;
+}
+
+static int union_iterate(struct file *file, struct dir_context *ctx)
+{
+	struct p9union *u = file_inode(file)->i_sb->s_fs_info;
+	struct ureader r = { .ctx.actor = union_collect };
+	struct uname *un, *next;
+	loff_t i = 2;
+	int k;
+
+	if (!dir_emit_dots(file, ctx))
+		return 0;
+	INIT_LIST_HEAD(&r.names);
+	for (k = 0; k < u->n && !r.err; k++) {
+		struct file *f = dentry_open(&u->m[k], O_RDONLY | O_DIRECTORY,
+					     current_cred());
+
+		if (IS_ERR(f))
+			continue;
+		r.ctx.pos = 0;
+		iterate_dir(f, &r.ctx);
+		fput(f);
+	}
+	list_for_each_entry_safe(un, next, &r.names, list) {
+		if (i++ >= ctx->pos && !r.err) {
+			if (!dir_emit(ctx, un->name, un->len, 0, DT_LNK))
+				r.err = 1;
+			else
+				ctx->pos++;
+		}
+		kfree(un);
+	}
+	return r.err < 0 ? r.err : 0;
+}
+
+/* members can change under us: never trust a cached name */
+static int union_revalidate(struct inode *dir, const struct qstr *name,
+			    struct dentry *d, unsigned int flags)
+{
+	return 0;
+}
+
+static const struct dentry_operations union_dops = {
+	.d_revalidate	= union_revalidate,
+	.d_delete	= always_delete_dentry,
+};
+
+static const struct inode_operations union_dir_iops = {
+	.lookup		= union_lookup,
+};
+
+static const struct inode_operations union_link_iops = {
+	.get_link	= union_get_link,
+	.readlink	= union_readlink,
+};
+
+static const struct file_operations union_dir_fops = {
+	.read		= generic_read_dir,
+	.iterate_shared	= union_iterate,
+	.llseek		= generic_file_llseek,
+};
+
+/* ---- the file system ---- */
+
+static void union_put_super(struct super_block *sb)
+{
+	union_free(sb->s_fs_info);
+	sb->s_fs_info = NULL;
+}
+
+static const struct super_operations union_sops = {
+	.statfs		= simple_statfs,
+	.drop_inode	= generic_delete_inode,
+	.put_super	= union_put_super,
+};
+
+static int union_fill_super(struct super_block *sb, struct fs_context *fc)
+{
+	struct inode *root;
+
+	sb->s_blocksize = PAGE_SIZE;
+	sb->s_blocksize_bits = PAGE_SHIFT;
+	sb->s_magic = P9UNION_MAGIC;
+	sb->s_op = &union_sops;
+	sb->s_time_gran = 1;
+	sb->s_fs_info = fc->fs_private;
+	fc->fs_private = NULL;
+	set_default_d_op(sb, &union_dops);
+	root = union_inode(sb, S_IFDIR | 0775);
+	if (!root)
+		return -ENOMEM;
+	root->i_op = &union_dir_iops;
+	root->i_fop = &union_dir_fops;
+	set_nlink(root, 2);
+	sb->s_root = d_make_root(root);
+	return sb->s_root ? 0 : -ENOMEM;
+}
+
+/* the mount data is "id=N", naming a union prepared by p9_union_prepare */
+static int union_parse(struct fs_context *fc, void *data)
+{
+	unsigned int id;
+
+	if (!data || sscanf(data, "id=%u", &id) != 1)
+		return -EINVAL;
+	mutex_lock(&pending_lock);
+	fc->fs_private = idr_remove(&pending, id);
+	mutex_unlock(&pending_lock);
+	return fc->fs_private ? 0 : -ENOENT;
+}
+
+static int union_get_tree(struct fs_context *fc)
+{
+	if (!fc->fs_private)
+		return -EINVAL;
+	return get_tree_nodev(fc, union_fill_super);
+}
+
+static void union_fc_free(struct fs_context *fc)
+{
+	union_free(fc->fs_private);
+}
+
+static const struct fs_context_operations union_context_ops = {
+	.parse_monolithic	= union_parse,
+	.get_tree		= union_get_tree,
+	.free			= union_fc_free,
+};
+
+static int union_init_fs_context(struct fs_context *fc)
+{
+	fc->ops = &union_context_ops;
+	return 0;
+}
+
+static struct file_system_type union_fs_type = {
+	.owner			= THIS_MODULE,
+	.name			= "p9union",
+	.init_fs_context	= union_init_fs_context,
+	.kill_sb		= kill_anon_super,
+};
+
+/*
+ * bind(new, old, MBEFORE or MAFTER): build the union of @old (or of its
+ * members, if it already is one) and @new, and return an id for the
+ * mount data.  -ENOTDIR means "not two directories: bind as usual",
+ * -EOPNOTSUPP that unions are unavailable.
+ */
+int p9_union_prepare(const char __user *unew, const char __user *uold,
+		     bool before)
+{
+	struct path pn, po;
+	struct p9union *u;
+	int err, i, id;
+
+	if (!jump_link)
+		return -EOPNOTSUPP;
+	err = user_path_at(AT_FDCWD, unew, LOOKUP_FOLLOW, &pn);
+	if (err)
+		return err;
+	err = user_path_at(AT_FDCWD, uold, LOOKUP_FOLLOW, &po);
+	if (err) {
+		path_put(&pn);
+		return err;
+	}
+	err = -ENOTDIR;
+	if (!d_is_dir(pn.dentry) || !d_is_dir(po.dentry))
+		goto out;
+	err = -ENOMEM;
+	u = kzalloc(sizeof(*u), GFP_KERNEL);
+	if (!u)
+		goto out;
+	if (before)
+		u->m[u->n++] = pn;
+	if (po.dentry->d_sb->s_type == &union_fs_type &&
+	    po.dentry == po.mnt->mnt_root) {
+		/* stack on an existing union: copy its members */
+		struct p9union *old = po.dentry->d_sb->s_fs_info;
+
+		for (i = 0; i < old->n && u->n < P9UNION_MAX - 1; i++) {
+			u->m[u->n] = old->m[i];
+			path_get(&u->m[u->n++]);
+		}
+		path_put(&po);
+	} else {
+		u->m[u->n++] = po;
+	}
+	if (!before)
+		u->m[u->n++] = pn;
+	mutex_lock(&pending_lock);
+	id = idr_alloc(&pending, u, 1, 0, GFP_KERNEL);
+	mutex_unlock(&pending_lock);
+	if (id < 0)
+		union_free(u);
+	return id;
+out:
+	path_put(&pn);
+	path_put(&po);
+	return err;
+}
+
+int p9_union_init(void)
+{
+	struct kprobe kp = { .symbol_name = "nd_jump_link" };
+
+	if (!register_kprobe(&kp)) {
+		void *addr = kp.addr;
+
+		unregister_kprobe(&kp);
+		/* with IBT, an indirect call must land on an endbr64 */
+		if (!IS_ENABLED(CONFIG_X86_KERNEL_IBT) ||
+		    !memcmp(addr, "\xf3\x0f\x1e\xfa", 4))
+			jump_link = addr;
+	}
+	if (!jump_link)
+		pr_warn("nd_jump_link not found: bind -a/-b will replace\n");
+	return register_filesystem(&union_fs_type);
+}
+
+void p9_union_exit(void)
+{
+	struct p9union *u;
+	int id;
+
+	unregister_filesystem(&union_fs_type);
+	idr_for_each_entry(&pending, u, id)
+		union_free(u);
+	idr_destroy(&pending);
+}
+
+MODULE_ALIAS_FS("p9union");

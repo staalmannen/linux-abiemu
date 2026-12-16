@@ -30,4 +30,13 @@ wait
 ps | grep -s ' sleep$' || echo sleep killed
 ns | grep -s 'bind  ''#s'' /srv' && echo ns shows /srv
 sed 1q /proc/$pid/fd
+mkdir /tmp/u1 /tmp/u2; echo one > /tmp/u1/a; echo shadowed > /tmp/u2/a; echo two > /tmp/u2/b
+bind -b /tmp/u1 /tmp/u2
+echo union: `{ls /tmp/u2} `{cat /tmp/u2/a /tmp/u2/b}
+echo three >> /tmp/u2/b; echo appended: `{cat /tmp/u2/b}
+mkdir /tmp/u3; echo no > /tmp/u3/a; echo after > /tmp/u3/c
+bind -a /tmp/u3 /tmp/u2
+echo bind -a: `{cat /tmp/u2/a /tmp/u2/c}
+@{rfork n; bind -b /tmp/u1 /dev; cat /dev/a; test -e /dev/draw/new && echo dev/draw still there}
+test -e /dev/a || echo dev unchanged outside
 echo done

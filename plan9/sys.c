@@ -289,9 +289,36 @@ static long p9_sys_fd2path(struct abi_ctx *ctx)
  * Name spaces
  */
 
-/* bind(char *name, char *old, int flag) */
+/*
+ * bind(char *name, char *old, int flag): a Linux bind mount, or for
+ * MBEFORE and MAFTER of two directories a union (union.c) mounted over
+ * old.
+ */
+#define P9_MORDER	3
+#define P9_MBEFORE	1
+
 static long p9_sys_bind(struct abi_ctx *ctx)
 {
+	char opts[24], __user *uopts, *ufs;
+	int id;
+
+	if (ctx->args[2] & P9_MORDER) {
+		id = p9_union_prepare((const char __user *)ctx->args[0],
+				      (const char __user *)ctx->args[1],
+				      (ctx->args[2] & P9_MORDER) == P9_MBEFORE);
+		if (id >= 0) {
+			snprintf(opts, sizeof(opts), "id=%d", id);
+			uopts = abi_gap_str(ctx, opts);
+			ufs = abi_gap_str(ctx, "p9union");
+			if (!uopts || !ufs)
+				return -EFAULT;
+			return abi_native5(ctx, __NR_mount, (unsigned long)ufs,
+					   ctx->args[1], (unsigned long)ufs, 0,
+					   (unsigned long)uopts);
+		}
+		if (id != -ENOTDIR && id != -EOPNOTSUPP)
+			return id;
+	}
 	return abi_native5(ctx, __NR_mount, ctx->args[0], ctx->args[1], 0,
 			   MS_BIND | MS_REC, 0);
 }

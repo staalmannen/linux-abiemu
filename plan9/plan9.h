@@ -78,6 +78,12 @@ void p9_mem_fork_return(void);
 int p9_srv_init(void);
 void p9_srv_exit(void);
 
+/* union.c */
+int p9_union_prepare(const char __user *unew, const char __user *uold,
+		     bool before);
+int p9_union_init(void);
+void p9_union_exit(void);
+
 /* proc.c */
 int p9_proc_init(void);
 void p9_proc_exit(void);

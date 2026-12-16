@@ -106,9 +106,7 @@ static void client_reset(struct dclient *c)
 	}
 	xa_for_each(&c->screens, id, s) {
 		xa_erase(&c->screens, id);
-		dimg_put(s->image);
-		dimg_put(s->fill);
-		kfree(s);
+		dscreen_put(s);
 	}
 	vfree(c->rbuf);
 	c->rbuf = NULL;
