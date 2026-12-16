@@ -73,12 +73,27 @@ sudo scripts/abiemu-chroot plan9 /srv/roots/9front     # rc
 `/tmp` inside the tree and chroots. For Plan 9 it also mounts `/net`,
 `/dev/draw`, `/srv`, `/proc` and a `/env`, and links `/dev/mouse`, `/dev/cursor`,
 `/dev/cons`, `/dev/consctl` and the `#c` files (`/dev/bintime`, `/dev/pid`,
-`/dev/user`, …). Linux has no union directories, so a 9front tree needs a
-`/bin` holding links into `/amd64/bin` and `/rc/bin`; `fetch-roots.sh`
-builds one. Plan 9's `ramfs` and other file servers need Linux's 9P client
+`/dev/user`, …), and sets `/env/timezone`. The chroot starts `rc`
+without 9front's `/lib/namespace`, so a 9front tree needs a `/bin` holding
+links into `/amd64/bin` and `/rc/bin`; `fetch-roots.sh` builds one. Plan 9's `ramfs` and other file servers need Linux's 9P client
 (`modprobe 9p 9pnet_fd`). Graphical programs need a frame buffer
 (`/dev/fb0`) when `abi_p9draw` is loaded; `abiemu-chroot -g` then makes
 `/dev/cons` the keyboard (`p9cons`), so acme can be typed into.
+
+rio runs on the frame buffer:
+
+```
+sudo modprobe -a 9p 9pnet_fd
+sudo scripts/abiemu-chroot -g plan9 /srv/roots/9front /bin/rio
+```
+
+Button 3 on the background opens rio's menu (New, Resize, Move, Delete,
+Hide); a new window is swept out with button 3 and runs `rc`. Programs
+started in windows (acme, clock, …) get their own `/dev/draw` window,
+and `/dev/snarf` and the button 2 menu work. Start windows at once with
+`rio -i 'window -r 0 0 640 480 acme'`.
+
+![rio with acme, clock and rc](docs/9front-rio.png)
 
 FreeBSD's official `freebsd/freebsd-runtime` OCI image is a convenient
 source of a FreeBSD base system. `scripts/fetch-oci-rootfs.py` unpacks any
@@ -152,11 +167,15 @@ Working (tested):
   Plan 9 `Dir` records, 32 bit `int`/`long` arguments, `rfork` (name
   spaces, fd groups, and `RFMEM` with shared data and private stacks, as
   in Plan 9), `exec`, `exits` and `await`, notes, `alarm`, `rendezvous`,
-  semaphores, `bind`, `mount` of 9P servers (via the Linux 9P client,
-  `trans=fd`), the `#c` files, `/dev/consctl` (`rawon`/`rawoff`), `/fd/N`,
+  semaphores, `bind` (including union directories with `-a`/`-b`, and
+  `#|` pipes), `mount` of 9P servers (via the Linux 9P client,
+  `trans=fd`, one channel mounted any number of times), the `#c` files, `/dev/consctl` (`rawon`/`rawoff`), `/fd/N`,
   `/srv` (posting channels, as `ramfs -S` and acme do), `/proc` (`status`,
   `args`, `note`, `notepg`, `ctl`, `fd`, `ns`: enough for `ps`, `kill`
-  and `ns`), `/net`, `/dev/draw` with mouse and keyboard.
+  and `ns`), `/net`, `/dev/draw` with windows (screens, stacking,
+  backing store), a pointer, mouse and keyboard.
+* 9front's rio with acme, clock and rc in its windows, driven by mouse
+  and keyboard.
 
 Not done yet (roughly in order of importance):
 * illumos sockets (`so_socket`) and threads (`lwp_create`).
@@ -165,9 +184,9 @@ Not done yet (roughly in order of importance):
   `text` or `wait` (so no debugging with `acid`); notes posted through
   `/proc` arrive as the nearest Linux signal, so arbitrary note strings are
   lost; Plan 9 i386 binaries (`int $64`, as in Glendix's samples).
-* `/dev/draw`: overlapping windows have no occlusion or backing store
-  (rio will draw, but windows paint over each other); arcs; line end
-  styles.
+* Plan 9: creating files in a union directory (`bind -c`); the plumber,
+  factotum and `exportfs` are untested.
+* `/dev/draw`: arcs; line end styles.
 * Other architectures, 32-bit binaries.
 
 ## History and references
