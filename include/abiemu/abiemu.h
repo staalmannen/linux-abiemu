@@ -134,6 +134,13 @@ struct abi_personality {
 	int  (*sig_deliver)(struct abi_ctx *ctx, int lsig,
 			    unsigned long handler, unsigned long lframe);
 	long (*sig_return)(struct abi_ctx *ctx);
+	/*
+	 * A fault (SIGSEGV with SI_KERNEL) at an instruction Linux does not
+	 * have, such as an "int $N" gate: emulate it by changing @sc (the
+	 * user registers, ip included) and return 1, or return 0.  With
+	 * this hook the kernel's SIGSEGV handler is always the trampoline.
+	 */
+	int  (*trap)(struct abi_ctx *ctx, struct sigcontext *sc);
 
 	struct list_head	list;
 };

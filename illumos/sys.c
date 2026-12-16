@@ -168,12 +168,6 @@ static long il_lwp_private(struct abi_ctx *ctx)
 	return -EINVAL;
 }
 
-/* The main thread is LWP 1 on illumos. */
-static long il_lwp_self(struct abi_ctx *ctx)
-{
-	return task_pid_vnr(current) - task_tgid_vnr(current) + 1;
-}
-
 /*
  * Resource limits: RLIM_INFINITY is (rlim_t)-3
  */
@@ -694,23 +688,50 @@ static long il_mmap(struct abi_ctx *ctx)
 		lflags |= MAP_NORESERVE;
 	if (flags & 0x100)
 		lflags |= MAP_ANONYMOUS;
-	if (flags & 0x200)	/* MAP_ALIGN: addr is the alignment */
-		addr = 0;
 	if (!(lflags & MAP_ANONYMOUS)) {
 		file = fget(ctx->args[4]);
 		if (!file)
 			return -EBADF;
 	}
+	if ((flags & 0x200) && !(lflags & MAP_FIXED) && addr > PAGE_SIZE) {
+		/* MAP_ALIGN: addr is the alignment; over-reserve and trim */
+		unsigned long align = addr, len = PAGE_ALIGN(ctx->args[1]);
+		unsigned long r, a;
+
+		ret = -EINVAL;
+		if (align & (align - 1) || len + align < len)
+			goto out;
+		r = vm_mmap(NULL, 0, len + align, PROT_NONE,
+			    MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, 0);
+		ret = r;
+		if (IS_ERR_VALUE(r))
+			goto out;
+		a = ALIGN(r, align);
+		if (a > r)
+			vm_munmap(r, a - r);
+		if (r + len + align > a + len)
+			vm_munmap(a + len, r + align - a);
+		ret = vm_mmap(file, a, len, prot, lflags | MAP_FIXED,
+			      (lflags & MAP_ANONYMOUS) ? 0 : ctx->args[5]);
+		if (IS_ERR_VALUE(ret))
+			vm_munmap(a, len);
+		goto out;
+	}
+	if (flags & 0x200)	/* MAP_ALIGN of a page or less */
+		addr = 0;
 	ret = vm_mmap(file, addr, ctx->args[1], prot, lflags,
 		      (lflags & MAP_ANONYMOUS) ? 0 : ctx->args[5]);
+out:
 	if (file)
 		fput(file);
 	return ret;
 }
 
-/* brk(void *addr): 0 or -1/ENOMEM */
+/* brk(void *addr): 0 or -1/ENOMEM; brk(0) returns the current break */
 static long il_brk_post(struct abi_ctx *ctx, long ret)
 {
+	if (!ctx->args[0])
+		return ret;
 	return (unsigned long)ret == ctx->args[0] ? 0 : -ENOMEM;
 }
 
@@ -785,6 +806,44 @@ const struct abi_sysent illumos_sysent[] = {
 	S(setrlimit)	= ABI_EMUL("setrlimit", 2, il_setrlimit),
 	S(lwp_private)	= ABI_EMUL("lwp_private", 3, il_lwp_private),
 	S(lwp_self)	= ABI_EMUL("lwp_self", 0, il_lwp_self),
+	S(lwp_create)	= ABI_EMUL("lwp_create", 3, il_lwp_create),
+	S(lwp_exit)	= ABI_EMUL("lwp_exit", 0, il_lwp_exit),
+	S(lwp_continue)	= ABI_EMUL("lwp_continue", 1, il_lwp_continue),
+	S(lwp_suspend)	= ABI_EMUL("lwp_suspend", 1, il_lwp_suspend),
+	S(lwp_wait)	= ABI_EMUL("lwp_wait", 2, il_lwp_wait),
+	S(lwp_detach)	= ABI_EMUL("lwp_detach", 1, il_lwp_detach),
+	S(lwp_park)	= ABI_EMUL("lwp_park", 3, il_lwp_park),
+	S(yield)	= ABI_EMUL("yield", 0, il_yield),
+	S(so_socket)	= ABI_EMUL("so_socket", 5, il_so_socket),
+	S(so_socketpair)	= ABI_EMUL("so_socketpair", 1, il_so_socketpair),
+	S(bind)	= ABI_EMUL("bind", 4, il_so_bind),
+	S(listen)	= ABI_EMUL("listen", 3, il_so_listen),
+	S(accept)	= ABI_EMUL("accept", 5, il_so_accept),
+	S(connect)	= ABI_EMUL("connect", 4, il_so_connect),
+	S(shutdown)	= ABI_EMUL("shutdown", 3, il_so_shutdown),
+	S(recv)	= ABI_EMUL("recv", 4, il_so_recv),
+	S(recvfrom)	= ABI_EMUL("recvfrom", 6, il_so_recvfrom),
+	S(recvmsg)	= ABI_EMUL("recvmsg", 3, il_so_recvmsg),
+	S(send)	= ABI_EMUL("send", 4, il_so_send),
+	S(sendmsg)	= ABI_EMUL("sendmsg", 3, il_so_sendmsg),
+	S(sendto)	= ABI_EMUL("sendto", 6, il_so_sendto),
+	S(getpeername)	= ABI_EMUL("getpeername", 4, il_so_getpeername),
+	S(getsockname)	= ABI_EMUL("getsockname", 4, il_so_getsockname),
+	S(getsockopt)	= ABI_EMUL("getsockopt", 6, il_so_getsockopt),
+	S(setsockopt)	= ABI_EMUL("setsockopt", 6, il_so_setsockopt),
+	S(schedctl)	= ABI_EMUL("schedctl", 0, il_schedctl),
+	S(sysi86)	= ABI_EMUL("sysi86", 4, il_sysi86),
+	S(uucopy)	= ABI_EMUL("uucopy", 3, il_uucopy),
+	S(lwp_cond_signal) = ABI_EMUL("lwp_cond_signal", 1, il_lwp_cond_signal),
+	S(lwp_cond_wait) = ABI_EMUL("lwp_cond_wait", 4, il_lwp_cond_wait),
+	S(lwp_mutex_timedlock) = ABI_EMUL("lwp_mutex_timedlock", 3, il_lwp_mutex_timedlock),
+	S(lwp_mutex_wakeup) = ABI_EMUL("lwp_mutex_wakeup", 2, il_lwp_mutex_wakeup),
+	S(lwp_mutex_trylock) = ABI_EMUL("lwp_mutex_trylock", 2, il_lwp_mutex_trylock),
+	S(lwp_mutex_unlock) = ABI_EMUL("lwp_mutex_unlock", 1, il_lwp_mutex_unlock),
+	S(lwp_mutex_register) = ABI_EMUL("lwp_mutex_register", 2, il_lwp_mutex_register),
+	S(lwp_cond_broadcast) = ABI_EMUL("lwp_cond_broadcast", 1, il_lwp_cond_broadcast),
+	S(mmapobj)	= ABI_EMUL("mmapobj", 5, il_mmapobj),
+	S(resolvepath)	= ABI_EMUL("resolvepath", 3, il_resolvepath),
 	S(uname)	= ABI_EMUL("uname", 1, il_uname),
 	S(systeminfo)	= ABI_EMUL("systeminfo", 3, il_systeminfo),
 	S(sysconfig)	= ABI_EMUL("sysconfig", 1, il_sysconfig),

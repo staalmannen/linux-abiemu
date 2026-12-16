@@ -16,7 +16,7 @@ patches**. The old tree is kept in `legacy/` for reference.
 | `abi_freebsd.ko`  | FreeBSD/amd64 ELF                      | FreeBSD 14.3 base system: `sh`, `ls`, `cp`, `dd`, `fetch`, `bsdtar`; libthr |
 | `abi_netbsd.ko`   | NetBSD/amd64 ELF                       | NetBSD 10.1 base system: `sh`, `ls`, `df`, `httpd`, `ftp`, `nc`, `xz -T2`; libpthread |
 | `abi_openbsd.ko`  | OpenBSD/amd64 ELF                      | raw system call test programs (incl. sockets, threads) |
-| `abi_illumos.ko`  | illumos/amd64 ELF (OmniOS, SmartOS…)   | raw system call test programs only            |
+| `abi_illumos.ko`  | illumos/amd64 ELF (OmniOS, SmartOS…)   | the real `ld.so.1`, `libc` and `libsocket`: pthreads, TCP/UDP/IPv6, fd passing; raw system call tests |
 | `abi_plan9.ko`    | Plan 9 (9front) amd64 a.out            | 9front's own `rc`, coreutils, `mk`, `ramfs`, `ps`, `kill`, `ns`, `clock`, `colors`, `acme` (typing works) |
 | `abi_p9net.ko`    | Plan 9 `/net` (`cs`, `tcp`, `udp`)     | dial/announce/listen from a Plan 9 a.out      |
 | `abi_p9draw.ko`   | Plan 9 `/dev/draw`, `/dev/mouse`, `/dev/cursor`, keyboard `/dev/cons` | draw(3) protocol, output on the Linux frame buffer |
@@ -26,9 +26,11 @@ operations, symlinks, traps and signal handlers, job control, `wait`
 statuses and here-documents. They also talk to each other over TCP
 (NetBSD's `httpd` serving FreeBSD's `fetch`), and their own thread
 libraries (FreeBSD libthr, NetBSD libpthread) run multithreaded programs.
-OpenBSD and illumos userlands could not be downloaded in the development
-environment, so those personalities are only exercised by the freestanding
-test programs in `tests/rawsys`.
+illumos programs run with the system's own dynamic linker and libraries
+(from the illumos sysroot release): a pthreads program and a sockets test
+linked against them pass. No illumos *commands* were available in the
+development environment, and no OpenBSD userland at all, so OpenBSD is
+only exercised by the freestanding test programs in `tests/rawsys`.
 
 9front runs from the root archive of [nativix][7]: `rc`, the usual tools,
 `mk`, `ramfs` mounted over 9P, and graphical programs on `/dev/draw`:
@@ -135,7 +137,7 @@ See [docs/DESIGN.md](docs/DESIGN.md). In short:
 ## Testing
 
 ```
-scripts/fetch-roots.sh                  # optional: real FreeBSD/NetBSD trees
+scripts/fetch-roots.sh                  # optional: FreeBSD, NetBSD, 9front, illumos trees
 make test KVER=6.17.0-42-generic        # needs qemu-system-x86_64 and busybox
 ```
 
@@ -148,13 +150,15 @@ Each suite boots the kernel in QEMU with a busybox initramfs:
 * `9front`: 9front's own `rc`, tools, `ramfs` and `clock`.
 * `freebsd`, `netbsd`: a shell workload in a chroot of the real systems.
 * `bsdnet`: NetBSD's `httpd`, `ftp`, `nc` and FreeBSD's `fetch` over TCP.
-* `threads`: a pthreads program linked against FreeBSD's libthr and
-  NetBSD's libpthread (`tests/xlink`).
+* `threads`: a pthreads program linked against FreeBSD's libthr,
+  NetBSD's libpthread and illumos' libc, and a sockets test linked
+  against illumos' libsocket (`tests/xlink`).
 
 ## Status and limitations
 
 Working (tested):
-* FreeBSD and NetBSD base system tools; OpenBSD and illumos basics.
+* FreeBSD and NetBSD base system tools; OpenBSD basics; illumos programs
+  using the real `ld.so.1` and libc.
 * Processes, files, directories, pipes, terminals (termios), signals with
   handlers, resource limits, `sysctl` for the common nodes.
 * BSD sockets: IPv4/IPv6/Unix, `sa_len` sockaddrs, socket options,
@@ -163,6 +167,11 @@ Working (tested):
   variables, rwlocks, semaphores, waits), NetBSD LWPs (`_lwp_create`,
   park/unpark, `_lwp_wait`, `_lwp_ctl`, kernel semaphores, `__futex`),
   OpenBSD `__tfork`/`__threxit`/`futex`.
+* illumos: `mmapobj` (how `ld.so.1` maps libraries), fast traps
+  (`int $0xd2`: `gethrtime`, `gettimeofday`), LWPs (`lwp_create` held
+  until `lwp_continue`, park/unpark, `lwp_wait`), the kernel side of
+  libc's mutexes and condition variables, and sockets (`so_socket`,
+  `sockaddr_in6` of 32 bytes, `SCM_RIGHTS`).
 * Plan 9: the a.out loader and `_tos`, all file system calls with
   Plan 9 `Dir` records, 32 bit `int`/`long` arguments, `rfork` (name
   spaces, fd groups, and `RFMEM` with shared data and private stacks, as
@@ -178,7 +187,9 @@ Working (tested):
   and keyboard.
 
 Not done yet (roughly in order of importance):
-* illumos sockets (`so_socket`) and threads (`lwp_create`).
+* illumos: doors, `/proc`, event ports, `lwp_sema_*` and `lwp_rwlock`
+  (process-shared semaphores and rwlocks), `lwp_suspend` of a running
+  LWP; untested beyond libc (no illumos commands to try).
 * BSD `kqueue`, process-shared (`pshared`) thread objects, `SO_NOSIGPIPE`.
 * Plan 9 `#` device paths; `/proc` has no `mem`, `regs`, `segment`,
   `text` or `wait` (so no debugging with `acid`); notes posted through

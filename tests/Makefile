@@ -45,14 +45,16 @@ run-bsdnet:
 			bsdnet/guest.sh | grep -a -E '^(RESULT|[A-Za-z]+BSD|\[)'; \
 	else echo "RESULT bsdnet: SKIP (needs roots/freebsd and roots/netbsd)"; fi
 
-# POSIX threads with the BSDs' own libthr / libpthread
+# POSIX threads (and illumos sockets) with each system's own libraries
+XL_PROGS = xlink/pthreads-freebsd xlink/pthreads-netbsd xlink/pthreads-illumos \
+	xlink/sockets-illumos
 run-threads:
 	@$(MAKE) -s -C xlink
-	@if [ -n "$$(ls xlink/pthreads-freebsd xlink/pthreads-netbsd 2>/dev/null)" ]; then \
-		./run-qemu.sh $$(for r in freebsd netbsd; do [ -d roots/$$r/bin ] && \
-			echo -r $$r=roots/$$r; done) xlink/guest.sh \
-			$$(ls xlink/pthreads-freebsd xlink/pthreads-netbsd 2>/dev/null) | \
+	@if [ -n "$$(ls $(XL_PROGS) 2>/dev/null)" ]; then \
+		./run-qemu.sh $$(for r in freebsd netbsd illumos; do \
+			[ -d roots/$$r/lib ] && echo -r $$r=roots/$$r; done) \
+			xlink/guest.sh $$(ls $(XL_PROGS) 2>/dev/null) | \
 			grep -a -E '^(RESULT|counter|\[)'; \
-	else echo "RESULT threads: SKIP (needs roots/freebsd or roots/netbsd)"; fi
+	else echo "RESULT threads: SKIP (needs roots/freebsd, netbsd or illumos)"; fi
 
 .PHONY: run run-rawsys run-plan9 run-9front run-bsdnet run-threads

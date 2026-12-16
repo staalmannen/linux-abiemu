@@ -14,6 +14,9 @@
 # 9front:  the amd64 root archive of https://github.com/staalmannen/nativix;
 #          /bin is made of symlinks (Linux has no union directories).
 #          FULL9=1 keeps the whole tree instead of the test subset.
+# illumos: the 64-bit libraries of the illumos sysroot release (ld.so.1,
+#          libc, libsocket, ...); enough to run programs linked against
+#          them, no commands.  The test programs are cross-linked.
 set -e
 TOP=$(cd "$(dirname "$0")/.." && pwd)
 DEST=${1:-$TOP/tests/roots}
@@ -24,7 +27,7 @@ DEST=$(cd "$DEST" && pwd)
 # without a list: fetch every system in its own process
 if [ $# -le 1 ]; then
 	failed=
-	for os in freebsd netbsd 9front; do
+	for os in freebsd netbsd 9front illumos; do
 		sh "$0" "$DEST" $os || failed="$failed $os"
 	done
 	[ -z "$failed" ] || { echo "fetch-roots: failed:$failed" >&2; exit 1; }
@@ -94,5 +97,24 @@ if want 9front && [ ! -e "$DEST/9front/bin/rc" ]; then
 		n=$(basename $f)
 		[ -e $T/bin/$n ] || ln -s ..${f#$T} $T/bin/$n
 	done
+	rm -rf "$TMP"
+fi
+if want illumos && [ ! -e "$DEST/illumos/lib/amd64/ld.so.1" ]; then
+	echo "== illumos (sysroot libraries)"
+	TMP=$(mktemp -d)
+	V=20181213-de6af22ae73b-v1
+	curl -sSfL -o "$TMP/s.tgz" \
+	  "https://github.com/illumos/sysroot/releases/download/$V/illumos-sysroot-i386-$V.tar.gz"
+	mkdir -p "$TMP/x"
+	tar -xzf "$TMP/s.tgz" -C "$TMP/x"
+	S=$(dirname "$(find "$TMP/x" -path '*/lib/amd64/ld.so.1' | head -1)")/../..
+	T=$DEST/illumos
+	mkdir -p $T/lib $T/usr/lib $T/tmp $T/dev $T/etc
+	cp -a $S/lib/amd64 $T/lib/
+	cp -a $S/usr/lib/amd64 $T/usr/lib/
+	ln -sfn amd64 $T/lib/64
+	ln -sfn amd64 $T/usr/lib/64
+	ln -sfn ../../../lib/amd64/ld.so.1 $T/usr/lib/amd64/ld.so.1
+	find $T -name '*.so*' -type f -exec chmod 755 {} +
 	rm -rf "$TMP"
 fi

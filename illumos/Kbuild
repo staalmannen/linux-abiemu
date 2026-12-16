@@ -2,4 +2,4 @@
 ccflags-y := -I$(src)/../include
 
 obj-m := abi_illumos.o
-abi_illumos-y := main.o sys.o signal.o
+abi_illumos-y := main.o sys.o signal.o mmapobj.o lwp.o socket.o

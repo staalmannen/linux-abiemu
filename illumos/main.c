@@ -19,7 +19,13 @@
 #include <linux/mman.h>
 #include <linux/slab.h>
 #include <asm/processor-flags.h>
+#include <asm/sigcontext.h>
+#include <asm/msr.h>
+#include <asm/segment.h>
+#include <linux/timekeeping.h>
+#include <linux/sched.h>
 
+#include <abiemu/bsd.h>
 #include "illumos.h"
 
 static const unsigned short illumos_errno[] = {
@@ -86,6 +92,11 @@ static void illumos_set_result(struct abi_ctx *ctx, long ret)
 /* forksys(): the child sees rval1 = parent pid, rval2 = 1 */
 static void illumos_fork_child(struct abi_ctx *parent, struct pt_regs *child)
 {
+	if (parent->flags & BSD_F_THREAD) {	/* a new LWP */
+		abi_bsd_fork_child(parent, child);
+		illumos_lwp_fork_child(parent, child);
+		return;
+	}
 	child->ax = task_tgid_vnr(current);
 	child->dx = 1;
 	child->flags &= ~X86_EFLAGS_CF;
@@ -121,6 +132,8 @@ static int illumos_probe_elf(struct linux_binprm *bprm, const struct elfhdr *eh)
 #define AT_SUN_PLATFORM	2008
 #define AT_SUN_HWCAP	2009
 #define AT_SUN_EXECNAME	2014
+#define AT_SUN_AUXFLAGS	2017
+#define AF_SUN_SETUGID	0x1
 
 static void illumos_auxv(struct abi_auxv *av, unsigned long uaddr, void *arg)
 {
@@ -135,6 +148,15 @@ static void illumos_auxv(struct abi_auxv *av, unsigned long uaddr, void *arg)
 	case AT_GID:	av->type = AT_SUN_RGID; break;
 	case AT_EGID:	av->type = AT_SUN_GID; break;
 	case AT_EXECFN:	av->type = AT_SUN_EXECNAME; break;
+	case AT_SECURE:
+		/*
+		 * ld.so.1 takes a missing AT_SUN_AUXFLAGS as all flags set,
+		 * AF_SUN_NOPLM included, and then never sets up libc as the
+		 * primary link map (no malloc, no static TLS).
+		 */
+		av->type = AT_SUN_AUXFLAGS;
+		av->val = av->val ? AF_SUN_SETUGID : 0;
+		break;
 	case AT_HWCAP:
 		av->type = AT_SUN_HWCAP;
 		av->val = 0;
@@ -151,16 +173,88 @@ static void illumos_auxv(struct abi_auxv *av, unsigned long uaddr, void *arg)
 	}
 }
 
+/*
+ * Point %fs at a zeroed page.  libc_init() reads the thread pointer from
+ * %fs:0 before anything has set it; an illumos kernel starts processes
+ * with a thread pointer that reads as NULL there.
+ */
+static void illumos_set_fsbase(unsigned long base)
+{
+	preempt_disable();
+	loadsegment(fs, 0);
+	wrmsrq(MSR_FS_BASE, base);
+	current->thread.fsindex = 0;
+	current->thread.fsbase = base;
+	preempt_enable();
+}
+
+/* The page: zeroes at 0 (the NULL thread pointer), the platform name at 64. */
+#define IL_PLATFORM_OFF	64
+
 static void illumos_exec_setup(struct pt_regs *regs)
 {
-	unsigned long page;
+	unsigned long page, plat = 0;
 
 	page = abi_map_anon(0, PAGE_SIZE, PROT_READ | PROT_WRITE, 0);
-	if (IS_ERR_VALUE(page) ||
-	    copy_to_user((void __user *)page, "i86pc", 6))
-		page = 0;
-	abi_auxv_rewrite(regs->sp, illumos_auxv, &page);
+	if (!IS_ERR_VALUE(page)) {
+		illumos_set_fsbase(page);
+		if (!copy_to_user((void __user *)page + IL_PLATFORM_OFF,
+				  "i86pc", 6))
+			plat = page + IL_PLATFORM_OFF;
+	}
+	abi_auxv_rewrite(regs->sp, illumos_auxv, &plat);
 	regs->dx = 0;		/* no atexit() handler from a loader */
+}
+
+/*
+ * Fast traps: "int $0xd2" with the trap number in %eax, used by libc
+ * and ld.so.1 for the clocks.  Linux has no gate there, so they arrive
+ * as a SIGSEGV and are emulated here (see the core's trap hook).
+ */
+#define T_FASTTRAP	0xd2
+enum { T_FNULL, T_FGETFP, T_FSETFP, T_GETHRTIME, T_GETHRVTIME,
+       T_GETHRESTIME, T_GETLGRP };
+
+static int illumos_trap(struct abi_ctx *ctx, struct sigcontext *sc)
+{
+	u8 insn[2];
+	u64 v;
+
+	if (copy_from_user(insn, (void __user *)sc->ip, 2) ||
+	    insn[0] != 0xcd || insn[1] != T_FASTTRAP)
+		return 0;
+	switch ((u32)sc->ax) {
+	case T_FNULL:
+	case T_FGETFP:
+	case T_FSETFP:
+		break;
+	case T_GETHRTIME:			/* hrtime_t in %rax (and %edx) */
+		v = ktime_get_ns();
+		sc->ax = v;
+		sc->dx = v >> 32;
+		break;
+	case T_GETHRVTIME:			/* this LWP's CPU time */
+		v = current->se.sum_exec_runtime;
+		sc->ax = v;
+		sc->dx = v >> 32;
+		break;
+	case T_GETHRESTIME: {			/* seconds in %rax, ns in %edx */
+		struct timespec64 ts;
+
+		ktime_get_real_ts64(&ts);
+		sc->ax = ts.tv_sec;
+		sc->dx = ts.tv_nsec;
+		break;
+	}
+	case T_GETLGRP:				/* CPU and home lgroup */
+		sc->ax = raw_smp_processor_id();
+		sc->dx = 0;
+		break;
+	default:
+		return 0;
+	}
+	sc->ip += 2;
+	return 1;
 }
 
 static struct abi_personality illumos_personality = {
@@ -173,6 +267,9 @@ static struct abi_personality illumos_personality = {
 	.decode		= illumos_decode,
 	.set_result	= illumos_set_result,
 	.fork_child	= illumos_fork_child,
+	.fork_task	= illumos_lwp_fork_task,
+	.fork_return	= illumos_lwp_fork_return,
+	.trap		= illumos_trap,
 	.probe_elf	= illumos_probe_elf,
 	.exec_setup	= illumos_exec_setup,
 	.sig_deliver	= illumos_sig_deliver,
