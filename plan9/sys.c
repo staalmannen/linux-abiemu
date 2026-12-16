@@ -5,6 +5,7 @@
 #include <linux/kernel.h>
 #include <linux/fs.h>
 #include <linux/file.h>
+#include <linux/fdtable.h>
 #include <linux/namei.h>
 #include <linux/stat.h>
 #include <linux/slab.h>
@@ -84,7 +85,7 @@ static unsigned int p9_omode(unsigned long mode)
 /* open(char *name, int mode) */
 static long p9_sys_open(struct abi_ctx *ctx)
 {
-	char name[16];
+	char name[64];
 	long len;
 	unsigned int fd;
 
@@ -100,8 +101,14 @@ static long p9_sys_open(struct abi_ctx *ctx)
 				   (ctx->args[1] & P9_OCEXEC) ? F_DUPFD_CLOEXEC :
 								F_DUPFD, 0);
 
-	/* a posted /srv entry opens as the posted channel */
-	if (len > 5 && !strncmp(name, "/srv/", 5)) {
+	/*
+	 * a posted /srv entry opens as the posted channel, the data files
+	 * of a #| pipe as its ends
+	 */
+	if ((len > 5 && !strncmp(name, "/srv/", 5)) ||
+	    (len > 0 && len < sizeof(name) &&
+	     (!strcmp(name + max(0L, len - 4), "data") ||
+	      !strcmp(name + max(0L, len - 5), "data1")))) {
 		long fd = p9_srv_open((const char __user *)ctx->args[0],
 				      ctx->args[1] & P9_OCEXEC);
 
@@ -269,6 +276,8 @@ static long p9_sys_fd2path(struct abi_ctx *ctx)
 		return -ENOMEM;
 	}
 	p = d_path(&file->f_path, buf, PATH_MAX);
+	if (!IS_ERR(p))
+		p = p9_union_name(&file->f_path, p, buf, PATH_MAX);
 	fput(file);
 	if (IS_ERR(p))
 		ret = PTR_ERR(p);
@@ -299,8 +308,18 @@ static long p9_sys_fd2path(struct abi_ctx *ctx)
 
 static long p9_sys_bind(struct abi_ctx *ctx)
 {
-	char opts[24], __user *uopts, *ufs;
+	char opts[24], __user *uopts, *ufs, dev[3];
 	int id;
+
+	/* #|: a new pipe, as the files data and data1 */
+	if (strncpy_from_user(dev, (const char __user *)ctx->args[0], 3) >= 2 &&
+	    dev[0] == '#' && dev[1] == '|') {
+		ufs = abi_gap_str(ctx, "p9pipe");
+		if (!ufs)
+			return -EFAULT;
+		return abi_native5(ctx, __NR_mount, (unsigned long)ufs,
+				   ctx->args[1], (unsigned long)ufs, 0, 0);
+	}
 
 	if (ctx->args[2] & P9_MORDER) {
 		id = p9_union_prepare((const char __user *)ctx->args[0],
@@ -327,29 +346,48 @@ static long p9_sys_bind(struct abi_ctx *ctx)
  * mount(int fd, int afd, char *old, int flag, char *aname): attach the
  * 9P server on fd, using the Linux 9P client.
  */
+static long p9_mount_post(struct abi_ctx *ctx, long ret)
+{
+	close_fd(ctx->priv[0]);		/* the 9P client has its own reference */
+	return ret;
+}
+
 static long p9_sys_mount(struct abi_ctx *ctx)
 {
 	char *aname = NULL, *opts;
 	char __user *uopts, *usrc, *ufs;
-	int fd = ctx->args[0];
+	int fd;
+
+	/* every mount gets its own session on the channel (mux.c) */
+	fd = p9_mux_session(ctx->args[0]);
+	if (fd < 0)
+		return fd;
+	ctx->priv[0] = fd;
 
 	if (ctx->args[4]) {
 		aname = p9_strdup_user(ctx->args[4], 256);
-		if (IS_ERR(aname))
+		if (IS_ERR(aname)) {
+			close_fd(fd);
 			return PTR_ERR(aname);
+		}
 	}
 	opts = kasprintf(GFP_KERNEL,
-			 "trans=fd,rfdno=%d,wfdno=%d,version=9p2000,uname=none,aname=%s,cache=none",
-			 fd, fd, aname ?: "");
+			 "trans=fd,rfdno=%d,wfdno=%d,version=9p2000,uname=%s,aname=%s,cache=none",
+			 fd, fd, p9_user_name(), aname ?: "");
 	kfree(aname);
-	if (!opts)
+	if (!opts) {
+		close_fd(fd);
 		return -ENOMEM;
+	}
 	uopts = abi_gap_str(ctx, opts);
 	usrc = abi_gap_str(ctx, "#M");
 	ufs = abi_gap_str(ctx, "9p");
 	kfree(opts);
-	if (!uopts || !usrc || !ufs)
+	if (!uopts || !usrc || !ufs) {
+		close_fd(fd);
 		return -EFAULT;
+	}
+	ctx->post = p9_mount_post;
 	return abi_native5(ctx, __NR_mount, (unsigned long)usrc, ctx->args[2],
 			   (unsigned long)ufs, 0, (unsigned long)uopts);
 }

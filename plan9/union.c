@@ -29,6 +29,7 @@
 #include <linux/mount.h>
 #include <linux/namei.h>
 #include <linux/slab.h>
+#include <linux/fs_struct.h>
 
 #include "plan9.h"
 
@@ -36,9 +37,14 @@
 #define P9UNION_MAX	16
 
 struct p9union {
+	struct list_head list;		/* on unions, while mounted */
 	int		n;
 	struct path	m[P9UNION_MAX];
+	char		*where;		/* the bound-on directory, as named */
 };
+
+static LIST_HEAD(unions);
+static DEFINE_SPINLOCK(unions_lock);
 
 static int (*jump_link)(const struct path *path);
 static DEFINE_IDR(pending);		/* bind in progress: id -> union */
@@ -56,6 +62,7 @@ static void union_free(struct p9union *u)
 		return;
 	for (i = 0; i < u->n; i++)
 		path_put(&u->m[i]);
+	kfree(u->where);
 	kfree(u);
 }
 
@@ -247,7 +254,12 @@ static const struct file_operations union_dir_fops = {
 
 static void union_put_super(struct super_block *sb)
 {
-	union_free(sb->s_fs_info);
+	struct p9union *u = sb->s_fs_info;
+
+	spin_lock(&unions_lock);
+	list_del(&u->list);
+	spin_unlock(&unions_lock);
+	union_free(u);
 	sb->s_fs_info = NULL;
 }
 
@@ -268,6 +280,9 @@ static int union_fill_super(struct super_block *sb, struct fs_context *fc)
 	sb->s_time_gran = 1;
 	sb->s_fs_info = fc->fs_private;
 	fc->fs_private = NULL;
+	spin_lock(&unions_lock);
+	list_add(&((struct p9union *)sb->s_fs_info)->list, &unions);
+	spin_unlock(&unions_lock);
 	set_default_d_op(sb, &union_dops);
 	root = union_inode(sb, S_IFDIR | 0775);
 	if (!root)
@@ -370,6 +385,27 @@ int p9_union_prepare(const char __user *unew, const char __user *uold,
 	}
 	if (!before)
 		u->m[u->n++] = pn;
+	INIT_LIST_HEAD(&u->list);
+	u->where = strndup_user(uold, PATH_MAX);
+	if (IS_ERR(u->where)) {
+		u->where = NULL;
+	} else if (u->where[0] != '/') {
+		/* make it absolute, as fd2path wants */
+		char *buf = kmalloc(PATH_MAX, GFP_KERNEL), *cwd = NULL, *abs;
+		struct path pwd;
+
+		if (buf) {
+			get_fs_pwd(current->fs, &pwd);
+			cwd = d_path(&pwd, buf, PATH_MAX);
+			path_put(&pwd);
+		}
+		abs = (buf && !IS_ERR(cwd)) ?
+			kasprintf(GFP_KERNEL, "%s/%s", strcmp(cwd, "/") ? cwd : "",
+				  u->where) : NULL;
+		kfree(buf);
+		kfree(u->where);
+		u->where = abs;
+	}
 	mutex_lock(&pending_lock);
 	id = idr_alloc(&pending, u, 1, 0, GFP_KERNEL);
 	mutex_unlock(&pending_lock);
@@ -380,6 +416,53 @@ out:
 	path_put(&pn);
 	path_put(&po);
 	return err;
+}
+
+/*
+ * fd2path: a file reached through a union is named, as in Plan 9, by
+ * the union's directory, not the member it really lives in (rc only
+ * reads commands interactively from something called /dev/cons).
+ * Rewrites @name (from d_path, in @buf) if @p lies in a member.
+ */
+char *p9_union_name(const struct path *p, char *name, char *buf, size_t n)
+{
+	struct p9union *u;
+	char *mbuf, *m, *res = name;
+	int i;
+
+	mbuf = kmalloc(PATH_MAX, GFP_KERNEL);
+	if (!mbuf)
+		return name;
+	spin_lock(&unions_lock);
+	list_for_each_entry(u, &unions, list) {
+		for (i = 0; i < u->n && u->where; i++) {
+			size_t l;
+
+			if (!path_is_under((struct path *)p, &u->m[i]))
+				continue;
+			m = d_path(&u->m[i], mbuf, PATH_MAX);
+			if (IS_ERR(m))
+				continue;
+			l = strlen(m);
+			if (strncmp(name, m, l) || (name[l] && name[l] != '/' &&
+						    strcmp(m, "/")))
+				continue;
+			if (!strcmp(m, u->where))
+				goto out;	/* the directory itself */
+			if (strlen(u->where) + strlen(name + l) + 1 > n)
+				goto out;
+			/* name may live in buf: build the result in mbuf */
+			snprintf(mbuf, PATH_MAX, "%s%s", u->where,
+				 strcmp(m, "/") ? name + l : name);
+			strscpy(buf, mbuf, n);
+			res = buf;
+			goto out;
+		}
+	}
+out:
+	spin_unlock(&unions_lock);
+	kfree(mbuf);
+	return res;
 }
 
 int p9_union_init(void)

@@ -78,12 +78,16 @@ if want 9front && [ ! -e "$DEST/9front/bin/rc" ]; then
 			 basename cleanname pwd touch chmod tr uniq mtime ns hoc dc \
 			 read sum md5sum sha1sum tee xargs fmt strings file diff ed \
 			 walk tar gzip gunzip mk split look factor primes cal dd \
-			 clock colors acme stats ps; do
+			 clock colors acme stats ps rio; do
 			[ -e $N/amd64/bin/$b ] && cp $N/amd64/bin/$b $T/amd64/bin/
 		done
 	fi
 	mkdir -p $T/bin $T/env $T/tmp $T/dev $T/net $T/mnt $T/srv $T/proc \
 		 $T/fd $T/usr/glenda
+	# the mount points the Plan 9 kernel's root device would provide
+	for m in temp wsys term acme plumb exportfs keys factotum web; do
+		mkdir -p $T/mnt/$m
+	done
 	chmod -R a+x $T/amd64/bin $T/rc/bin
 	for f in $T/amd64/bin/* $T/rc/bin/*; do
 		[ -f "$f" ] || continue
