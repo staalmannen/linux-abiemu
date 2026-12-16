@@ -6,6 +6,7 @@
 #include <linux/mutex.h>
 #include <linux/xarray.h>
 #include <linux/wait.h>
+#include <linux/list.h>
 
 struct pt { int x, y; };
 struct rect { struct pt min, max; };
@@ -32,11 +33,17 @@ enum { CRed, CGreen, CBlue, CGrey, CAlpha, CMap, CIgnore };
 #define XRGB32	0x68081828
 #define ARGB32	0x48081828
 #define GREY1	0x31
+#define DNofill	0xFFFFFF00	/* 'b': leave a new window's pixels alone */
 
 /*
  * An image.  Pixels are stored as premultiplied 0xAARRGGBB whatever the
- * channel format; the format only matters for loading and reading.  A
- * window is a view into its screen's image (parent != NULL).
+ * channel format; the format only matters for loading and reading.
+ *
+ * A window (a layer, screen != NULL) has its own pixels: the backing
+ * store of Plan 9's memlayer, always complete.  Its windows are kept in
+ * stacking order on the screen, and whatever is drawn into a window is
+ * copied to the visible parts of the screen's image (which may itself
+ * be a window, of another screen).
  */
 struct dimg {
 	int		ref;
@@ -47,8 +54,11 @@ struct dimg {
 	struct rect	r, clipr;
 	u32		*px;		/* pixel at r.min */
 	int		stride;		/* in pixels */
-	struct dimg	*parent;
 	bool		owned;		/* px allocated by us */
+	/* windows */
+	struct dscreen	*screen;
+	struct list_head layer;		/* on screen->windows, bottom first */
+	struct pt	delta;		/* screen position = logical + delta */
 	/* font cache */
 	struct fchar	*fchar;
 	int		nchar, ascent;
@@ -65,6 +75,7 @@ struct dscreen {
 	int		ref;
 	struct dimg	*image, *fill;
 	bool		public;
+	struct list_head windows;	/* bottom to top */
 };
 
 struct dclient {
@@ -92,9 +103,15 @@ void draw_flush(const struct rect *r);
 struct dimg *dimg_alloc(u32 chan, bool repl, struct rect r, struct rect clipr,
 			u32 color);
 void dimg_put(struct dimg *i);
+void dscreen_put(struct dscreen *s);
+void draw_flush_dirty(void);
 int draw_mesg(struct dclient *c, const u8 *a, size_t n);
 int chan_to_str(u32 chan, char *buf, size_t n);
 int chan_depth(u32 chan);
+
+/* kbd.c */
+int kbd_init(void);
+void kbd_exit(void);
 
 /* mouse.c */
 int mouse_init(void);

@@ -7,7 +7,7 @@ CFLAGS = -O1 -ffreestanding -fno-stack-protector -fno-pie -fno-builtin \
 LDFLAGS = -nostdlib -static -no-pie -Wl,--build-id=none \
 	  -Wl,-T,../../scripts/plan9-aout.ld
 
-PROGS = p9test p9net p9draw
+PROGS = p9test p9net p9draw p9mem
 all: $(PROGS)
 
 %.elf: %.c sys.S p9lib.h
@@ -18,6 +18,10 @@ p9test: p9test.elf
 	chmod +x $@
 
 p9draw: p9draw.elf
+	python3 ../../scripts/elf2aout.py $< $@
+	chmod +x $@
+
+p9mem: p9mem.elf
 	python3 ../../scripts/elf2aout.py $< $@
 	chmod +x $@
 

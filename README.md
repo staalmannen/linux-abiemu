@@ -17,9 +17,9 @@ patches**. The old tree is kept in `legacy/` for reference.
 | `abi_netbsd.ko`   | NetBSD/amd64 ELF                       | NetBSD 10.1 base system: `sh`, `ls`, `df`, `httpd`, `ftp`, `nc`, `xz -T2`; libpthread |
 | `abi_openbsd.ko`  | OpenBSD/amd64 ELF                      | raw system call test programs (incl. sockets, threads) |
 | `abi_illumos.ko`  | illumos/amd64 ELF (OmniOS, SmartOS…)   | raw system call test programs only            |
-| `abi_plan9.ko`    | Plan 9 (9front) amd64 a.out            | 9front's own `rc`, coreutils, `mk`, `ramfs`, `clock`, `colors`, `acme` |
+| `abi_plan9.ko`    | Plan 9 (9front) amd64 a.out            | 9front's own `rc`, coreutils, `mk`, `ramfs`, `ps`, `kill`, `ns`, `clock`, `colors`, `acme` (typing works) |
 | `abi_p9net.ko`    | Plan 9 `/net` (`cs`, `tcp`, `udp`)     | dial/announce/listen from a Plan 9 a.out      |
-| `abi_p9draw.ko`   | Plan 9 `/dev/draw`, `/dev/mouse`, `/dev/cursor` | draw(3) protocol, output on the Linux frame buffer |
+| `abi_p9draw.ko`   | Plan 9 `/dev/draw`, `/dev/mouse`, `/dev/cursor`, keyboard `/dev/cons` | draw(3) protocol, output on the Linux frame buffer |
 
 Real FreeBSD and NetBSD userlands pass the same shell workload: pipes, file
 operations, symlinks, traps and signal handlers, job control, `wait`
@@ -71,13 +71,14 @@ sudo scripts/abiemu-chroot plan9 /srv/roots/9front     # rc
 
 `abiemu-chroot` loads the modules, mounts `devtmpfs` and a `tmpfs` on
 `/tmp` inside the tree and chroots. For Plan 9 it also mounts `/net`,
-`/dev/draw` and a `/env`, and links `/dev/mouse`, `/dev/cursor`,
+`/dev/draw`, `/srv`, `/proc` and a `/env`, and links `/dev/mouse`, `/dev/cursor`,
 `/dev/cons`, `/dev/consctl` and the `#c` files (`/dev/bintime`, `/dev/pid`,
 `/dev/user`, …). Linux has no union directories, so a 9front tree needs a
 `/bin` holding links into `/amd64/bin` and `/rc/bin`; `fetch-roots.sh`
 builds one. Plan 9's `ramfs` and other file servers need Linux's 9P client
 (`modprobe 9p 9pnet_fd`). Graphical programs need a frame buffer
-(`/dev/fb0`) when `abi_p9draw` is loaded.
+(`/dev/fb0`) when `abi_p9draw` is loaded; `abiemu-chroot -g` then makes
+`/dev/cons` the keyboard (`p9cons`), so acme can be typed into.
 
 FreeBSD's official `freebsd/freebsd-runtime` OCI image is a convenient
 source of a FreeBSD base system. `scripts/fetch-oci-rootfs.py` unpacks any
@@ -152,15 +153,18 @@ Working (tested):
   spaces, fd groups, and `RFMEM` with shared data and private stacks, as
   in Plan 9), `exec`, `exits` and `await`, notes, `alarm`, `rendezvous`,
   semaphores, `bind`, `mount` of 9P servers (via the Linux 9P client,
-  `trans=fd`), the `#c` files, `/net`, `/dev/draw`.
+  `trans=fd`), the `#c` files, `/dev/consctl` (`rawon`/`rawoff`), `/fd/N`,
+  `/srv` (posting channels, as `ramfs -S` and acme do), `/proc` (`status`,
+  `args`, `note`, `notepg`, `ctl`, `fd`, `ns`: enough for `ps`, `kill`
+  and `ns`), `/net`, `/dev/draw` with mouse and keyboard.
 
 Not done yet (roughly in order of importance):
 * illumos sockets (`so_socket`) and threads (`lwp_create`).
 * BSD `kqueue`, process-shared (`pshared`) thread objects, `SO_NOSIGPIPE`.
-* Plan 9 `#` device paths, `/proc` (so no `ns`, `ps`, `kill`), `/srv`
-  (acme warns it cannot post its file system), keyboard raw mode on
-  `/dev/consctl`, and Plan 9 i386 binaries (`int $64`, as in Glendix's
-  samples).
+* Plan 9 `#` device paths; `/proc` has no `mem`, `regs`, `segment`,
+  `text` or `wait` (so no debugging with `acid`); notes posted through
+  `/proc` arrive as the nearest Linux signal, so arbitrary note strings are
+  lost; Plan 9 i386 binaries (`int $64`, as in Glendix's samples).
 * `/dev/draw`: overlapping windows have no occlusion or backing store
   (rio will draw, but windows paint over each other); arcs; line end
   styles.

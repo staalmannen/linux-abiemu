@@ -9,5 +9,6 @@ SECTIONS
 	. = ALIGN(0x200000);
 	.data : { *(.data*) } :data
 	.bss : { *(.bss*) *(COMMON) } :data
+	end = .;
 	/DISCARD/ : { *(.note*) *(.comment) *(.eh_frame*) *(.got*) }
 }

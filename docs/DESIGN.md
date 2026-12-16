@@ -130,6 +130,20 @@ and finishes with a native `rt_sigreturn`.
   correspond to notes; the handler gets a Plan 9 `Ureg` and the note
   string.
 
+* `/srv` (`p9srv`) is one file system for the whole machine. Writing a
+  descriptor number into `/srv/name` keeps a reference to that file; the
+  Plan 9 `open` of a posted entry installs the very same file as a new
+  descriptor, which is what `mount` needs.
+* `/proc` (`p9proc`) is generated from the Linux task list on each open.
+  `ns` comes from the target's `mountinfo`, read through a private procfs
+  instance the module mounts with `kern_mount`, and is translated to
+  `bind`/`mount` lines (`9p` mounts become `mount`, known file systems get
+  their Plan 9 device letter). As in Plan 9, `fd` and `ns` return one line
+  per `read`.
+* `/dev/consctl` `rawon` switches the terminal to raw mode, or, for the
+  keyboard device of `abi_p9draw`, tells it to stop line editing.
+* `/fd/N` opens are a `dup`.
+
 `/net` (`abi_p9net`) and `/dev/draw` (`abi_p9draw`) are file systems
 mounted inside the Plan 9 tree. `/dev/draw` keeps all images as
 premultiplied ARGB, converts at load and read time, and copies the screen

@@ -228,17 +228,50 @@ struct dimg *dimg_alloc(u32 chan, bool repl, struct rect r, struct rect clipr,
 	return i;
 }
 
+static void expose(struct dscreen *sc, struct rect sr);
+
+static inline struct rect rect_add(struct rect r, struct pt d)
+{
+	return (struct rect){ { r.min.x + d.x, r.min.y + d.y },
+			      { r.max.x + d.x, r.max.y + d.y } };
+}
+
+/* where a window is on its screen's image */
+static inline struct rect screen_rect(struct dimg *w)
+{
+	return rect_add(w->r, w->delta);
+}
+
+void dscreen_put(struct dscreen *s)
+{
+	if (!s || --s->ref > 0)
+		return;
+	dimg_put(s->image);
+	dimg_put(s->fill);
+	kfree(s);
+}
+
 void dimg_put(struct dimg *i)
 {
 	if (!i || --i->ref > 0)
 		return;
+	if (i->screen) {
+		/* a window goes away: show what it covered */
+		list_del(&i->layer);
+		expose(i->screen, screen_rect(i));
+		dscreen_put(i->screen);
+	}
 	if (i->owned)
 		vfree(i->px);
-	dimg_put(i->parent);
 	kfree(i->fchar);
 	kfree(i->name);
 	kfree(i);
 }
+
+static struct dimg *opaque;	/* an all-ones mask */
+
+/* Porter-Duff operators */
+enum { DoutS = 1, SoutD = 2, DinS = 4, SinD = 8, SoverD = 11 };
 
 static inline u32 *pixel(struct dimg *i, int x, int y)
 {
@@ -264,13 +297,83 @@ static inline u32 mask_alpha(struct dimg *m, u32 p)
 	return (R(p) * 299 + G(p) * 587 + B(p) * 114) / 1000;
 }
 
-static struct dimg *root(struct dimg *i)
+/*
+ * Windows.  Everything that changes pixels of an image ends in
+ * changed(), which copies a window's new pixels, and those of the
+ * windows above it, to its screen's image and goes on from there, or
+ * notes what to copy to the frame buffer at the next flush.
+ */
+static struct rect dirty;
+static bool have_dirty;
+static int quiet;		/* changed() is called by the caller */
+
+/* copy the part of window @w inside @sr (screen coordinates) to @dst */
+static void blit(struct dimg *dst, struct rect sr, struct dimg *w)
 {
-	return i->parent ?: i;
+	struct rect wr = screen_rect(w);
+	int y, n;
+
+	if (!rect_clip(&sr, &wr) || !rect_clip(&sr, &dst->r))
+		return;
+	n = rect_dx(&sr) * sizeof(u32);
+	for (y = sr.min.y; y < sr.max.y; y++)
+		memcpy(pixel(dst, sr.min.x, y),
+		       pixel(w, sr.min.x - w->delta.x, y - w->delta.y), n);
 }
 
-/* Porter-Duff operators */
-enum { DoutS = 1, SoutD = 2, DinS = 4, SinD = 8, SoverD = 11 };
+static void changed(struct dimg *d, struct rect r)
+{
+	struct dscreen *sc = d->screen;
+	struct dimg *w;
+	struct rect sr;
+
+	if (quiet || rect_empty(&r))
+		return;
+	if (d == screen_image) {
+		if (!rect_clip(&r, &d->r))
+			return;
+		if (!have_dirty) {
+			dirty = r;
+			have_dirty = true;
+		} else {
+			dirty.min.x = min(dirty.min.x, r.min.x);
+			dirty.min.y = min(dirty.min.y, r.min.y);
+			dirty.max.x = max(dirty.max.x, r.max.x);
+			dirty.max.y = max(dirty.max.y, r.max.y);
+		}
+		return;
+	}
+	if (!sc || !rect_clip(&r, &d->r))
+		return;
+	sr = rect_add(r, d->delta);
+	if (!rect_clip(&sr, &sc->image->r))
+		return;
+	/* this window, then whatever lies on top of it */
+	w = d;
+	list_for_each_entry_from(w, &sc->windows, layer)
+		blit(sc->image, sr, w);
+	changed(sc->image, sr);
+}
+
+static void memdraw(struct dimg *dst, struct rect r, struct dimg *src,
+		    struct pt sp, struct dimg *mask, struct pt mp, int op);
+
+/* repaint @sr of a screen: the fill, then every window, bottom first */
+static void expose(struct dscreen *sc, struct rect sr)
+{
+	struct dimg *w;
+
+	if (!rect_clip(&sr, &sc->image->r))
+		return;
+	quiet++;
+	memdraw(sc->image, sr, sc->fill, sr.min, opaque, (struct pt){ 0, 0 },
+		SinD | SoutD);
+	quiet--;
+	list_for_each_entry(w, &sc->windows, layer)
+		blit(sc->image, sr, w);
+	changed(sc->image, sr);
+}
+
 
 static inline u32 compose(u32 s, u32 d, int m, int op, bool dalpha)
 {
@@ -332,7 +435,7 @@ static void memdraw(struct dimg *dst, struct rect r, struct dimg *src, struct pt
 
 	dx = rect_dx(&r);
 	/* scrolling within one image: take a copy of the source first */
-	if (root(src) == root(dst) && !src->repl) {
+	if (src == dst && !src->repl) {
 		tmp = vmalloc(array_size(dx, rect_dy(&r)) * sizeof(u32));
 		if (!tmp)
 			return;
@@ -354,10 +457,10 @@ static void memdraw(struct dimg *dst, struct rect r, struct dimg *src, struct pt
 		}
 	}
 	vfree(tmp);
+	changed(dst, r);
 }
 
 /* Fill spans [x0, x1) on row y with src aligned so that sp sits at org. */
-static struct dimg *opaque;
 
 static void span(struct dimg *dst, int y, int x0, int x1, struct dimg *src,
 		 struct pt sp, struct pt org, int op)
@@ -711,6 +814,15 @@ out:
 	kfree(row);
 }
 
+/* copy what changed since the last flush to the frame buffer */
+void draw_flush_dirty(void)
+{
+	if (!have_dirty || !current->mm)
+		return;
+	have_dirty = false;
+	draw_flush(&dirty);
+}
+
 int draw_init(void)
 {
 	struct rect r;
@@ -858,36 +970,28 @@ int draw_mesg(struct dclient *c, const u8 *a, size_t n)
 			r = Rc(a + 15);
 			cr = Rc(a + 31);
 			if (L(a + 5)) {
-				/* a window: a view into the screen's image */
+				/* a window, on top of the others */
+				u32 color = L(a + 47);
+				struct rect vr = r;
+
 				sc = scr(c, a + 5);
 				if (!sc)
 					return -ENOENT;
-				d = kzalloc(sizeof(*d), GFP_KERNEL);
+				d = dimg_alloc(sc->image->chan, a[14], r, cr,
+					       color == DNofill ? 0 : color);
 				if (!d)
 					return -ENOMEM;
-				*d = (struct dimg){ .ref = 1, .chan = sc->image->chan,
-					.depth = sc->image->depth,
-					.alpha = sc->image->alpha, .r = r,
-					.clipr = cr, .stride = sc->image->stride,
-					.parent = sc->image };
-				if (!rect_clip(&d->clipr, &r) ||
-				    !rect_clip(&d->clipr, &sc->image->r)) {
-					kfree(d);
-					return -EINVAL;
-				}
-				sc->image->ref++;
-				d->px = pixel(sc->image, r.min.x, r.min.y);
-				d->r = r;
-				s = dimg_alloc(XRGB32, true,
-					       (struct rect){ { 0, 0 }, { 1, 1 } },
-					       (struct rect){ { 0, 0 }, { 1, 1 } },
-					       L(a + 47));
-				if (s) {
-					s->clipr = d->clipr;
-					memdraw(d, d->clipr, s, d->clipr.min, opaque,
-						(struct pt){ 0, 0 }, SoverD);
-					dimg_put(s);
-				}
+				rect_clip(&d->clipr, &r);
+				if (color == DNofill && rect_clip(&vr, &sc->image->r))
+					for (m = vr.min.y; m < vr.max.y; m++)
+						memcpy(pixel(d, vr.min.x, m),
+						       pixel(sc->image, vr.min.x, m),
+						       rect_dx(&vr) * sizeof(u32));
+				m = 51;
+				d->screen = sc;
+				sc->ref++;
+				list_add_tail(&d->layer, &sc->windows);
+				changed(d, d->r);
 			} else {
 				d = dimg_alloc(chan, a[14], r, cr, L(a + 47));
 				if (!d)
@@ -909,6 +1013,8 @@ int draw_mesg(struct dclient *c, const u8 *a, size_t n)
 			if (!sc)
 				return -ENOMEM;
 			sc->id = L(a + 1);
+			sc->ref = 1;
+			INIT_LIST_HEAD(&sc->windows);
 			sc->image = d;
 			sc->fill = s;
 			sc->public = a[13];
@@ -927,11 +1033,7 @@ int draw_mesg(struct dclient *c, const u8 *a, size_t n)
 
 			NEED(m = 5);
 			sc = xa_erase(&c->screens, (u32)L(a + 1));
-			if (sc) {
-				dimg_put(sc->image);
-				dimg_put(sc->fill);
-				kfree(sc);
-			}
+			dscreen_put(sc);
 			break;
 		}
 		case 'S':	/* use a public screen: nothing to do */
@@ -1073,10 +1175,20 @@ int draw_mesg(struct dclient *c, const u8 *a, size_t n)
 				return -ENOENT;
 			o = P(a + 5);
 			delta = (struct pt){ o.x - d->r.min.x, o.y - d->r.min.y };
-			d->r.min.x += delta.x; d->r.max.x += delta.x;
-			d->r.min.y += delta.y; d->r.max.y += delta.y;
-			d->clipr.min.x += delta.x; d->clipr.max.x += delta.x;
-			d->clipr.min.y += delta.y; d->clipr.max.y += delta.y;
+			if (d->screen) {
+				/* also moves the window to screenrmin */
+				struct rect old = screen_rect(d);
+				struct pt so = P(a + 13);
+
+				d->r = rect_add(d->r, delta);
+				d->clipr = rect_add(d->clipr, delta);
+				d->delta = (struct pt){ so.x - o.x, so.y - o.y };
+				expose(d->screen, old);
+				changed(d, d->r);
+				break;
+			}
+			d->r = rect_add(d->r, delta);
+			d->clipr = rect_add(d->clipr, delta);
 			break;
 		}
 		case 'O':	/* O op: for the next drawing operation */
@@ -1154,14 +1266,34 @@ int draw_mesg(struct dclient *c, const u8 *a, size_t n)
 				   *a == 'x' ? P(a + 51) : (struct pt){ 0, 0 }, op);
 			break;
 		}
-		case 't': {	/* t top nw ids...: window stacking, ignored */
+		case 't': {	/* t top nw ids...: raise or lower windows */
+			struct dscreen *sc = NULL;
+			int k, nw;
+
 			NEED(4);
-			NEED(m = 4 + 4 * S16(a + 2));
+			nw = S16(a + 2);
+			NEED(m = 4 + 4 * nw);
+			for (k = 0; k < nw; k++) {
+				d = img(c, a + 4 + 4 * k);
+				if (!d || !d->screen || (sc && d->screen != sc))
+					return -EINVAL;
+				sc = d->screen;
+			}
+			/* the first one named ends up at the very top (bottom) */
+			for (k = nw - 1; k >= 0; k--) {
+				d = img(c, a + 4 + 4 * k);
+				if (a[1])
+					list_move_tail(&d->layer, &sc->windows);
+				else
+					list_move(&d->layer, &sc->windows);
+			}
+			for (k = 0; k < nw; k++)
+				expose(sc, screen_rect(img(c, a + 4 + 4 * k)));
 			break;
 		}
 		case 'v':	/* flush */
 			m = 1;
-			draw_flush(NULL);
+			draw_flush_dirty();
 			break;
 		case 'y':	/* y id R data */
 		case 'Y': {
@@ -1180,6 +1312,7 @@ int draw_mesg(struct dclient *c, const u8 *a, size_t n)
 					   cload(d, r, a + 21, e - a - 21);
 			if (!used)
 				return -EINVAL;
+			changed(d, r);
 			m = 21 + used;
 			break;
 		}

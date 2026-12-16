@@ -106,9 +106,7 @@ static void client_reset(struct dclient *c)
 	}
 	xa_for_each(&c->screens, id, s) {
 		xa_erase(&c->screens, id);
-		dimg_put(s->image);
-		dimg_put(s->fill);
-		kfree(s);
+		dscreen_put(s);
 	}
 	vfree(c->rbuf);
 	c->rbuf = NULL;
@@ -393,12 +391,19 @@ static int __init p9draw_init(void)
 
 	fb_probe();
 	err = mouse_init();
-
 	if (err)
 		return err;
+	err = kbd_init();
+	if (err)
+		goto err_mouse;
 	err = register_filesystem(&draw_fs_type);
 	if (err)
-		mouse_exit();
+		goto err_kbd;
+	return 0;
+err_kbd:
+	kbd_exit();
+err_mouse:
+	mouse_exit();
 	return err;
 }
 
@@ -407,6 +412,7 @@ static void __exit p9draw_exit(void)
 	int i;
 
 	unregister_filesystem(&draw_fs_type);
+	kbd_exit();
 	mouse_exit();
 	for (i = 1; i < MAXCLIENT; i++) {
 		if (clients[i]) {
@@ -421,5 +427,6 @@ module_init(p9draw_init);
 module_exit(p9draw_exit);
 
 MODULE_ALIAS_FS("p9draw");
-MODULE_DESCRIPTION("abiemu: Plan 9 /dev/draw, /dev/mouse and /dev/cursor");
+MODULE_DESCRIPTION("abiemu: Plan 9 /dev/draw, /dev/mouse, /dev/cursor and /dev/cons");
+MODULE_SOFTDEP("pre: abi_plan9");
 MODULE_LICENSE("GPL");

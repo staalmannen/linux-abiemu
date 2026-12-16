@@ -14,4 +14,16 @@ hello plan9
 removed
 mk ran
 data
+/srv/rtest
+posted
+ps: glenda sleep
+args: sleep 100
+sleep killed
+ns shows /srv
+/tmp
+union: /tmp/u2/a /tmp/u2/b one two
+appended: two three
+bind -a: one after
+dev/draw still there
+dev unchanged outside
 done

@@ -84,6 +84,31 @@ static unsigned int p9_omode(unsigned long mode)
 /* open(char *name, int mode) */
 static long p9_sys_open(struct abi_ctx *ctx)
 {
+	char name[16];
+	long len;
+	unsigned int fd;
+
+	/*
+	 * The dup device (#d, bound on /fd): opening /fd/N gives a new
+	 * descriptor for the channel of N.  acme relies on it.
+	 */
+	len = strncpy_from_user(name, (const char __user *)ctx->args[0],
+				sizeof(name));
+	if (len > 4 && len < sizeof(name) && !strncmp(name, "/fd/", 4) &&
+	    !kstrtouint(name + 4, 10, &fd))
+		return abi_native3(ctx, __NR_fcntl, fd,
+				   (ctx->args[1] & P9_OCEXEC) ? F_DUPFD_CLOEXEC :
+								F_DUPFD, 0);
+
+	/* a posted /srv entry opens as the posted channel */
+	if (len > 5 && !strncmp(name, "/srv/", 5)) {
+		long fd = p9_srv_open((const char __user *)ctx->args[0],
+				      ctx->args[1] & P9_OCEXEC);
+
+		if (fd != -ENOENT)
+			return fd;
+	}
+
 	return abi_native4(ctx, __NR_openat, AT_FDCWD, ctx->args[0],
 			   p9_omode(ctx->args[1]) | O_LARGEFILE, 0);
 }
@@ -264,9 +289,36 @@ static long p9_sys_fd2path(struct abi_ctx *ctx)
  * Name spaces
  */
 
-/* bind(char *name, char *old, int flag) */
+/*
+ * bind(char *name, char *old, int flag): a Linux bind mount, or for
+ * MBEFORE and MAFTER of two directories a union (union.c) mounted over
+ * old.
+ */
+#define P9_MORDER	3
+#define P9_MBEFORE	1
+
 static long p9_sys_bind(struct abi_ctx *ctx)
 {
+	char opts[24], __user *uopts, *ufs;
+	int id;
+
+	if (ctx->args[2] & P9_MORDER) {
+		id = p9_union_prepare((const char __user *)ctx->args[0],
+				      (const char __user *)ctx->args[1],
+				      (ctx->args[2] & P9_MORDER) == P9_MBEFORE);
+		if (id >= 0) {
+			snprintf(opts, sizeof(opts), "id=%d", id);
+			uopts = abi_gap_str(ctx, opts);
+			ufs = abi_gap_str(ctx, "p9union");
+			if (!uopts || !ufs)
+				return -EFAULT;
+			return abi_native5(ctx, __NR_mount, (unsigned long)ufs,
+					   ctx->args[1], (unsigned long)ufs, 0,
+					   (unsigned long)uopts);
+		}
+		if (id != -ENOTDIR && id != -EOPNOTSUPP)
+			return id;
+	}
 	return abi_native5(ctx, __NR_mount, ctx->args[0], ctx->args[1], 0,
 			   MS_BIND | MS_REC, 0);
 }
