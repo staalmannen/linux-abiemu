@@ -254,8 +254,21 @@ static long p9_sys_pread(struct abi_ctx *ctx)
 			   ctx->args[2], ctx->args[3]);
 }
 
+/*
+ * Linux's netfs layer (6.x) loses the error of an unbuffered write
+ * to a 9P file: the write returns 0 instead.  A server's Rerror was
+ * seen though (errstr.c), so report it as Plan 9 would.
+ */
+static long p9_write_post(struct abi_ctx *ctx, long ret)
+{
+	if (ret == 0 && ctx->args[2] && p9_errsave_pending())
+		return -EIO;
+	return ret;
+}
+
 static long p9_sys_pwrite(struct abi_ctx *ctx)
 {
+	ctx->post = p9_write_post;
 	if ((long)ctx->args[3] == -1)
 		return abi_native3(ctx, __NR_write, ctx->args[0], ctx->args[1],
 				   ctx->args[2]);

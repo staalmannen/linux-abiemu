@@ -81,9 +81,11 @@ if want 9front && [ ! -e "$DEST/9front/bin/rc" ]; then
 			 basename cleanname pwd touch chmod tr uniq mtime ns hoc dc \
 			 read sum md5sum sha1sum tee xargs fmt strings file diff ed \
 			 walk tar gzip gunzip mk split look factor primes cal dd \
-			 clock colors acme stats ps rio; do
+			 clock colors acme stats ps rio plumber plumb wloc; do
 			[ -e $N/amd64/bin/$b ] && cp $N/amd64/bin/$b $T/amd64/bin/
 		done
+		mkdir -p $T/sys/lib
+		cp -a $N/sys/lib/plumb $T/sys/lib/
 	fi
 	mkdir -p $T/bin $T/env $T/tmp $T/dev $T/net $T/mnt $T/srv $T/proc \
 		 $T/fd $T/usr/glenda
@@ -91,6 +93,12 @@ if want 9front && [ ! -e "$DEST/9front/bin/rc" ]; then
 	for m in temp wsys term acme plumb exportfs keys factotum web; do
 		mkdir -p $T/mnt/$m
 	done
+	# the plumber's rules: 9front's own, with acme as the editor
+	if [ ! -e $T/usr/glenda/lib/plumbing ]; then
+		mkdir -p $T/usr/glenda/lib
+		printf 'editor = acme\nbrowser = mothra\n\ninclude basic\n' \
+			> $T/usr/glenda/lib/plumbing
+	fi
 	chmod -R a+x $T/amd64/bin $T/rc/bin
 	for f in $T/amd64/bin/* $T/rc/bin/*; do
 		[ -f "$f" ] || continue

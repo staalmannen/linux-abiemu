@@ -117,7 +117,14 @@ program's handler, or kills it as before.
 
 * Calls: number in `%rbp`, arguments in 8-byte slots above the return
   address.
-* Errors: the error string is per task; `errstr` swaps it.
+* Errors: the error string is per task; `errstr` swaps it. A 9P
+  server's own error text (`Rerror`) is kept: a kprobe on
+  `p9_errstr2errno` (`plan9/errstr.c`) saves the string for the calling
+  task, and the failing system call reports it instead of the errno
+  Linux made of it (anything Linux does not know becomes `ESERVERFAULT`).
+  Linux's netfs layer returns 0 instead of the error for a rejected
+  unbuffered write; a write of nonzero length that returns 0 with a saved
+  string is turned back into that error.
 * `exits` messages are kept in a table until the parent's `await` picks
   them up, because Linux only passes an exit code.
 * `rfork` maps to `clone`/`unshare` (`RFNAMEG` = `CLONE_NEWNS`,
@@ -159,7 +166,10 @@ program's handler, or kills it as before.
   writer per session, tags remapped through a table and fids given the
   session number in their top byte. `Tversion` goes to the server once;
   later ones are answered locally, as is the `wstat` Linux sends after
-  an `OTRUNC` open, which Plan 9 servers refuse.
+  an `OTRUNC` open, which Plan 9 servers refuse. An `Rread` with more
+  data than its `Tread` asked for (rio's `wctl` always sends 72 bytes)
+  is cut to the count, as Plan 9's mount driver does; Linux's 9P client
+  would drop the whole connection.
 * A read of a 9P file is one `Tread` (`p9_client_read_once`, found with
   `kallsyms_lookup_name`): Linux's netfs layer would read again after a
   short read, and a short read is how rio's `/dev/cons` returns a line.

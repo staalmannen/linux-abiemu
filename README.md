@@ -95,6 +95,21 @@ started in windows (acme, clock, …) get their own `/dev/draw` window,
 and `/dev/snarf` and the button 2 menu work. Start windows at once with
 `rio -i 'window -r 0 0 640 480 acme'`.
 
+The plumber works too. Start it before rio, so that rio and everything
+started in it share the plumber's `/mnt/plumb`; acme then opens files
+clicked with button 3 and files sent with `plumb`. A script like this,
+run with `abiemu-chroot -g plan9 ROOT /bin/rc /usr/glenda/start.rc`:
+
+```
+plumber
+rio -i 'window -r 0 0 1000 700 acme'
+```
+
+The rules are read from `$home/lib/plumbing` (`fetch-roots.sh` writes
+one with acme as the editor). `abiemu-chroot` sets `$user` (`P9USER`,
+default `glenda`), `$home` (`/usr/$user` if it exists) and `$sysname`
+(`P9SYSNAME`, default the host name).
+
 ![rio with acme, clock and rc](docs/9front-rio.png)
 
 FreeBSD's official `freebsd/freebsd-runtime` OCI image is a convenient
@@ -184,7 +199,9 @@ Working (tested):
   and `ns`), `/net`, `/dev/draw` with windows (screens, stacking,
   backing store), a pointer, mouse and keyboard.
 * 9front's rio with acme, clock and rc in its windows, driven by mouse
-  and keyboard.
+  and keyboard; the plumber, with acme opening plumbed and button 3
+  clicked files; file servers' own error strings (`unrecognized wctl
+  command`), and creating files in union directories (`bind -c`).
 
 Not done yet (roughly in order of importance):
 * illumos: doors, `/proc`, event ports, `lwp_sema_*` and `lwp_rwlock`
@@ -195,8 +212,8 @@ Not done yet (roughly in order of importance):
   `text` or `wait` (so no debugging with `acid`); notes posted through
   `/proc` arrive as the nearest Linux signal, so arbitrary note strings are
   lost; Plan 9 i386 binaries (`int $64`, as in Glendix's samples).
-* Plan 9: creating files in a union directory (`bind -c`); the plumber,
-  factotum and `exportfs` are untested.
+* Plan 9: factotum and `exportfs` are untested; mothra (the browser in
+  the default plumbing rules) is not in the test root.
 * `/dev/draw`: arcs; line end styles.
 * Other architectures, 32-bit binaries.
 

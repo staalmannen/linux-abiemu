@@ -55,15 +55,70 @@ if [ -e /t/uiput ] && [ -x $R/bin/rio ]; then
 	uiput press 3 sleep 300 release 3 sleep 300
 	echo "m 450 50" > /dev/p9mouse; sleep 0.3
 	uiput press 3 sleep 200 move 300 120 sleep 300 release 3 sleep 2500 \
-		type 'echo swept >/tmp/new.txt' key enter
+		type 'echo swept >/tmp/new.txt; echo bad >/dev/wctl >[2]/tmp/wctl.txt; read -c 59 /dev/wctl >>/tmp/wctl.txt' key enter
 	sleep 2
 	if grep -q swept $R/tmp/new.txt 2>/dev/null; then
 		echo "# rio made a new window from its menu"
 	else
 		echo "MISSING: rio menu New"; fail=1
 	fi
+	# rio's own error string, and a read shorter than its reply
+	sleep 1
+	if grep -q "unrecognized wctl command" $R/tmp/wctl.txt 2>/dev/null &&
+	   grep -q " current" $R/tmp/wctl.txt; then
+		echo "# rio wctl errors and short reads as on Plan 9"
+	else
+		echo "MISSING: rio wctl"; cat $R/tmp/wctl.txt; fail=1
+	fi
 	[ $fail = 0 ] || { echo "--- rio log"; cat /tmp/rio.log; ps -o pid,comm | grep -E "acme|rio|rc|clock"; }
 	killall rio 2>/dev/null
+fi
+# the plumber: started before rio, files plumbed to acme from outside
+# and by button 3 inside acme
+if [ -e /t/uiput ] && [ -x $R/bin/plumber ] && [ -x $R/bin/rio ]; then
+	sleep 1
+	G=$R/usr/glenda
+	echo /usr/glenda/lib/plumbing > $G/notes
+	rm -f $G/edit.msg
+	printf '%s\n' plumber "rio -i 'window -r 20 20 1000 700 acme'" > $G/start.rc
+	printf '%s\n' 'mount /srv/plumb.glenda.* /mnt/plumb' \
+		'cat /mnt/plumb/edit > /usr/glenda/edit.msg' > $G/listen.rc
+	printf '%s\n' 'mount /srv/plumb.glenda.* /mnt/plumb' \
+		'plumb /usr/glenda/notes' > $G/send.rc
+	(MODDIR=/mod sh /t/abiemu-chroot -g plan9 $R /bin/rc /usr/glenda/start.rc \
+		>/tmp/plumb.log 2>&1 &)
+	sleep 8
+	(MODDIR=/mod sh /t/abiemu-chroot plan9 $R /bin/rc /usr/glenda/listen.rc \
+		>>/tmp/plumb.log 2>&1 &)
+	sleep 1
+	MODDIR=/mod sh /t/abiemu-chroot plan9 $R /bin/rc /usr/glenda/send.rc \
+		>>/tmp/plumb.log 2>&1
+	sleep 2
+	# acme opened notes: its body line /usr/glenda/lib/plumbing is
+	# at 720,151; button 3 there plumbs it from acme
+	echo "m 720 151" > /dev/p9mouse; sleep 0.3
+	uiput click 3
+	sleep 3
+	# messages end without a newline: the first's data runs into the
+	# second's first line, its source
+	if grep -q "^/usr/glenda/notes" $G/edit.msg 2>/dev/null; then
+		echo "# plumb sent a file to the edit port"
+	else
+		echo "MISSING: plumb to edit port"; fail=1
+	fi
+	if grep -q "^/usr/glenda/notesacme$" $G/edit.msg 2>/dev/null &&
+	   grep -q "^/usr/glenda/lib/plumbing" $G/edit.msg; then
+		echo "# acme plumbed a file name clicked with button 3"
+	else
+		echo "MISSING: acme button 3 plumbing"; fail=1
+	fi
+	s=$(cat /sys/class/graphics/fb0/stride)
+	# the new window's tag: "/usr/glenda/lib/plumbing Del Snarf | Look"
+	tag=$(dd if=/dev/fb0 bs=$s skip=162 count=14 2>/dev/null | md5sum)
+	body=$(dd if=/dev/fb0 bs=$s skip=600 count=14 2>/dev/null | md5sum)
+	[ "$tag" != "$body" ] || { echo "MISSING: acme window for the plumbed file"; fail=1; }
+	[ $fail = 0 ] || { echo "--- plumb log"; cat /tmp/plumb.log; cat $G/edit.msg; echo; }
+	killall rio plumber cat 2>/dev/null
 fi
 dmesg | grep -E "abiemu: plan9|traps:|BUG|Oops|WARNING"
 [ $fail = 0 ] && echo "RESULT 9front: PASS" || echo "RESULT 9front: FAIL"

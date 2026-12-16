@@ -49,6 +49,12 @@ struct p9_task *p9_task(void);
 long p9_error(struct abi_ctx *ctx, const char *msg);
 const char *p9_errno_str(long err, char *buf);
 void p9_exitmsg_put(pid_t pid, const char *msg);
+
+/* errstr.c */
+bool p9_errsave_take(char *buf, size_t n);
+bool p9_errsave_pending(void);
+void p9_errsave_init(void);
+void p9_errsave_exit(void);
 bool p9_exitmsg_take(pid_t pid, char *buf);
 const char *p9_note_name(int lsig, char *buf, unsigned long addr,
 			 unsigned long pc);
