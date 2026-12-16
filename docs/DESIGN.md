@@ -81,7 +81,11 @@ out of `execve()` the personality's `exec_setup` adjusts the start state:
 * NetBSD: `%rbx` points at a `struct ps_strings`; `AT_STACKBASE` and the
   `AT_SUN_*` style uid entries replace clashing Linux numbers.
 * OpenBSD: only the classic SVR4 auxv entries are kept.
-* illumos: `AT_SUN_*` entries, including `AT_SUN_PLATFORM` = "i86pc".
+* illumos: `AT_SUN_*` entries, including `AT_SUN_PLATFORM` = "i86pc" and
+  `AT_SUN_AUXFLAGS` (`ld.so.1` takes a missing one as "all flags", which
+  includes "not the primary link map": no malloc, no static TLS). `%fs`
+  starts at a zeroed page, because libc reads the thread pointer at
+  `%fs:0` before setting it and expects NULL there.
 
 Plan 9 a.out files are loaded by `abi_plan9` itself. Text is mapped from
 the file, data is copied to the next 2 MB boundary, the `Tos` page sits
@@ -101,6 +105,13 @@ foreign handler with a return address of `ABI_TRAMP_RETURN`. Returning
 there, or calling the foreign `sigreturn`/`setcontext` (or Plan 9's
 `noted`), copies the possibly modified registers back into the Linux frame
 and finishes with a native `rt_sigreturn`.
+
+A personality can also claim faults through its `trap` hook: the core
+then catches `SIGSEGV` with the trampoline even when the program has no
+handler, and lets the personality emulate the instruction. illumos uses
+this for its fast traps (`int $0xd2`, a gate Linux does not have):
+`gethrtime`, `gethrestime` and friends. Anything else goes on to the
+program's handler, or kills it as before.
 
 ## Plan 9
 
@@ -215,6 +226,31 @@ FreeBSD's kernel condition variables are small wait queues in
 `bsd/thread.c` and `netbsd/thread.c`. A call that needs several native
 calls in a row (`thr_exit`: wake, then exit) re-enters itself with
 `ABI_F_REDO`.
+
+## illumos libraries, threads and sockets
+
+`ld.so.1` maps each library with `mmapobj(fd, MMOBJ_INTERPRET, ...)`:
+`illumos/mmapobj.c` reads the program headers, reserves the whole span,
+maps each `PT_LOAD` segment, zeroes the bss and returns one result per
+segment, as illumos' own `mmapobj.c` does (without its address cache).
+
+An LWP is a Linux thread. libc builds a `ucontext` with `%rip`, `%rdi`,
+`%rsp`, `%rbp` and the thread pointer in `REG_FSBASE` and calls
+`lwp_create(uc, LWP_SUSPENDED, &id)`; the thread is cloned with
+`CLONE_SETTLS`, its signal mask set in the `fork_task` hook, and it waits
+in `fork_return` until `lwp_continue(id)`. The main thread is LWP 1, the
+others are known by their Linux thread id. Parking and `lwp_wait` use the
+token and exit registry of `abi_bsd`. When spinning fails, libc's locks
+fall back on `lwp_mutex_timedlock`/`lwp_mutex_wakeup` and
+`lwp_cond_wait`; these work on the lock word and wait on a sequence
+number per address, like the FreeBSD kernel condition variables.
+
+Sockets have their own calls (`so_socket`, `bind`, ... with a version
+argument) and nearly Linux structures: no `sa_len`, `AF_INET6` is 26 and
+`sockaddr_in6` 32 bytes, `SOCK_STREAM`/`SOCK_DGRAM` swapped, control
+messages 4-byte aligned. libsocket's `socketpair()` makes two sockets and
+asks `so_socketpair()` to connect them; a fresh Linux pair is handed back
+instead, and libsocket closes the two it made.
 
 ## Adding a personality
 
