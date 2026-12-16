@@ -50,6 +50,18 @@ if [ -e /t/uiput ] && [ -x $R/bin/rio ]; then
 	else
 		echo "MISSING: rio rc window"; fail=1
 	fi
+	# a new window from the button 3 menu, swept out with button 3
+	echo "m 600 100" > /dev/p9mouse; sleep 0.3
+	uiput press 3 sleep 300 release 3 sleep 300
+	echo "m 450 50" > /dev/p9mouse; sleep 0.3
+	uiput press 3 sleep 200 move 300 120 sleep 300 release 3 sleep 2500 \
+		type 'echo swept >/tmp/new.txt' key enter
+	sleep 2
+	if grep -q swept $R/tmp/new.txt 2>/dev/null; then
+		echo "# rio made a new window from its menu"
+	else
+		echo "MISSING: rio menu New"; fail=1
+	fi
 	[ $fail = 0 ] || { echo "--- rio log"; cat /tmp/rio.log; ps -o pid,comm | grep -E "acme|rio|rc|clock"; }
 	killall rio 2>/dev/null
 fi

@@ -424,8 +424,10 @@ static long p9_sys_mount(struct abi_ctx *ctx)
 		}
 	}
 	opts = kasprintf(GFP_KERNEL,
-			 "trans=fd,rfdno=%d,wfdno=%d,version=9p2000,uname=%s,aname=%s,cache=none",
-			 fd, fd, p9_user_name(), aname ?: "");
+			 "trans=fd,rfdno=%d,wfdno=%d,version=9p2000,uname=%s,aname=%s,cache=none,dfltuid=%u,dfltgid=%u",
+			 fd, fd, p9_user_name(), aname ?: "",
+			 from_kuid_munged(current_user_ns(), current_fsuid()),
+			 from_kgid_munged(current_user_ns(), current_fsgid()));
 	kfree(aname);
 	if (!opts) {
 		close_fd(fd);

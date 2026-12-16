@@ -118,5 +118,8 @@ void kbd_exit(void);
 /* mouse.c */
 int mouse_init(void);
 void mouse_exit(void);
+struct input_dev;
+void mouse_input(struct input_dev *dev, unsigned int type, unsigned int code,
+		 int value);
 
 #endif

@@ -6,6 +6,8 @@
  *	uiput type 'text'	type text (US layout, newline is Enter)
  *	uiput key NAME		press a named key: esc, bs, up, down, ...
  *	uiput click N		click mouse button N (1 left, 2 middle, 3 right)
+ *	uiput press N		hold mouse button N down (for drags and menus)
+ *	uiput release N		let it go
  *	uiput move DX DY	relative mouse motion
  *	uiput sleep MS		pause
  *
@@ -141,6 +143,14 @@ int main(int argc, char **argv)
 			syn();
 			usleep(50000);
 			emit(EV_KEY, code, 0);
+			syn();
+		} else if ((!strcmp(argv[i], "press") ||
+			    !strcmp(argv[i], "release")) && i + 1 < argc) {
+			int down = argv[i][0] == 'p';
+			int b = atoi(argv[++i]);
+
+			emit(EV_KEY, b == 2 ? BTN_MIDDLE : b == 3 ? BTN_RIGHT :
+				     BTN_LEFT, down);
 			syn();
 		} else if (!strcmp(argv[i], "move") && i + 2 < argc) {
 			emit(EV_REL, REL_X, atoi(argv[i + 1]));

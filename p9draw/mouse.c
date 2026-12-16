@@ -40,10 +40,10 @@ static void mouse_clamp(void)
 	my = clamp(my, 0, h - 1);
 }
 
-static void mouse_event(struct input_handle *handle, unsigned int type,
-			unsigned int code, int value)
+/* also called by kbd.c for the pointer half of a device it has grabbed */
+void mouse_input(struct input_dev *dev, unsigned int type, unsigned int code,
+		 int value)
 {
-	struct input_dev *dev = handle->dev;
 	unsigned long flags;
 	int bit = 0;
 
@@ -89,6 +89,12 @@ static void mouse_event(struct input_handle *handle, unsigned int type,
 		return;
 	}
 	spin_unlock_irqrestore(&mouse_lock, flags);
+}
+
+static void mouse_event(struct input_handle *handle, unsigned int type,
+			unsigned int code, int value)
+{
+	mouse_input(handle->dev, type, code, value);
 }
 
 static int mouse_connect(struct input_handler *handler, struct input_dev *dev,
