@@ -22,6 +22,9 @@
 #include <linux/resource.h>
 #include <linux/time.h>
 #include <uapi/linux/sched.h>
+#include <uapi/linux/magic.h>
+#include <linux/uio.h>
+#include <linux/module.h>
 #include <uapi/linux/mount.h>
 #include <asm/unistd.h>
 
@@ -182,6 +185,51 @@ static bool p9_isdir(int fd, struct file **fp)
 	return false;
 }
 
+/*
+ * A read of a file served over 9P is one Tread, as in Plan 9.  Linux's
+ * 9P client reads through netfs, which takes a short read as part of a
+ * file and asks for the rest; for rio's cons, which returns one line
+ * per read and then waits for the next, that never returns.  The 9P
+ * client is looked up by name when such a file is read, so this module
+ * does not depend on it.  Returns -ENOSYS for other files.
+ */
+struct p9_fid;
+/* from net/9p/client.h, whose 9p.h clashes with our names */
+int p9_client_read_once(struct p9_fid *fid, u64 offset, struct iov_iter *to,
+			int *err);
+
+static long p9_read_9p(unsigned int fd, void __user *buf, size_t n,
+		       loff_t off)
+{
+	typeof(p9_client_read_once) *read_once;
+	struct file *file = fget(fd);
+	struct iov_iter iter;
+	loff_t pos;
+	int err = 0;
+	long ret = -ENOSYS;
+
+	if (!file)
+		return -EBADF;
+	if (file_inode(file)->i_sb->s_magic != V9FS_MAGIC ||
+	    !S_ISREG(file_inode(file)->i_mode) || !file->private_data ||
+	    !(file->f_mode & FMODE_READ))
+		goto out;
+	/* the open file keeps the 9P modules loaded while we call them */
+	read_once = p9_ksym("p9_client_read_once");
+	if (!read_once)
+		goto out;
+	pos = off == -1 ? file->f_pos : off;
+	iov_iter_ubuf(&iter, ITER_DEST, buf, min_t(size_t, n, MAX_RW_COUNT));
+	ret = read_once(file->private_data, pos, &iter, &err);
+	if (err)
+		ret = err;
+	else if (off == -1)
+		file->f_pos = pos + ret;
+out:
+	fput(file);
+	return ret;
+}
+
 /* pread(int fd, void *buf, long n, vlong off); off -1: current offset */
 static long p9_sys_pread(struct abi_ctx *ctx)
 {
@@ -194,6 +242,10 @@ static long p9_sys_pread(struct abi_ctx *ctx)
 		fput(dir);
 		return ret;
 	}
+	ret = p9_read_9p(ctx->args[0], (void __user *)ctx->args[1],
+			 ctx->args[2], (long)ctx->args[3]);
+	if (ret != -ENOSYS)
+		return ret;
 	if ((long)ctx->args[3] == -1)
 		return abi_native3(ctx, __NR_read, ctx->args[0], ctx->args[1],
 				   ctx->args[2]);

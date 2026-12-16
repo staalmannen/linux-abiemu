@@ -465,19 +465,44 @@ out:
 	return res;
 }
 
+/* the address of a kernel function we may call indirectly, or NULL */
+static void *callable(void *addr)
+{
+	/* with IBT, an indirect call must land on an endbr64 */
+	if (addr && IS_ENABLED(CONFIG_X86_KERNEL_IBT) &&
+	    memcmp(addr, "\xf3\x0f\x1e\xfa", 4))
+		return NULL;
+	return addr;
+}
+
+static void *kprobe_lookup(const char *name)
+{
+	struct kprobe kp = { .symbol_name = name };
+	void *addr;
+
+	if (register_kprobe(&kp))
+		return NULL;
+	addr = kp.addr;
+	unregister_kprobe(&kp);
+	return callable(addr);
+}
+
+static unsigned long (*lookup_name)(const char *name);
+
+/*
+ * A function of another module that it does not export to us (only
+ * GPL-only exports may be taken with symbol_get).  The caller must
+ * know that the module stays loaded while it uses the address.
+ */
+void *p9_ksym(const char *name)
+{
+	return lookup_name ? callable((void *)lookup_name(name)) : NULL;
+}
+
 int p9_union_init(void)
 {
-	struct kprobe kp = { .symbol_name = "nd_jump_link" };
-
-	if (!register_kprobe(&kp)) {
-		void *addr = kp.addr;
-
-		unregister_kprobe(&kp);
-		/* with IBT, an indirect call must land on an endbr64 */
-		if (!IS_ENABLED(CONFIG_X86_KERNEL_IBT) ||
-		    !memcmp(addr, "\xf3\x0f\x1e\xfa", 4))
-			jump_link = addr;
-	}
+	jump_link = kprobe_lookup("nd_jump_link");
+	lookup_name = kprobe_lookup("kallsyms_lookup_name");
 	if (!jump_link)
 		pr_warn("nd_jump_link not found: bind -a/-b will replace\n");
 	return register_filesystem(&union_fs_type);
