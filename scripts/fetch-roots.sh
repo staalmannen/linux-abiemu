@@ -3,7 +3,10 @@
 #
 # Fetch foreign root trees for the test suite (or to play with).
 #
-#   scripts/fetch-roots.sh [destdir]     (default: tests/roots)
+#   scripts/fetch-roots.sh [destdir [os...]]   (default: tests/roots, all)
+#
+# Each system is fetched on its own: a failure (Docker Hub rate limits
+# are common) does not stop the others; run the script again later.
 #
 # FreeBSD: the official freebsd/freebsd-runtime OCI image.
 # NetBSD:  the root tree inside the madworx/netbsd image (a NetBSD
@@ -16,13 +19,27 @@ TOP=$(cd "$(dirname "$0")/.." && pwd)
 DEST=${1:-$TOP/tests/roots}
 FETCH=$TOP/scripts/fetch-oci-rootfs.py
 mkdir -p "$DEST"
+DEST=$(cd "$DEST" && pwd)
 
-if [ ! -d "$DEST/freebsd/bin" ]; then
+# without a list: fetch every system in its own process
+if [ $# -le 1 ]; then
+	failed=
+	for os in freebsd netbsd 9front; do
+		sh "$0" "$DEST" $os || failed="$failed $os"
+	done
+	[ -z "$failed" ] || { echo "fetch-roots: failed:$failed" >&2; exit 1; }
+	exit 0
+fi
+shift
+want() { case " $WANT " in *" $1 "*) return 0 ;; esac; return 1; }
+WANT=" $* "
+
+if want freebsd && [ ! -d "$DEST/freebsd/bin" ]; then
 	echo "== FreeBSD 14.3"
 	python3 "$FETCH" freebsd/freebsd-runtime 14.3 amd64 "$DEST/freebsd"
 fi
 
-if [ ! -d "$DEST/netbsd/bin" ]; then
+if want netbsd && [ ! -d "$DEST/netbsd/bin" ]; then
 	echo "== NetBSD 10.1"
 	TMP=$(mktemp -d)
 	python3 "$FETCH" --layer-min 50000000 madworx/netbsd 10.1 amd64 "$TMP"
@@ -40,7 +57,7 @@ if [ ! -d "$DEST/netbsd/bin" ]; then
 	rm -rf "$TMP"
 fi
 
-if [ ! -e "$DEST/9front/bin/rc" ]; then
+if want 9front && [ ! -e "$DEST/9front/bin/rc" ]; then
 	echo "== 9front (nativix root archive)"
 	TMP=$(mktemp -d)
 	git clone -q --depth 1 https://github.com/staalmannen/nativix "$TMP/nativix"

@@ -96,6 +96,10 @@ int draw_mesg(struct dclient *c, const u8 *a, size_t n);
 int chan_to_str(u32 chan, char *buf, size_t n);
 int chan_depth(u32 chan);
 
+/* kbd.c */
+int kbd_init(void);
+void kbd_exit(void);
+
 /* mouse.c */
 int mouse_init(void);
 void mouse_exit(void);

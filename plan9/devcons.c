@@ -14,7 +14,7 @@
  *	sysname		the host name
  *	cputime		6 times in ms
  *	osversion	"2000"
- *	consctl		writes are accepted and ignored
+ *	consctl		rawon/rawoff, see consctl_raw()
  */
 #include <linux/kernel.h>
 #include <linux/module.h>
@@ -27,6 +27,13 @@
 #include <linux/sched.h>
 #include <linux/sched/cputime.h>
 #include <linux/sched/signal.h>
+
+#include <linux/slab.h>
+#include <linux/file.h>
+#include <linux/mm.h>
+#include <linux/mman.h>
+#include <linux/termios.h>
+#include <asm/ioctls.h>
 
 #include "plan9.h"
 
@@ -110,17 +117,120 @@ static ssize_t cons_read(struct file *f, char __user *buf, size_t n,
 }
 
 /* consctl: rawon/rawoff and friends are accepted (see the README) */
-static ssize_t cons_write(struct file *f, const char __user *buf, size_t n,
-			  loff_t *pos)
-{
-	return cons_which(f) == C_CONSCTL ? n : -EPERM;
-}
-
 static const struct file_operations cons_fops = {
 	.owner	= THIS_MODULE,
 	.read	= cons_read,
-	.write	= cons_write,
 	.llseek	= default_llseek,
+};
+
+/*
+ * consctl: "rawon" and "rawoff", in effect while the file is open.
+ * p9cons (abi_p9draw) follows p9_cons_raw; if /dev/cons is a tty, the
+ * tty itself is put into raw mode and restored afterwards.
+ */
+atomic_t p9_cons_raw = ATOMIC_INIT(0);
+EXPORT_SYMBOL_GPL(p9_cons_raw);
+
+struct consctl {
+	bool		raw;
+	struct file	*tty;
+	struct termios	saved;
+};
+
+/* TCGETS/TCSETS on @tty through a scratch page of the caller */
+static int tty_termios(struct file *tty, unsigned int cmd, struct termios *t)
+{
+	unsigned long page;
+	long err;
+
+	if (!tty->f_op->unlocked_ioctl)
+		return -ENOTTY;
+	page = vm_mmap(NULL, 0, PAGE_SIZE, PROT_READ | PROT_WRITE,
+		       MAP_PRIVATE | MAP_ANONYMOUS, 0);
+	if (IS_ERR_VALUE(page))
+		return page;
+	err = -EFAULT;
+	if (cmd == TCGETS || !copy_to_user((void __user *)page, t, sizeof(*t)))
+		err = tty->f_op->unlocked_ioctl(tty, cmd, page);
+	if (!err && cmd == TCGETS &&
+	    copy_from_user(t, (void __user *)page, sizeof(*t)))
+		err = -EFAULT;
+	vm_munmap(page, PAGE_SIZE);
+	return err;
+}
+
+static void consctl_raw(struct consctl *cc, bool on)
+{
+	struct termios t;
+
+	if (cc->raw == on)
+		return;
+	cc->raw = on;
+	if (!on) {
+		atomic_dec(&p9_cons_raw);
+		if (cc->tty) {
+			tty_termios(cc->tty, TCSETS, &cc->saved);
+			fput(cc->tty);
+			cc->tty = NULL;
+		}
+		return;
+	}
+	atomic_inc(&p9_cons_raw);
+	/* /dev/cons as the caller sees it, in its own root */
+	cc->tty = filp_open("/dev/cons", O_RDWR | O_NOCTTY, 0);
+	if (IS_ERR(cc->tty)) {
+		cc->tty = NULL;
+		return;
+	}
+	if (tty_termios(cc->tty, TCGETS, &cc->saved)) {
+		fput(cc->tty);			/* p9cons or a file: no tty */
+		cc->tty = NULL;
+		return;
+	}
+	t = cc->saved;
+	t.c_lflag &= ~(ICANON | ECHO | ECHONL | ISIG | IEXTEN);
+	t.c_cc[VMIN] = 1;
+	t.c_cc[VTIME] = 0;
+	tty_termios(cc->tty, TCSETS, &t);
+}
+
+static int consctl_open(struct inode *inode, struct file *f)
+{
+	f->private_data = kzalloc(sizeof(struct consctl), GFP_KERNEL);
+	return f->private_data ? 0 : -ENOMEM;
+}
+
+static int consctl_release(struct inode *inode, struct file *f)
+{
+	consctl_raw(f->private_data, false);
+	kfree(f->private_data);
+	return 0;
+}
+
+static ssize_t consctl_write(struct file *f, const char __user *buf, size_t n,
+			     loff_t *pos)
+{
+	char cmd[32];
+	size_t len = min(n, sizeof(cmd) - 1);
+
+	if (copy_from_user(cmd, buf, len))
+		return -EFAULT;
+	cmd[len] = 0;
+	strim(cmd);
+	if (!strcmp(cmd, "rawon"))
+		consctl_raw(f->private_data, true);
+	else if (!strcmp(cmd, "rawoff"))
+		consctl_raw(f->private_data, false);
+	/* holdon, holdoff, winchon... are accepted and ignored */
+	return n;
+}
+
+static const struct file_operations consctl_fops = {
+	.owner	= THIS_MODULE,
+	.open	= consctl_open,
+	.release = consctl_release,
+	.write	= consctl_write,
+	.llseek	= noop_llseek,
 };
 
 int p9_devcons_init(void)
@@ -130,7 +240,7 @@ int p9_devcons_init(void)
 	for (i = 0; i < NCONS; i++) {
 		cons_dev[i] = (struct miscdevice){
 			.minor = MISC_DYNAMIC_MINOR, .name = cons_names[i],
-			.fops = &cons_fops,
+			.fops = i == C_CONSCTL ? &consctl_fops : &cons_fops,
 			.mode = i == C_CONSCTL ? 0666 : 0444,
 		};
 		err = misc_register(&cons_dev[i]);

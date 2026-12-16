@@ -26,14 +26,15 @@ run-%:
 # Plan 9 a.out programs built with gcc + elf2aout.py
 run-plan9:
 	@$(MAKE) -s -C plan9
-	@APPEND=vga=0x318 ./run-qemu.sh plan9/guest.sh plan9/p9test plan9/p9net plan9/p9draw | grep -a -E '^(RESULT|not ok)'
+	@APPEND=vga=0x318 ./run-qemu.sh plan9/guest.sh plan9/p9test plan9/p9net plan9/p9draw plan9/p9mem | grep -a -E '^(RESULT|not ok)'
 
 # 9front's own binaries; needs Linux's 9P modules for ramfs
 run-9front:
+	@$(MAKE) -s -C tools
 	@if [ -d roots/9front/bin ]; then \
 		KMODS="netfs 9pnet 9pnet_fd 9p" APPEND=vga=0x318 ./run-qemu.sh \
 			-r 9front=roots/9front 9front/guest.sh 9front/workload.rc \
-			9front/expected.txt ../scripts/abiemu-chroot | \
+			9front/expected.txt ../scripts/abiemu-chroot tools/uiput | \
 			grep -a -E '^(RESULT|MISSING|\[)'; \
 	else echo "RESULT 9front: SKIP (no roots/9front)"; fi
 

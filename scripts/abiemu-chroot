@@ -3,7 +3,10 @@
 #
 # Run a command in a foreign root tree under abiemu.
 #
-#   abiemu-chroot <os> <root> [command [args...]]
+#   abiemu-chroot [-g] <os> <root> [command [args...]]
+#
+#   -g: Plan 9 owns the screen: /dev/cons reads the keyboard through
+#       Linux input devices (p9cons) instead of being the terminal
 #
 #   os: freebsd, netbsd, openbsd, illumos or plan9
 #
@@ -13,7 +16,9 @@
 # (Plan 9: /bin/rc).
 set -e
 
-usage() { echo "usage: $0 freebsd|netbsd|openbsd|illumos|plan9 <root> [cmd...]" >&2; exit 1; }
+usage() { echo "usage: $0 [-g] freebsd|netbsd|openbsd|illumos|plan9 <root> [cmd...]" >&2; exit 1; }
+GRAPHICS=
+if [ "$1" = -g ]; then GRAPHICS=1; shift; fi
 [ $# -ge 2 ] || usage
 OS=$1 ROOT=$(cd "$2" && pwd); shift 2
 TOP=$(cd "$(dirname "$0")/.." && pwd)
@@ -54,7 +59,9 @@ if [ "$OS" = plan9 ]; then
 	ln -sf p9mouse "$ROOT/dev/mouse"
 	ln -sf p9cursor "$ROOT/dev/cursor"
 	# /dev/cons: our terminal, or the console if we have none
-	if [ ! -e "$ROOT/dev/cons" ]; then
+	if [ -n "$GRAPHICS" ]; then
+		ln -sf p9cons "$ROOT/dev/cons"
+	elif [ ! -e "$ROOT/dev/cons" ]; then
 		if (: </dev/tty) 2>/dev/null; then
 			ln -sf tty "$ROOT/dev/cons"
 		else
