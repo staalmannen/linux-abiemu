@@ -45,8 +45,9 @@ run-bsdnet:
 			bsdnet/guest.sh | grep -a -E '^(RESULT|[A-Za-z]+BSD|\[)'; \
 	else echo "RESULT bsdnet: SKIP (needs roots/freebsd and roots/netbsd)"; fi
 
-# POSIX threads with the BSDs' own libthr / libpthread and illumos libc
-XL_PROGS = xlink/pthreads-freebsd xlink/pthreads-netbsd xlink/pthreads-illumos
+# POSIX threads (and illumos sockets) with each system's own libraries
+XL_PROGS = xlink/pthreads-freebsd xlink/pthreads-netbsd xlink/pthreads-illumos \
+	xlink/sockets-illumos
 run-threads:
 	@$(MAKE) -s -C xlink
 	@if [ -n "$$(ls $(XL_PROGS) 2>/dev/null)" ]; then \

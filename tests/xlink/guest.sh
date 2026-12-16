@@ -1,14 +1,20 @@
 # Runs inside the QEMU guest: the cross-linked programs in their roots
 cd /mod; insmod abiemu.ko trace=1; insmod abi_bsd.ko
 insmod abi_freebsd.ko; insmod abi_netbsd.ko; insmod abi_illumos.ko
+ip link set lo up 2>/dev/null || ifconfig lo 127.0.0.1 up 2>/dev/null
 for os in freebsd netbsd illumos; do
 	R=/roots/$os
-	[ -e /t/pthreads-$os ] || continue
-	mount -t devtmpfs dev $R/dev; mkdir -p $R/tmp
-	cp /t/pthreads-$os $R/tmp/pthreads; chmod +x $R/tmp/pthreads
-	timeout 60 chroot $R /tmp/pthreads > /tmp/out 2>&1
-	cat /tmp/out
-	grep -q "RESULT pthreads: PASS" /tmp/out &&
-		echo "RESULT pthreads-$os: PASS" || echo "RESULT pthreads-$os: FAIL"
+	mounted=
+	for prog in pthreads sockets; do
+		[ -e /t/$prog-$os ] || continue
+		if [ -z "$mounted" ]; then
+			mount -t devtmpfs dev $R/dev; mkdir -p $R/tmp; mounted=1
+		fi
+		cp /t/$prog-$os $R/tmp/$prog; chmod +x $R/tmp/$prog
+		timeout 60 chroot $R /tmp/$prog > /tmp/out 2>&1
+		cat /tmp/out
+		grep -q "RESULT $prog: PASS" /tmp/out &&
+			echo "RESULT $prog-$os: PASS" || echo "RESULT $prog-$os: FAIL"
+	done
 done
-dmesg | grep -E "traps:|BUG|Oops|WARNING|segfault|unimplemented|bad signal"
+dmesg | grep -E "traps:|BUG|Oops|WARNING|segfault|unimplemented|bad signal|ignored" || true

@@ -21,6 +21,24 @@ int illumos_sig_from_linux(int sig);
 u64 illumos_sigset_to_linux(const u32 *set);
 void illumos_sigset_from_linux(u64 lset, u32 *set);
 long il_mmapobj(struct abi_ctx *ctx);
+/* socket.c */
+long il_so_socket(struct abi_ctx *ctx);
+long il_so_socketpair(struct abi_ctx *ctx);
+long il_so_bind(struct abi_ctx *ctx);
+long il_so_listen(struct abi_ctx *ctx);
+long il_so_accept(struct abi_ctx *ctx);
+long il_so_connect(struct abi_ctx *ctx);
+long il_so_shutdown(struct abi_ctx *ctx);
+long il_so_recv(struct abi_ctx *ctx);
+long il_so_recvfrom(struct abi_ctx *ctx);
+long il_so_recvmsg(struct abi_ctx *ctx);
+long il_so_send(struct abi_ctx *ctx);
+long il_so_sendmsg(struct abi_ctx *ctx);
+long il_so_sendto(struct abi_ctx *ctx);
+long il_so_getpeername(struct abi_ctx *ctx);
+long il_so_getsockname(struct abi_ctx *ctx);
+long il_so_getsockopt(struct abi_ctx *ctx);
+long il_so_setsockopt(struct abi_ctx *ctx);
 /* lwp.c */
 long il_lwp_create(struct abi_ctx *ctx);
 long il_lwp_continue(struct abi_ctx *ctx);
