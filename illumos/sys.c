@@ -694,23 +694,50 @@ static long il_mmap(struct abi_ctx *ctx)
 		lflags |= MAP_NORESERVE;
 	if (flags & 0x100)
 		lflags |= MAP_ANONYMOUS;
-	if (flags & 0x200)	/* MAP_ALIGN: addr is the alignment */
-		addr = 0;
 	if (!(lflags & MAP_ANONYMOUS)) {
 		file = fget(ctx->args[4]);
 		if (!file)
 			return -EBADF;
 	}
+	if ((flags & 0x200) && !(lflags & MAP_FIXED) && addr > PAGE_SIZE) {
+		/* MAP_ALIGN: addr is the alignment; over-reserve and trim */
+		unsigned long align = addr, len = PAGE_ALIGN(ctx->args[1]);
+		unsigned long r, a;
+
+		ret = -EINVAL;
+		if (align & (align - 1) || len + align < len)
+			goto out;
+		r = vm_mmap(NULL, 0, len + align, PROT_NONE,
+			    MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, 0);
+		ret = r;
+		if (IS_ERR_VALUE(r))
+			goto out;
+		a = ALIGN(r, align);
+		if (a > r)
+			vm_munmap(r, a - r);
+		if (r + len + align > a + len)
+			vm_munmap(a + len, r + align - a);
+		ret = vm_mmap(file, a, len, prot, lflags | MAP_FIXED,
+			      (lflags & MAP_ANONYMOUS) ? 0 : ctx->args[5]);
+		if (IS_ERR_VALUE(ret))
+			vm_munmap(a, len);
+		goto out;
+	}
+	if (flags & 0x200)	/* MAP_ALIGN of a page or less */
+		addr = 0;
 	ret = vm_mmap(file, addr, ctx->args[1], prot, lflags,
 		      (lflags & MAP_ANONYMOUS) ? 0 : ctx->args[5]);
+out:
 	if (file)
 		fput(file);
 	return ret;
 }
 
-/* brk(void *addr): 0 or -1/ENOMEM */
+/* brk(void *addr): 0 or -1/ENOMEM; brk(0) returns the current break */
 static long il_brk_post(struct abi_ctx *ctx, long ret)
 {
+	if (!ctx->args[0])
+		return ret;
 	return (unsigned long)ret == ctx->args[0] ? 0 : -ENOMEM;
 }
 
@@ -785,6 +812,8 @@ const struct abi_sysent illumos_sysent[] = {
 	S(setrlimit)	= ABI_EMUL("setrlimit", 2, il_setrlimit),
 	S(lwp_private)	= ABI_EMUL("lwp_private", 3, il_lwp_private),
 	S(lwp_self)	= ABI_EMUL("lwp_self", 0, il_lwp_self),
+	S(mmapobj)	= ABI_EMUL("mmapobj", 5, il_mmapobj),
+	S(resolvepath)	= ABI_EMUL("resolvepath", 3, il_resolvepath),
 	S(uname)	= ABI_EMUL("uname", 1, il_uname),
 	S(systeminfo)	= ABI_EMUL("systeminfo", 3, il_systeminfo),
 	S(sysconfig)	= ABI_EMUL("sysconfig", 1, il_sysconfig),

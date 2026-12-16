@@ -20,6 +20,8 @@ int illumos_sig_to_linux(int sig);
 int illumos_sig_from_linux(int sig);
 u64 illumos_sigset_to_linux(const u32 *set);
 void illumos_sigset_from_linux(u64 lset, u32 *set);
+long il_mmapobj(struct abi_ctx *ctx);
+long il_resolvepath(struct abi_ctx *ctx);
 long illumos_sys_sigaction(struct abi_ctx *ctx);
 long illumos_sys_sigprocmask(struct abi_ctx *ctx);
 long illumos_sys_lwp_sigmask(struct abi_ctx *ctx);

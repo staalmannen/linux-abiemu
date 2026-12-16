@@ -545,11 +545,55 @@ long illumos_sig_return(struct abi_ctx *ctx)
  * setcontext() on the ucontext it was given; that is the case we
  * support.
  */
+#define UC_FPU		0x08
+
+/* getcontext(): the caller's registers as they will be after the call */
+static long illumos_getcontext(struct abi_ctx *ctx, unsigned long uaddr)
+{
+	struct pt_regs *r = ctx->regs;
+	struct illumos_ucontext *uc;
+	u64 *g;
+	long ret = 0;
+
+	uc = kzalloc(sizeof(*uc), GFP_KERNEL);
+	if (!uc)
+		return -ENOMEM;
+	uc->uc_flags = UC_SIGMASK | UC_STACK | UC_CPU | UC_FPU;
+	illumos_sigset_from_linux(current->blocked.sig[0], uc->uc_sigmask);
+	if (current->sas_ss_size) {
+		uc->ss_sp = current->sas_ss_sp;
+		uc->ss_size = current->sas_ss_size;
+		uc->ss_flags = on_sig_stack(r->sp) ? 1 : 0;
+	} else {
+		uc->ss_flags = 2;			/* SS_DISABLE */
+	}
+	g = uc->gregs;
+	g[IR_R15] = r->r15; g[IR_R14] = r->r14; g[IR_R13] = r->r13;
+	g[IR_R12] = r->r12; g[IR_R11] = r->r11; g[IR_R10] = r->r10;
+	g[IR_R9] = r->r9; g[IR_R8] = r->r8; g[IR_RDI] = r->di;
+	g[IR_RSI] = r->si; g[IR_RBP] = r->bp; g[IR_RBX] = r->bx;
+	g[IR_RDX] = r->dx; g[IR_RCX] = r->cx; g[IR_RAX] = 0;
+	g[IR_RIP] = r->ip; g[IR_CS] = r->cs; g[IR_RFL] = r->flags;
+	g[IR_RSP] = r->sp; g[IR_SS] = r->ss;
+	g[IR_FSBASE] = current->thread.fsbase;
+	g[IR_GSBASE] = current->thread.gsbase;
+	/* a clean fxsave image: default control word and MXCSR */
+	*(u16 *)&uc->fpregs[0] = 0x37f;
+	*(u32 *)&uc->fpregs[24] = 0x1f80;
+	*(u32 *)&uc->fpregs[28] = 0xffbf;
+	if (copy_to_user((void __user *)uaddr, uc, sizeof(*uc)))
+		ret = -EFAULT;
+	kfree(uc);
+	return ret;
+}
+
 long illumos_sys_context(struct abi_ctx *ctx)
 {
 	long ret;
 
 	switch ((int)ctx->args[0]) {
+	case 0:
+		return illumos_getcontext(ctx, ctx->args[1]);
 	case 1:
 		ret = illumos_sigreturn_frame(ctx, ctx->args[1]);
 		return ret == -EINVAL ? -ENOSYS : ret;

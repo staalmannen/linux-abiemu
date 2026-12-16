@@ -33,6 +33,8 @@
 #include <linux/uaccess.h>
 #include <linux/sched/signal.h>
 #include <asm/unistd.h>
+#include <asm/ucontext.h>
+#include <asm/sigcontext.h>
 
 #include <abiemu/abiemu.h>
 #include "core.h"
@@ -115,7 +117,10 @@ long abi_sigaction(struct abi_ctx *ctx, int lsig,
 			.mask = act->mask,
 		};
 
-		if (act->handler > (unsigned long)SIG_IGN) {
+		if (act->handler > (unsigned long)SIG_IGN ||
+		    (lsig == SIGSEGV && ctx->pers->trap &&
+		     act->handler == (unsigned long)SIG_DFL)) {
+			/* (SIGSEGV of a personality with traps: see below) */
 			err = abi_tramp_map();
 			if (err)
 				return err;
@@ -164,6 +169,58 @@ long abi_sigreturn(struct abi_ctx *ctx, unsigned long lframe)
 }
 EXPORT_SYMBOL_GPL(abi_sigreturn);
 
+/*
+ * Traps.  A personality with a trap() hook keeps the trampoline as the
+ * kernel's SIGSEGV handler, with SIG_DFL in the table if the program
+ * has none, from exec on.
+ */
+void abi_trap_setup(const struct abi_personality *p)
+{
+	struct k_sigaction *ka;
+
+	if (abi_tramp_map() ||
+	    put_user(0, TRAMP_SLOT(handler, SIGSEGV)) ||
+	    put_user(0, TRAMP_SLOT(flags, SIGSEGV)))
+		return;
+	spin_lock_irq(&current->sighand->siglock);
+	ka = &current->sighand->action[SIGSEGV - 1];
+	if (ka->sa.sa_handler == SIG_DFL) {
+		ka->sa.sa_handler = (__sighandler_t)ABI_TRAMP_ENTRY;
+		ka->sa.sa_flags = SA_SIGINFO | SA_RESTORER | SA_ONSTACK;
+		ka->sa.sa_restorer = (__sigrestore_t)ABI_TRAMP_RETURN;
+		sigemptyset(&ka->sa.sa_mask);
+	}
+	spin_unlock_irq(&current->sighand->siglock);
+}
+
+/*
+ * SIGSEGV entered the trampoline: let the personality emulate the
+ * instruction.  Returns 1 if it did (and the task resumes after it),
+ * 0 to deliver the signal to the program's handler, or -1 when there
+ * is none: the default action is put back and the instruction faults
+ * again.
+ */
+static int abi_trap(struct abi_ctx *ctx, u64 handler)
+{
+	struct pt_regs *regs = ctx->regs;
+	struct sigcontext __user *usc;
+	struct sigcontext sc;
+	int code;
+
+	usc = (void __user *)(regs->dx + offsetof(struct ucontext, uc_mcontext));
+	if (get_user(code, (int __user *)(regs->si + 8)))
+		return 0;
+	if (code == SI_KERNEL && !copy_from_user(&sc, usc, sizeof(sc)) &&
+	    ctx->pers->trap(ctx, &sc) > 0)
+		return copy_to_user(usc, &sc, sizeof(sc)) ? 0 : 1;
+	if (handler)
+		return 0;
+	spin_lock_irq(&current->sighand->siglock);
+	current->sighand->action[SIGSEGV - 1].sa.sa_handler = SIG_DFL;
+	spin_unlock_irq(&current->sighand->siglock);
+	return -1;
+}
+
 /* One of the two system calls in the trampoline page was executed. */
 long abi_sig_trap(struct abi_ctx *ctx)
 {
@@ -178,8 +235,14 @@ long abi_sig_trap(struct abi_ctx *ctx)
 
 		ret = -EFAULT;
 		if (lsig >= 1 && lsig <= _NSIG &&
-		    !get_user(handler, TRAMP_SLOT(handler, lsig)))
+		    !get_user(handler, TRAMP_SLOT(handler, lsig))) {
+			if (lsig == SIGSEGV && p->trap &&
+			    abi_trap(ctx, handler)) {
+				/* emulated, or back to the default action */
+				return abi_sigreturn(ctx, regs->sp);
+			}
 			ret = p->sig_deliver(ctx, lsig, handler, regs->sp);
+		}
 		ctx->flags |= ABI_F_NORESULT;
 	} else if (ctx->nr == ABI_TRAMP_RETURN - ABI_TRAMP_ADDR &&
 		   p->sig_return) {

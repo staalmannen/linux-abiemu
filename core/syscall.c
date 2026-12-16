@@ -279,6 +279,8 @@ void abi_sys_exit(void *data, struct pt_regs *regs, long ret)
 			p = abi_task_bind(t, per);
 			if (p && setup && p->exec_setup)
 				p->exec_setup(regs);
+			if (p && p->trap)
+				abi_trap_setup(p);
 			return;
 		}
 	}
