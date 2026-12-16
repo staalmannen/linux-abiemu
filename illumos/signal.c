@@ -415,12 +415,16 @@ struct illumos_ucontext {
 	u64	ss_size;
 	s32	ss_flags;
 	u32	pad;
-	u64	gregs[IR_NGREG];
+	u64	gregs[IR_NGREG] __aligned(16);	/* mcontext: offset 64 */
 	u8	fpregs[512];		/* fxsave image */
 	u32	fp_status, fp_xstatus;
+	u64	fp_pad;
 	u64	uc_xrs[2];
 	u64	uc_filler[3];
 } __aligned(16);
+
+static_assert(offsetof(struct illumos_ucontext, gregs) == 64);
+static_assert(sizeof(struct illumos_ucontext) == 864);
 
 #define UC_SIGMASK	0x01
 #define UC_STACK	0x02

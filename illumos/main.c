@@ -25,6 +25,7 @@
 #include <linux/timekeeping.h>
 #include <linux/sched.h>
 
+#include <abiemu/bsd.h>
 #include "illumos.h"
 
 static const unsigned short illumos_errno[] = {
@@ -91,6 +92,11 @@ static void illumos_set_result(struct abi_ctx *ctx, long ret)
 /* forksys(): the child sees rval1 = parent pid, rval2 = 1 */
 static void illumos_fork_child(struct abi_ctx *parent, struct pt_regs *child)
 {
+	if (parent->flags & BSD_F_THREAD) {	/* a new LWP */
+		abi_bsd_fork_child(parent, child);
+		illumos_lwp_fork_child(parent, child);
+		return;
+	}
 	child->ax = task_tgid_vnr(current);
 	child->dx = 1;
 	child->flags &= ~X86_EFLAGS_CF;
@@ -261,6 +267,8 @@ static struct abi_personality illumos_personality = {
 	.decode		= illumos_decode,
 	.set_result	= illumos_set_result,
 	.fork_child	= illumos_fork_child,
+	.fork_task	= illumos_lwp_fork_task,
+	.fork_return	= illumos_lwp_fork_return,
 	.trap		= illumos_trap,
 	.probe_elf	= illumos_probe_elf,
 	.exec_setup	= illumos_exec_setup,

@@ -2,12 +2,17 @@
 /*
  * pthreads - a POSIX threads test linked against a BSD's own libc and
  * thread library (no BSD headers needed: the types used are opaque).
- * Built by the Makefile for FreeBSD (libthr) and NetBSD (libpthread).
+ * Built by the Makefile for FreeBSD (libthr), NetBSD (libpthread) and
+ * illumos (threads are in libc).
  */
 typedef unsigned long size_t;
+#if defined(OS_ILLUMOS)
+typedef unsigned int pthread_t;		/* illumos: an LWP-ish id */
+#else
 typedef void *pthread_t;
-#if defined(OS_NETBSD)
-/* NetBSD's pthread types are structures */
+#endif
+#if defined(OS_NETBSD) || defined(OS_ILLUMOS)
+/* NetBSD's and illumos' pthread types are structures */
 typedef struct { char b[64]; } pthread_mutex_t;
 typedef struct { char b[64]; } pthread_cond_t;
 typedef struct { char b[64]; } sem_t;

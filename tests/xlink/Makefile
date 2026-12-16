@@ -7,9 +7,11 @@ CFLAGS = -O1 -fno-stack-protector -fno-pie -fcf-protection=none -fno-builtin
 ROOTS ?= ../roots
 FB = $(ROOTS)/freebsd
 NB = $(ROOTS)/netbsd
+IL = $(ROOTS)/illumos
 
 PROGS = $(if $(wildcard $(FB)/lib/libthr.so.3),pthreads-freebsd) \
-	$(if $(wildcard $(NB)/usr/lib/libpthread.so.1),pthreads-netbsd)
+	$(if $(wildcard $(NB)/usr/lib/libpthread.so.1),pthreads-netbsd) \
+	$(if $(wildcard $(IL)/lib/amd64/libc.so.1),pthreads-illumos)
 
 all: $(PROGS)
 
@@ -27,7 +29,16 @@ pthreads-netbsd: pthreads.c start-netbsd.S
 	   --hash-style=sysv start-netbsd.o $@.o \
 	   $(NB)/usr/lib/libpthread.so.1 $(NB)/usr/lib/libc.so.12
 
+# illumos: crt1.o from the tree, ld.so.1 as interpreter, OSABI Solaris
+pthreads-illumos: pthreads.c
+	$(CC) $(CFLAGS) -DOS_ILLUMOS -c pthreads.c -o $@.o
+	ld -o $@ -no-pie --dynamic-linker=/usr/lib/amd64/ld.so.1 \
+	   --hash-style=sysv $(IL)/usr/lib/amd64/crt1.o \
+	   $(IL)/usr/lib/amd64/crti.o $@.o $(IL)/lib/amd64/libc.so.1 \
+	   $(IL)/usr/lib/amd64/crtn.o
+	printf '\006' | dd of=$@ bs=1 seek=7 conv=notrunc status=none
+
 clean:
-	rm -f pthreads-freebsd pthreads-netbsd pthreads-freebsd.o \
-	      pthreads-netbsd.o start-freebsd.o start-netbsd.o
+	rm -f pthreads-freebsd pthreads-netbsd pthreads-illumos pthreads-freebsd.o \
+	      pthreads-netbsd.o pthreads-illumos.o start-freebsd.o start-netbsd.o
 .PHONY: all clean

@@ -38,7 +38,7 @@ case $OS in
 freebsd|netbsd|openbsd)
 	load abiemu abi_bsd abi_$OS ;;
 illumos)
-	load abiemu abi_illumos ;;
+	load abiemu abi_bsd abi_illumos ;;
 plan9)
 	load abiemu abi_plan9 abi_p9net abi_p9draw ;;
 *)

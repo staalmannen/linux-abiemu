@@ -168,12 +168,6 @@ static long il_lwp_private(struct abi_ctx *ctx)
 	return -EINVAL;
 }
 
-/* The main thread is LWP 1 on illumos. */
-static long il_lwp_self(struct abi_ctx *ctx)
-{
-	return task_pid_vnr(current) - task_tgid_vnr(current) + 1;
-}
-
 /*
  * Resource limits: RLIM_INFINITY is (rlim_t)-3
  */
@@ -812,6 +806,25 @@ const struct abi_sysent illumos_sysent[] = {
 	S(setrlimit)	= ABI_EMUL("setrlimit", 2, il_setrlimit),
 	S(lwp_private)	= ABI_EMUL("lwp_private", 3, il_lwp_private),
 	S(lwp_self)	= ABI_EMUL("lwp_self", 0, il_lwp_self),
+	S(lwp_create)	= ABI_EMUL("lwp_create", 3, il_lwp_create),
+	S(lwp_exit)	= ABI_EMUL("lwp_exit", 0, il_lwp_exit),
+	S(lwp_continue)	= ABI_EMUL("lwp_continue", 1, il_lwp_continue),
+	S(lwp_suspend)	= ABI_EMUL("lwp_suspend", 1, il_lwp_suspend),
+	S(lwp_wait)	= ABI_EMUL("lwp_wait", 2, il_lwp_wait),
+	S(lwp_detach)	= ABI_EMUL("lwp_detach", 1, il_lwp_detach),
+	S(lwp_park)	= ABI_EMUL("lwp_park", 3, il_lwp_park),
+	S(yield)	= ABI_EMUL("yield", 0, il_yield),
+	S(schedctl)	= ABI_EMUL("schedctl", 0, il_schedctl),
+	S(sysi86)	= ABI_EMUL("sysi86", 4, il_sysi86),
+	S(uucopy)	= ABI_EMUL("uucopy", 3, il_uucopy),
+	S(lwp_cond_signal) = ABI_EMUL("lwp_cond_signal", 1, il_lwp_cond_signal),
+	S(lwp_cond_wait) = ABI_EMUL("lwp_cond_wait", 4, il_lwp_cond_wait),
+	S(lwp_mutex_timedlock) = ABI_EMUL("lwp_mutex_timedlock", 3, il_lwp_mutex_timedlock),
+	S(lwp_mutex_wakeup) = ABI_EMUL("lwp_mutex_wakeup", 2, il_lwp_mutex_wakeup),
+	S(lwp_mutex_trylock) = ABI_EMUL("lwp_mutex_trylock", 2, il_lwp_mutex_trylock),
+	S(lwp_mutex_unlock) = ABI_EMUL("lwp_mutex_unlock", 1, il_lwp_mutex_unlock),
+	S(lwp_mutex_register) = ABI_EMUL("lwp_mutex_register", 2, il_lwp_mutex_register),
+	S(lwp_cond_broadcast) = ABI_EMUL("lwp_cond_broadcast", 1, il_lwp_cond_broadcast),
 	S(mmapobj)	= ABI_EMUL("mmapobj", 5, il_mmapobj),
 	S(resolvepath)	= ABI_EMUL("resolvepath", 3, il_resolvepath),
 	S(uname)	= ABI_EMUL("uname", 1, il_uname),
