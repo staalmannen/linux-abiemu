@@ -26,4 +26,5 @@ appended: two three
 bind -a: one after
 dev/draw still there
 dev unchanged outside
+copied union keeps /dev/draw
 done

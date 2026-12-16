@@ -57,15 +57,22 @@ static u32 p9_mode(umode_t m)
 static size_t p9_convD2M(const struct kstat *k, const char *name, u8 *buf,
 			 size_t room)
 {
-	char uid[12], gid[12];
+	char uid[32], gid[32];
 	u32 mode = p9_mode(k->mode);
 	size_t n;
 	u8 *p;
 
-	snprintf(uid, sizeof(uid), "%u",
-		 from_kuid_munged(current_user_ns(), k->uid));
-	snprintf(gid, sizeof(gid), "%u",
-		 from_kgid_munged(current_user_ns(), k->gid));
+	/* our own files carry the Plan 9 user name (getuser() relies on it) */
+	if (uid_eq(k->uid, current_fsuid()))
+		strscpy(uid, p9_user_name(), sizeof(uid));
+	else
+		snprintf(uid, sizeof(uid), "%u",
+			 from_kuid_munged(current_user_ns(), k->uid));
+	if (gid_eq(k->gid, current_fsgid()))
+		strscpy(gid, p9_user_name(), sizeof(gid));
+	else
+		snprintf(gid, sizeof(gid), "%u",
+			 from_kgid_munged(current_user_ns(), k->gid));
 	n = STATFIXLEN + strlen(name) + 2 * strlen(uid) + strlen(gid);
 	if (n > room)
 		return 0;
@@ -325,7 +332,9 @@ static int p9_apply_wstat(const struct path *path, const struct p9_wstat *w)
 	if (w->gid[0]) {
 		unsigned int gid;
 
-		if (kstrtouint(w->gid, 10, &gid))
+		if (!strcmp(w->gid, p9_user_name()))
+			gid = from_kgid_munged(current_user_ns(), current_fsgid());
+		else if (kstrtouint(w->gid, 10, &gid))
 			return -EPERM;
 		ia = (struct iattr){ .ia_valid = ATTR_GID | ATTR_CTIME,
 			.ia_vfsgid = VFSGIDT_INIT(make_kgid(current_user_ns(), gid)) };

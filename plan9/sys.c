@@ -5,6 +5,8 @@
 #include <linux/kernel.h>
 #include <linux/fs.h>
 #include <linux/file.h>
+#include <linux/fdtable.h>
+#include <linux/pid_namespace.h>
 #include <linux/namei.h>
 #include <linux/stat.h>
 #include <linux/slab.h>
@@ -21,6 +23,9 @@
 #include <linux/resource.h>
 #include <linux/time.h>
 #include <uapi/linux/sched.h>
+#include <uapi/linux/magic.h>
+#include <linux/uio.h>
+#include <linux/module.h>
 #include <uapi/linux/mount.h>
 #include <asm/unistd.h>
 
@@ -84,7 +89,7 @@ static unsigned int p9_omode(unsigned long mode)
 /* open(char *name, int mode) */
 static long p9_sys_open(struct abi_ctx *ctx)
 {
-	char name[16];
+	char name[64];
 	long len;
 	unsigned int fd;
 
@@ -100,8 +105,14 @@ static long p9_sys_open(struct abi_ctx *ctx)
 				   (ctx->args[1] & P9_OCEXEC) ? F_DUPFD_CLOEXEC :
 								F_DUPFD, 0);
 
-	/* a posted /srv entry opens as the posted channel */
-	if (len > 5 && !strncmp(name, "/srv/", 5)) {
+	/*
+	 * a posted /srv entry opens as the posted channel, the data files
+	 * of a #| pipe as its ends
+	 */
+	if ((len > 5 && !strncmp(name, "/srv/", 5)) ||
+	    (len > 0 && len < sizeof(name) &&
+	     (!strcmp(name + max(0L, len - 4), "data") ||
+	      !strcmp(name + max(0L, len - 5), "data1")))) {
 		long fd = p9_srv_open((const char __user *)ctx->args[0],
 				      ctx->args[1] & P9_OCEXEC);
 
@@ -175,6 +186,51 @@ static bool p9_isdir(int fd, struct file **fp)
 	return false;
 }
 
+/*
+ * A read of a file served over 9P is one Tread, as in Plan 9.  Linux's
+ * 9P client reads through netfs, which takes a short read as part of a
+ * file and asks for the rest; for rio's cons, which returns one line
+ * per read and then waits for the next, that never returns.  The 9P
+ * client is looked up by name when such a file is read, so this module
+ * does not depend on it.  Returns -ENOSYS for other files.
+ */
+struct p9_fid;
+/* from net/9p/client.h, whose 9p.h clashes with our names */
+int p9_client_read_once(struct p9_fid *fid, u64 offset, struct iov_iter *to,
+			int *err);
+
+static long p9_read_9p(unsigned int fd, void __user *buf, size_t n,
+		       loff_t off)
+{
+	typeof(p9_client_read_once) *read_once;
+	struct file *file = fget(fd);
+	struct iov_iter iter;
+	loff_t pos;
+	int err = 0;
+	long ret = -ENOSYS;
+
+	if (!file)
+		return -EBADF;
+	if (file_inode(file)->i_sb->s_magic != V9FS_MAGIC ||
+	    !S_ISREG(file_inode(file)->i_mode) || !file->private_data ||
+	    !(file->f_mode & FMODE_READ))
+		goto out;
+	/* the open file keeps the 9P modules loaded while we call them */
+	read_once = p9_ksym("p9_client_read_once");
+	if (!read_once)
+		goto out;
+	pos = off == -1 ? file->f_pos : off;
+	iov_iter_ubuf(&iter, ITER_DEST, buf, min_t(size_t, n, MAX_RW_COUNT));
+	ret = read_once(file->private_data, pos, &iter, &err);
+	if (err)
+		ret = err;
+	else if (off == -1)
+		file->f_pos = pos + ret;
+out:
+	fput(file);
+	return ret;
+}
+
 /* pread(int fd, void *buf, long n, vlong off); off -1: current offset */
 static long p9_sys_pread(struct abi_ctx *ctx)
 {
@@ -187,6 +243,10 @@ static long p9_sys_pread(struct abi_ctx *ctx)
 		fput(dir);
 		return ret;
 	}
+	ret = p9_read_9p(ctx->args[0], (void __user *)ctx->args[1],
+			 ctx->args[2], (long)ctx->args[3]);
+	if (ret != -ENOSYS)
+		return ret;
 	if ((long)ctx->args[3] == -1)
 		return abi_native3(ctx, __NR_read, ctx->args[0], ctx->args[1],
 				   ctx->args[2]);
@@ -269,6 +329,8 @@ static long p9_sys_fd2path(struct abi_ctx *ctx)
 		return -ENOMEM;
 	}
 	p = d_path(&file->f_path, buf, PATH_MAX);
+	if (!IS_ERR(p))
+		p = p9_union_name(&file->f_path, p, buf, PATH_MAX);
 	fput(file);
 	if (IS_ERR(p))
 		ret = PTR_ERR(p);
@@ -299,8 +361,18 @@ static long p9_sys_fd2path(struct abi_ctx *ctx)
 
 static long p9_sys_bind(struct abi_ctx *ctx)
 {
-	char opts[24], __user *uopts, *ufs;
+	char opts[24], __user *uopts, *ufs, dev[3];
 	int id;
+
+	/* #|: a new pipe, as the files data and data1 */
+	if (strncpy_from_user(dev, (const char __user *)ctx->args[0], 3) >= 2 &&
+	    dev[0] == '#' && dev[1] == '|') {
+		ufs = abi_gap_str(ctx, "p9pipe");
+		if (!ufs)
+			return -EFAULT;
+		return abi_native5(ctx, __NR_mount, (unsigned long)ufs,
+				   ctx->args[1], (unsigned long)ufs, 0, 0);
+	}
 
 	if (ctx->args[2] & P9_MORDER) {
 		id = p9_union_prepare((const char __user *)ctx->args[0],
@@ -327,29 +399,50 @@ static long p9_sys_bind(struct abi_ctx *ctx)
  * mount(int fd, int afd, char *old, int flag, char *aname): attach the
  * 9P server on fd, using the Linux 9P client.
  */
+static long p9_mount_post(struct abi_ctx *ctx, long ret)
+{
+	close_fd(ctx->priv[0]);		/* the 9P client has its own reference */
+	return ret;
+}
+
 static long p9_sys_mount(struct abi_ctx *ctx)
 {
 	char *aname = NULL, *opts;
 	char __user *uopts, *usrc, *ufs;
-	int fd = ctx->args[0];
+	int fd;
+
+	/* every mount gets its own session on the channel (mux.c) */
+	fd = p9_mux_session(ctx->args[0]);
+	if (fd < 0)
+		return fd;
+	ctx->priv[0] = fd;
 
 	if (ctx->args[4]) {
 		aname = p9_strdup_user(ctx->args[4], 256);
-		if (IS_ERR(aname))
+		if (IS_ERR(aname)) {
+			close_fd(fd);
 			return PTR_ERR(aname);
+		}
 	}
 	opts = kasprintf(GFP_KERNEL,
-			 "trans=fd,rfdno=%d,wfdno=%d,version=9p2000,uname=none,aname=%s,cache=none",
-			 fd, fd, aname ?: "");
+			 "trans=fd,rfdno=%d,wfdno=%d,version=9p2000,uname=%s,aname=%s,cache=none,dfltuid=%u,dfltgid=%u",
+			 fd, fd, p9_user_name(), aname ?: "",
+			 from_kuid_munged(current_user_ns(), current_fsuid()),
+			 from_kgid_munged(current_user_ns(), current_fsgid()));
 	kfree(aname);
-	if (!opts)
+	if (!opts) {
+		close_fd(fd);
 		return -ENOMEM;
+	}
 	uopts = abi_gap_str(ctx, opts);
 	usrc = abi_gap_str(ctx, "#M");
 	ufs = abi_gap_str(ctx, "9p");
 	kfree(opts);
-	if (!uopts || !usrc || !ufs)
+	if (!uopts || !usrc || !ufs) {
+		close_fd(fd);
 		return -EFAULT;
+	}
+	ctx->post = p9_mount_post;
 	return abi_native5(ctx, __NR_mount, (unsigned long)usrc, ctx->args[2],
 			   (unsigned long)ufs, 0, (unsigned long)uopts);
 }
@@ -392,26 +485,82 @@ static long p9_sys_fauth(struct abi_ctx *ctx)
 #define RFREND		(1 << 13)
 #define RFNOMNT		(1 << 14)
 
+/*
+ * A note group is a Linux process group.  setpgid is called in the
+ * kernel, so that it can go with the other rfork flags, and for a new
+ * process before it runs (p9_rfork_child, from the fork hook).
+ *
+ * RFNOWAIT: nobody will wait for the child.  On Linux it would stay a
+ * zombie until its parent exits, one per rio window, so it is given to
+ * init as an orphan would be, before it runs.
+ */
+#define P9_FORK_NOTEG	1
+#define P9_FORK_NOWAIT	2
+
+typedef long (*p9_syscall_t)(const struct pt_regs *);
+static p9_syscall_t p9_setpgid;
+static rwlock_t *p9_tasklist_lock;
+
+static int p9_setpgid_call(pid_t pid)
+{
+	struct pt_regs r = { .di = pid, .si = pid };
+
+	return p9_setpgid ? p9_setpgid(&r) : -ENOSYS;
+}
+
+static void p9_orphan(struct task_struct *child)
+{
+	struct task_struct *reaper = task_active_pid_ns(child)->child_reaper;
+
+	if (!p9_tasklist_lock || !reaper || reaper == current)
+		return;
+	write_lock_irq(p9_tasklist_lock);
+	if (child->real_parent == current && !child->ptrace &&
+	    !(reaper->flags & PF_EXITING)) {
+		child->real_parent = reaper;
+		child->parent = reaper;
+		list_move_tail(&child->sibling, &reaper->children);
+		child->exit_signal = SIGCHLD;
+		child->parent_exec_id = reaper->self_exec_id;
+	}
+	write_unlock_irq(p9_tasklist_lock);
+}
+
+void p9_rfork_child(struct abi_ctx *parent, struct task_struct *child)
+{
+	if (parent->priv[4] & P9_FORK_NOTEG)
+		p9_setpgid_call(task_tgid_vnr(child));
+	if (parent->priv[4] & P9_FORK_NOWAIT)
+		p9_orphan(child);
+}
+
 /* rfork(int flags) */
 static long p9_sys_rfork(struct abi_ctx *ctx)
 {
 	unsigned int flags = ctx->args[0];
 	unsigned long cf = 0;
 
+	if ((flags & RFNOTEG) && !p9_setpgid)
+		p9_setpgid = p9_ksym("__x64_sys_setpgid");
+	if ((flags & RFNOWAIT) && !p9_tasklist_lock)
+		p9_tasklist_lock = p9_ksym_data("tasklist_lock");
+	ctx->priv[4] = 0;
 	if (!(flags & RFPROC)) {
 		/* change the current process */
+		if (flags & RFNOTEG)
+			p9_setpgid_call(0);
 		if (flags & (RFNAMEG | RFCNAMEG))
 			cf |= CLONE_NEWNS;
 		if (flags & RFFDG)
 			cf |= CLONE_FILES;
 		if (flags & RFCFDG)
 			return abi_native3(ctx, __NR_close_range, 0, ~0U, 0);
-		if (flags & RFNOTEG && !cf)
-			return abi_native2(ctx, __NR_setpgid, 0, 0);
 		if (!cf)
 			return 0;
 		return abi_native1(ctx, __NR_unshare, cf);
 	}
+	ctx->priv[4] = (flags & RFNOTEG ? P9_FORK_NOTEG : 0) |
+		       (flags & RFNOWAIT ? P9_FORK_NOWAIT : 0);
 
 	/* RFMEM: share data and heap, but not the stack (see mem.c) */
 	ctx->priv[5] = 0;

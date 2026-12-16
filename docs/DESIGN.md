@@ -110,7 +110,12 @@ and finishes with a native `rt_sigreturn`.
 * `exits` messages are kept in a table until the parent's `await` picks
   them up, because Linux only passes an exit code.
 * `rfork` maps to `clone`/`unshare` (`RFNAMEG` = `CLONE_NEWNS`,
-  shared fd table unless `RFFDG`).
+  shared fd table unless `RFFDG`). A note group is a process group:
+  `RFNOTEG` calls `setpgid` inside the kernel, for a new process from the
+  fork hook before it runs, so it combines with the other flags. An
+  `RFNOWAIT` child is handed to the namespace's init in the same hook,
+  as an orphan would be; otherwise every libthread proc and rio window
+  would leave a zombie behind.
 * `RFMEM` shares data, bss and heap but not the stack. A Linux thread
   cannot do that, so the first `RFMEM` moves the data segment and heap
   into a sparse shmem mapping at the same address, and the child is an
@@ -120,9 +125,36 @@ and finishes with a native `rt_sigreturn`.
 * `int` and `long` are 32 bit on Plan 9 amd64, so the upper half of their
   stack slots is garbage: a table of argument types per call says which
   ones to extend.
-* `bind` is a Linux bind mount. `mount(fd, …)` is a Linux 9P mount with
-  `trans=fd,rfdno=fd,wfdno=fd,version=9p2000`, so user-space 9P servers can
-  be mounted as in Plan 9.
+* `bind` with `MREPL` is a Linux bind mount. `MBEFORE`/`MAFTER` of
+  directories mount a small union file system, `p9union`, over the
+  target (`plan9/union.c`). It keeps the member directories in order;
+  each name in it is a "magic link" like `/proc/N/fd/N`, which jumps
+  (`nd_jump_link`, found through a kprobe) to the first member that has
+  the name, so every operation after the lookup is the member's own. A
+  union stacked on a union copies its members. Members remember the
+  mount namespace they were taken in and their names: in a namespace
+  copied by `rfork(RFNAMEG)` they are found again by name, because the
+  original namespace's mounts (`/dev/draw` under `/dev`) go away with it.
+  `fd2path` names a file reached through a union by the union's
+  directory, as Plan 9 does (rc only reads interactively from something
+  called `/dev/cons`).
+* `bind '#|' dir` mounts `p9pipe`, whose `data` and `data1` are the two
+  ends of a new socket pair.
+* `mount(fd, …)` is a Linux 9P mount with `trans=fd`, `version=9p2000`,
+  `uname` the Plan 9 user and `dfltuid`/`dfltgid` the caller. Plan 9
+  mounts one channel many times (rio: once per window), while a Linux
+  9P client owns its descriptor, so each mount gets its own socket pair
+  to a multiplexer (`plan9/mux.c`): a reader thread per channel and a
+  writer per session, tags remapped through a table and fids given the
+  session number in their top byte. `Tversion` goes to the server once;
+  later ones are answered locally, as is the `wstat` Linux sends after
+  an `OTRUNC` open, which Plan 9 servers refuse.
+* A read of a 9P file is one `Tread` (`p9_client_read_once`, found with
+  `kallsyms_lookup_name`): Linux's netfs layer would read again after a
+  short read, and a short read is how rio's `/dev/cons` returns a line.
+* Directory entries owned by the caller's `fsuid` show the Plan 9 user
+  name (`glenda` by default), which 9front's `getuser()` and rio's attach
+  check rely on.
 * Directory reads return `Dir` records. Names are collected with
   `iterate_dir`, then each entry is stat-ed once the directory lock has
   been dropped.
@@ -148,6 +180,22 @@ and finishes with a native `rt_sigreturn`.
 mounted inside the Plan 9 tree. `/dev/draw` keeps all images as
 premultiplied ARGB, converts at load and read time, and copies the screen
 to the frame buffer on `v` (flush) through `fbdev` writes.
+
+Windows (`b` with a screen) are layers as in Plan 9's memlayer: each one
+owns its pixels, a screen keeps its windows in stacking order, and a
+draw into a window is copied to the visible parts of it on its screen,
+recursively for nested screens. `t` (top/bottom) and `o` (origin) restack
+and move windows and repaint what they uncover from the windows below
+or the screen's fill. Only the changed rectangle is copied to the frame
+buffer on a flush.
+
+The pointer is drawn over the frame buffer as the screen is copied out
+(Plan 9's arrow, or the image written to `/dev/cursor`), from the first
+read of `/dev/mouse`. Mouse and keyboard come from Linux input handlers.
+While `/dev/cons` is open the keyboard handler grabs devices with keys,
+so the Linux console does not see them; the pointer events of a grabbed
+device (a wireless receiver or laptop that is both) are handed on to the
+mouse.
 
 ## BSD sockets and threads
 

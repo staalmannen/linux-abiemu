@@ -26,6 +26,7 @@
 #include "plan9.h"
 
 #define P9SRV_MAGIC	0x39737276	/* "9srv" */
+#define P9PIPE_MAGIC	0x39706970	/* "9pip" */
 
 struct srvent {
 	spinlock_t	lock;
@@ -143,17 +144,24 @@ long p9_srv_open(const char __user *upath, bool cexec)
 	struct srvent *se;
 	struct file *chan = NULL;
 	struct path path;
+	struct inode *inode;
 	long fd;
 
 	if (user_path_at(AT_FDCWD, upath, LOOKUP_FOLLOW, &path))
 		return -ENOENT;
+	inode = d_inode(path.dentry);
 	if (path.dentry->d_sb->s_magic == P9SRV_MAGIC &&
-	    d_inode(path.dentry) && S_ISREG(d_inode(path.dentry)->i_mode)) {
-		se = d_inode(path.dentry)->i_private;
+	    inode && S_ISREG(inode->i_mode)) {
+		se = inode->i_private;
 		spin_lock(&se->lock);
 		if (se->chan)
 			chan = get_file(se->chan);
 		spin_unlock(&se->lock);
+	} else if (path.dentry->d_sb->s_magic == P9PIPE_MAGIC &&
+		   inode && S_ISREG(inode->i_mode)) {
+		struct file **ends = path.dentry->d_sb->s_fs_info;
+
+		chan = get_file(ends[inode->i_generation]);
 	}
 	path_put(&path);
 	if (!chan)
@@ -213,14 +221,114 @@ static struct file_system_type srv_fs_type = {
 	.kill_sb		= kill_litter_super,
 };
 
+/*
+ * #|, the pipe device: each attach is a new pipe, whose ends are the
+ * files data and data1.  Plan 9 pipes go both ways, so this is a socket
+ * pair; the Plan 9 open() hands out the ends (p9_srv_open).
+ */
+static const struct super_operations pipe_sops = {
+	.statfs		= simple_statfs,
+};
+
+static int pipe_fill_super(struct super_block *sb, struct fs_context *fc)
+{
+	static const char *const names[] = { "data", "data1" };
+	struct file **ends;
+	struct inode *root, *inode;
+	struct dentry *d;
+	int i, err;
+
+	ends = kcalloc(2, sizeof(*ends), GFP_KERNEL);
+	if (!ends)
+		return -ENOMEM;
+	err = p9_socketpair(&ends[0], &ends[1]);
+	if (err) {
+		kfree(ends);
+		return err;
+	}
+	sb->s_fs_info = ends;
+	sb->s_blocksize = PAGE_SIZE;
+	sb->s_blocksize_bits = PAGE_SHIFT;
+	sb->s_magic = P9PIPE_MAGIC;
+	sb->s_op = &pipe_sops;
+	root = srv_inode(sb, S_IFDIR | 0555);
+	if (!root)
+		return -ENOMEM;
+	root->i_op = &simple_dir_inode_operations;
+	root->i_fop = &simple_dir_operations;
+	set_nlink(root, 2);
+	sb->s_root = d_make_root(root);
+	if (!sb->s_root)
+		return -ENOMEM;
+	for (i = 0; i < 2; i++) {
+		inode = srv_inode(sb, S_IFREG | 0666);
+		d = d_alloc_name(sb->s_root, names[i]);
+		if (!inode || !d) {
+			iput(inode);
+			dput(d);
+			return -ENOMEM;
+		}
+		inode->i_generation = i;
+		inode->i_fop = &srv_fops;	/* only opened through open() */
+		d_add(d, inode);
+	}
+	return 0;
+}
+
+static int pipe_get_tree(struct fs_context *fc)
+{
+	return get_tree_nodev(fc, pipe_fill_super);
+}
+
+static const struct fs_context_operations pipe_context_ops = {
+	.get_tree = pipe_get_tree,
+};
+
+static int pipe_init_fs_context(struct fs_context *fc)
+{
+	fc->ops = &pipe_context_ops;
+	return 0;
+}
+
+static void pipe_kill_sb(struct super_block *sb)
+{
+	struct file **ends = sb->s_fs_info;
+
+	kill_litter_super(sb);
+	if (ends) {
+		if (ends[0])
+			fput(ends[0]);
+		if (ends[1])
+			fput(ends[1]);
+		kfree(ends);
+	}
+}
+
+static struct file_system_type pipe_fs_type = {
+	.owner			= THIS_MODULE,
+	.name			= "p9pipe",
+	.init_fs_context	= pipe_init_fs_context,
+	.kill_sb		= pipe_kill_sb,
+};
+
 int p9_srv_init(void)
 {
-	return register_filesystem(&srv_fs_type);
+	int err = register_filesystem(&srv_fs_type);
+
+	if (err)
+		return err;
+	err = register_filesystem(&pipe_fs_type);
+	if (err)
+		unregister_filesystem(&srv_fs_type);
+	return err;
 }
 
 void p9_srv_exit(void)
 {
+	unregister_filesystem(&pipe_fs_type);
 	unregister_filesystem(&srv_fs_type);
 }
+
+MODULE_ALIAS_FS("p9pipe");
 
 MODULE_ALIAS_FS("p9srv");

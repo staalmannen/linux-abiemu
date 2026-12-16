@@ -244,6 +244,7 @@ static void p9_fork_task(struct abi_ctx *parent, struct task_struct *child)
 {
 	if (parent->priv[5])
 		p9_mem_fork_task(child);
+	p9_rfork_child(parent, child);
 }
 
 /*

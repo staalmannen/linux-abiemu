@@ -78,10 +78,18 @@ void p9_mem_fork_return(void);
 int p9_srv_init(void);
 void p9_srv_exit(void);
 
+/* mux.c */
+int p9_socketpair(struct file **a, struct file **b);
+int p9_mux_session(int fd);
+
 /* union.c */
 int p9_union_prepare(const char __user *unew, const char __user *uold,
 		     bool before);
 int p9_union_init(void);
+void *p9_ksym(const char *name);
+void *p9_ksym_data(const char *name);
+void p9_rfork_child(struct abi_ctx *parent, struct task_struct *child);
+char *p9_union_name(const struct path *p, char *name, char *buf, size_t n);
 void p9_union_exit(void);
 
 /* proc.c */

@@ -76,6 +76,9 @@ if [ "$OS" = plan9 ]; then
 		ln -sf p9$f "$ROOT/dev/$f"
 	done
 	echo "${USER:-glenda}" > "$ROOT/env/user"
+	# as Plan 9's boot does: the local time zone for date(1) and ctime(2)
+	[ -e "$ROOT/env/timezone" ] || [ ! -e "$ROOT/adm/timezone/local" ] ||
+		cp "$ROOT/adm/timezone/local" "$ROOT/env/timezone"
 	[ $# -gt 0 ] || set -- /bin/rc
 else
 	[ $# -gt 0 ] || set -- /bin/sh

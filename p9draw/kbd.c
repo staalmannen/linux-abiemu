@@ -158,9 +158,22 @@ static void kbd_rune(unsigned int r)
 static void kbd_event(struct input_handle *handle, unsigned int type,
 		      unsigned int code, int value)
 {
+	struct kbd_handle *h = container_of(handle, struct kbd_handle, handle);
+	struct input_dev *dev = handle->dev;
 	unsigned long flags;
 	unsigned int r = 0;
 
+	/*
+	 * A grab takes all of a device's events, so the pointer of a
+	 * combined keyboard and mouse (a wireless receiver, a laptop)
+	 * would stop: hand its events on to the mouse.
+	 */
+	if (h->grabbed && (test_bit(EV_REL, dev->evbit) ||
+			   test_bit(EV_ABS, dev->evbit)) &&
+	    (type != EV_KEY || (code >= BTN_MISC && code < KEY_OK))) {
+		mouse_input(dev, type, code, value);
+		return;
+	}
 	if (type != EV_KEY)
 		return;
 	spin_lock_irqsave(&kbd_lock, flags);
