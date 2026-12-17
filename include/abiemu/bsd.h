@@ -184,6 +184,14 @@ void abi_lwp_detach(pid_t tid);
 long abi_lwp_wait(pid_t tid, pid_t *departed);
 
 /* condition variables waiting in the kernel, keyed by user address */
+/* process-shared objects: what an address is (bsd/thread.c) */
+struct abi_skey {
+	void	*obj;		/* inode if shared, else mm */
+	u64	off;		/* offset in the file, else the address */
+	bool	shared;
+};
+int abi_shared_key(unsigned long uaddr, struct abi_skey *key);
+
 u32 abi_kcv_seq(unsigned long uaddr);
 long abi_kcv_wait(unsigned long uaddr, u32 seq, const struct timespec64 *ts,
 		  bool abs, int clock);

@@ -13,6 +13,11 @@
 #include <linux/sched.h>
 #include <linux/futex.h>
 #include <linux/time.h>
+#include <linux/shmem_fs.h>
+#include <linux/file.h>
+#include <linux/mm.h>
+#include <linux/slab.h>
+#include <linux/hashtable.h>
 #include <asm/unistd.h>
 
 #include "freebsd.h"
@@ -365,6 +370,153 @@ static long umtx_nwake(struct abi_ctx *ctx)
 	return abi_futex_wake(ctx, addr, INT_MAX);
 }
 
+/*
+ * UMTX_OP_SHM: libthr keeps a process-shared mutex, condition variable,
+ * rwlock or barrier on a page of its own, which the kernel finds for
+ * every process by what the object's address is (the shared memory
+ * under it, abi_shared_key).  The page is a shmem file; CREAT and
+ * LOOKUP return a descriptor for it, DESTROY forgets it, and ALIVE
+ * tells libthr whether a page it has mapped was destroyed meanwhile.
+ */
+#define UMTX_SHM_CREAT		0x0001
+#define UMTX_SHM_LOOKUP		0x0002
+#define UMTX_SHM_DESTROY	0x0004
+#define UMTX_SHM_ALIVE		0x0008
+#define UMTX_SHM_MAX		4096
+
+struct ushm {
+	struct hlist_node	node;
+	struct abi_skey		key;
+	struct file		*file;
+};
+
+static DEFINE_HASHTABLE(ushms, 8);
+static DEFINE_MUTEX(ushm_lock);
+static unsigned int nushm;
+
+static u64 ushm_hash(const struct abi_skey *k)
+{
+	return (u64)(unsigned long)k->obj ^ k->off;
+}
+
+static struct ushm *ushm_find(const struct abi_skey *k)
+{
+	struct ushm *u;
+
+	hash_for_each_possible(ushms, u, node, ushm_hash(k))
+		if (u->key.obj == k->obj && u->key.off == k->off)
+			return u;
+	return NULL;
+}
+
+static bool ushm_registered(struct file *f)
+{
+	struct ushm *u;
+	int b;
+
+	hash_for_each(ushms, b, u, node)
+		if (u->file == f)
+			return true;
+	return false;
+}
+
+static long umtx_shm(struct abi_ctx *ctx)
+{
+	unsigned int flags = ctx->args[2];
+	unsigned long addr = ctx->args[3];
+	struct abi_skey key;
+	struct ushm *u;
+	long ret;
+	int fd;
+
+	if (hweight32(flags & 0xf) != 1 || (flags & ~0xfU))
+		return -EINVAL;
+
+	if (flags & UMTX_SHM_ALIVE) {
+		struct mm_struct *mm = current->mm;
+		struct vm_area_struct *vma;
+		struct file *f = NULL;
+
+		mmap_read_lock(mm);
+		vma = vma_lookup(mm, addr);
+		if (vma && vma->vm_file)
+			f = get_file(vma->vm_file);
+		mmap_read_unlock(mm);
+		if (!vma)
+			return -EFAULT;
+		if (!f)
+			return 0;
+		mutex_lock(&ushm_lock);
+		ret = 0;
+		/* one of our pages that is no longer registered: destroyed */
+		if (!strcmp(f->f_path.dentry->d_name.name, "umtx-shm") &&
+		    !ushm_registered(f))
+			ret = -ENOTTY;
+		mutex_unlock(&ushm_lock);
+		fput(f);
+		return ret;
+	}
+
+	ret = abi_shared_key(addr, &key);
+	if (ret)
+		return ret;
+	mutex_lock(&ushm_lock);
+	u = ushm_find(&key);
+	if (flags & UMTX_SHM_DESTROY) {
+		ret = -ENOENT;
+		if (u) {
+			hash_del(&u->node);
+			nushm--;
+			fput(u->file);
+			kfree(u);
+			ret = 0;
+		}
+		goto out;
+	}
+	if (!u) {
+		ret = -ENOENT;
+		if (flags & UMTX_SHM_LOOKUP)
+			goto out;
+		ret = -ENOMEM;
+		if (nushm >= UMTX_SHM_MAX)
+			goto out;
+		u = kzalloc(sizeof(*u), GFP_KERNEL);
+		if (!u)
+			goto out;
+		u->file = shmem_file_setup("umtx-shm", PAGE_SIZE, 0);
+		if (IS_ERR(u->file)) {
+			ret = PTR_ERR(u->file);
+			kfree(u);
+			goto out;
+		}
+		u->key = key;
+		hash_add(ushms, &u->node, ushm_hash(&key));
+		nushm++;
+	}
+	fd = get_unused_fd_flags(O_CLOEXEC);
+	ret = fd;
+	if (fd >= 0) {
+		fd_install(fd, get_file(u->file));
+		ret = fd;
+	}
+out:
+	mutex_unlock(&ushm_lock);
+	return ret;
+}
+
+void freebsd_umtx_exit(void)
+{
+	struct hlist_node *tmp;
+	struct ushm *u;
+	int b;
+
+	hash_for_each_safe(ushms, b, tmp, u, node) {
+		hash_del(&u->node);
+		fput(u->file);
+		kfree(u);
+	}
+}
+
 long freebsd_sys_umtx_op(struct abi_ctx *ctx)
 {
 	unsigned long obj = ctx->args[0], val = ctx->args[2];
@@ -441,6 +593,8 @@ long freebsd_sys_umtx_op(struct abi_ctx *ctx)
 	}
 	case UMTX_OP_SEM2_WAKE:
 		return abi_futex_wake(ctx, obj, INT_MAX);
+	case UMTX_OP_SHM:
+		return umtx_shm(ctx);
 	case UMTX_OP_ROBUST_LISTS:
 	case UMTX_OP_GET_MIN_TIMEOUT:
 	case UMTX_OP_SET_MIN_TIMEOUT:

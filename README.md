@@ -169,7 +169,8 @@ Each suite boots the kernel in QEMU with a busybox initramfs:
 * `threads`: a pthreads program linked against FreeBSD's libthr,
   NetBSD's libpthread and illumos' libc, a sockets test linked
   against illumos' libsocket, and a kqueue test linked against FreeBSD's
-  libc (`tests/xlink`).
+  libc, and a process-shared objects test for FreeBSD and NetBSD
+  (`tests/xlink`).
 
 ## Status and limitations
 
@@ -184,6 +185,10 @@ Working (tested):
   variables, rwlocks, semaphores, waits), NetBSD LWPs (`_lwp_create`,
   park/unpark, `_lwp_wait`, `_lwp_ctl`, kernel semaphores, `__futex`),
   OpenBSD `__tfork`/`__threxit`/`futex`.
+* BSD process-shared thread objects: FreeBSD's shared mutexes, condition
+  variables, barriers, rwlocks and semaphores (`UMTX_OP_SHM`), NetBSD's
+  shared semaphores (the only kind its libpthread has; OpenBSD's has
+  none).
 * BSD kqueue: `EVFILT_READ`/`WRITE` on pipes, sockets, terminals and
   regular files, `EVFILT_VNODE`, `EVFILT_TIMER`, `EVFILT_USER`,
   `EVFILT_SIGNAL` (counted even when ignored), `EVFILT_PROC`
@@ -219,7 +224,8 @@ Not done yet (roughly in order of importance):
   `EVFILT_DEVICE`/`EXCEPT`, `NOTE_TRACK`; files and vnodes are checked
   every 100 ms rather than notified; a kqueue is shared with a forked child
   instead of left behind.
-* BSD process-shared (`pshared`) thread objects, `SO_NOSIGPIPE`.
+* BSD `SO_NOSIGPIPE`; robust mutexes and priority-inheritance and
+  priority-protect mutexes on FreeBSD.
 * Plan 9 `#` device paths; `/proc` has no `mem`, `regs`, `segment`,
   `text` or `wait` (so no debugging with `acid`); notes posted through
   `/proc` arrive as the nearest Linux signal, so arbitrary note strings are

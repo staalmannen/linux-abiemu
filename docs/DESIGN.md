@@ -237,6 +237,25 @@ FreeBSD's kernel condition variables are small wait queues in
 calls in a row (`thr_exit`: wake, then exit) re-enters itself with
 `ABI_F_REDO`.
 
+Process-shared objects need the same object to be found from every
+process, whatever address each has it at. `abi_shared_key()` names an
+address by what is under it: for a shared mapping the file (shared
+anonymous memory is a shmem file too) and the offset in it, otherwise
+the process's mm and the address. The futex calls are shared Linux
+futexes, which Linux already finds by page. The kernel condition
+variables are sequence numbers in a fixed table indexed by a hash of
+that name: nothing is allocated, and two conditions that hash alike only
+see each other's wakeups, which a condition variable allows.
+
+FreeBSD's libthr keeps a process-shared mutex, condition variable,
+rwlock or barrier on a page of its own, found with `UMTX_OP_SHM`: the
+page is a shmem file registered under the object's name (`CREAT`,
+`LOOKUP` return a descriptor for it, `DESTROY` drops it, `ALIVE` reports
+a mapped page whose registration is gone). NetBSD's `sem_init(pshared)`
+stores the kernel semaphore id itself in the shared `sem_t`, so the id is
+returned with the marker (`'p' << 24 | id << 1 | 1`) that tells it from a
+pointer.
+
 ## BSD kqueue
 
 `bsd/kqueue.c` serves all three BSDs; a `struct bsd_kq_abi` per system

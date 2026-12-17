@@ -13,6 +13,8 @@
 #include <linux/sched.h>
 #include <linux/sched/signal.h>
 #include <linux/hashtable.h>
+#include <linux/mm.h>
+#include <linux/hash.h>
 #include <linux/slab.h>
 #include <linux/wait.h>
 #include <linux/hrtimer.h>
@@ -325,51 +327,70 @@ long abi_lwp_wait(pid_t vtid, pid_t *departed)
 EXPORT_SYMBOL_GPL(abi_lwp_wait);
 
 /*
- * Kernel condition variables: a sequence number per user address.
+ * What a user address is: for a shared mapping, the file (an inode:
+ * shared anonymous memory is a shmem file too) and the offset in it,
+ * the same in every process that maps it; otherwise the process's mm
+ * and the address.  This is how process-shared objects are found.
  */
-struct kcv {
-	struct hlist_node	node;
-	struct mm_struct	*mm;
-	unsigned long		uaddr;
-	u32			seq;
-};
+int abi_shared_key(unsigned long uaddr, struct abi_skey *key)
+{
+	struct mm_struct *mm = current->mm;
+	struct vm_area_struct *vma;
 
-static DEFINE_HASHTABLE(kcvs, 6);
-static DEFINE_SPINLOCK(kcv_lock);
+	if (!mm)
+		return -EFAULT;
+	mmap_read_lock(mm);
+	vma = vma_lookup(mm, uaddr);
+	if (!vma) {
+		mmap_read_unlock(mm);
+		return -EFAULT;
+	}
+	if ((vma->vm_flags & VM_SHARED) && vma->vm_file) {
+		key->obj = file_inode(vma->vm_file);
+		key->off = ((u64)vma->vm_pgoff << PAGE_SHIFT) +
+			   (uaddr - vma->vm_start);
+		key->shared = true;
+	} else {
+		key->obj = mm;
+		key->off = uaddr;
+		key->shared = false;
+	}
+	mmap_read_unlock(mm);
+	return 0;
+}
+EXPORT_SYMBOL_GPL(abi_shared_key);
+
+/*
+ * Kernel condition variables: a sequence number, chosen by hashing what
+ * the condition's address is (abi_shared_key), so that processes
+ * sharing the memory share the sequence.  Two conditions that hash
+ * alike only see each other's wakeups, which condition variables allow
+ * (a waiter rechecks its predicate).  Nothing is ever allocated.
+ */
+#define KCV_BITS	8
+static u32 kcv_seq[1 << KCV_BITS];
 static DECLARE_WAIT_QUEUE_HEAD(kcv_wq);
 
-static struct kcv *kcv_get(unsigned long uaddr)
+static u32 *kcv_slot(unsigned long uaddr)
 {
-	struct kcv *c, *n;
+	struct abi_skey k;
 
-	spin_lock(&kcv_lock);
-	hash_for_each_possible(kcvs, c, node, uaddr)
-		if (c->uaddr == uaddr && c->mm == current->mm)
-			goto out;
-	spin_unlock(&kcv_lock);
-	n = kzalloc(sizeof(*n), GFP_KERNEL);
-	if (!n)
-		return NULL;
-	n->mm = current->mm;
-	n->uaddr = uaddr;
-	spin_lock(&kcv_lock);
-	hash_add(kcvs, &n->node, uaddr);
-	c = n;
-out:
-	spin_unlock(&kcv_lock);
-	return c;
+	if (abi_shared_key(uaddr, &k)) {
+		k.obj = current->mm;
+		k.off = uaddr;
+	}
+	return &kcv_seq[hash_64((u64)(unsigned long)k.obj ^ k.off * 0x9e3779b97f4a7c15ULL,
+				KCV_BITS)];
 }
 
 u32 abi_kcv_seq(unsigned long uaddr)
 {
-	struct kcv *c = kcv_get(uaddr);
-
-	return c ? READ_ONCE(c->seq) : 0;
+	return READ_ONCE(*kcv_slot(uaddr));
 }
 EXPORT_SYMBOL_GPL(abi_kcv_seq);
 
 struct kcv_waitarg {
-	struct kcv	*c;
+	u32		*slot;
 	u32		seq;
 };
 
@@ -377,27 +398,24 @@ static bool kcv_changed(void *arg)
 {
 	struct kcv_waitarg *w = arg;
 
-	return READ_ONCE(w->c->seq) != w->seq;
+	return READ_ONCE(*w->slot) != w->seq;
 }
 
 long abi_kcv_wait(unsigned long uaddr, u32 seq, const struct timespec64 *ts,
 		  bool abs, int clock)
 {
-	struct kcv_waitarg w = { .c = kcv_get(uaddr), .seq = seq };
+	struct kcv_waitarg w = { .slot = kcv_slot(uaddr), .seq = seq };
 
-	if (!w.c)
-		return -ENOMEM;
 	return abi_sleep(&kcv_wq, kcv_changed, &w, ts, abs, clock);
 }
 EXPORT_SYMBOL_GPL(abi_kcv_wait);
 
 void abi_kcv_wake(unsigned long uaddr, bool all)
 {
-	struct kcv *c = kcv_get(uaddr);
+	u32 *slot = kcv_slot(uaddr);
 
-	if (!c)
-		return;
-	WRITE_ONCE(c->seq, c->seq + 1);
+	/* atomic: wakers in other processes share the slot */
+	__atomic_add_fetch(slot, 1, __ATOMIC_SEQ_CST);
 	/* all sleepers recheck; waking one precisely is not worth it */
 	wake_up_interruptible_all(&kcv_wq);
 }
@@ -408,15 +426,10 @@ void abi_bsd_thread_exit(void)
 {
 	struct hlist_node *tmp;
 	struct lwp *l;
-	struct kcv *c;
 	int bkt;
 
 	hash_for_each_safe(lwps, bkt, tmp, l, node) {
 		hash_del(&l->node);
 		kfree(l);
-	}
-	hash_for_each_safe(kcvs, bkt, tmp, c, node) {
-		hash_del(&c->node);
-		kfree(c);
 	}
 }

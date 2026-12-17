@@ -212,6 +212,12 @@ struct ksem {
 };
 
 static DEFINE_XARRAY_ALLOC1(ksems);
+
+/* process-shared ids: 'p' << 24 | id << 1 | 1 (sys/ksem.h) */
+#define KSEM_PSHARED		0x50535244U
+#define KSEM_MARKER_MASK	0xff000001U
+#define KSEM_PSHARED_MARKER	0x70000001U
+#define KSEM_MAXID		0x007fffffU
 static DEFINE_SPINLOCK(ksem_lock);
 static DECLARE_WAIT_QUEUE_HEAD(ksem_wq);
 
@@ -224,23 +230,42 @@ long netbsd_sys_ksem_init(struct abi_ctx *ctx)
 
 	if (!s)
 		return -ENOMEM;
+	long in = 0, out;
+
 	s->count = ctx->args[0];
 	s->tgid = task_tgid_nr(current);
-	err = xa_alloc(&ksems, &id, s, xa_limit_31b, GFP_KERNEL);
+	get_user(in, (long __user *)ctx->args[1]);
+	err = xa_alloc(&ksems, &id, s, XA_LIMIT(1, KSEM_MAXID), GFP_KERNEL);
 	if (err) {
 		kfree(s);
 		return err;
 	}
-	if (put_user((long)id, (long __user *)ctx->args[1])) {
+	/*
+	 * sem_init(pshared) asks with *idp = KSEM_PSHARED and stores the
+	 * id itself in the sem_t, which lives in the shared memory; the id
+	 * must then carry the marker that tells it from a pointer.
+	 */
+	out = (u32)in == KSEM_PSHARED ? (long)(KSEM_PSHARED_MARKER | id << 1) : id;
+	if (put_user(out, (long __user *)ctx->args[1])) {
 		kfree(xa_erase(&ksems, id));
 		return -EFAULT;
 	}
 	return 0;
 }
 
+static unsigned long ksem_id(unsigned long id)
+{
+	if (id > U32_MAX)
+		return 0;
+	if ((id & KSEM_MARKER_MASK) == KSEM_PSHARED_MARKER)
+		id = (id & ~KSEM_MARKER_MASK) >> 1;
+	return id;
+}
+
 static struct ksem *ksem_get(unsigned long id)
 {
-	return id <= U32_MAX ? xa_load(&ksems, id) : NULL;
+	id = ksem_id(id);
+	return id ? xa_load(&ksems, id) : NULL;
 }
 
 static bool ksem_take(struct ksem *s)
@@ -329,9 +354,9 @@ long netbsd_sys_ksem_destroy(struct abi_ctx *ctx)
 {
 	struct ksem *s;
 
-	if (ctx->args[0] > U32_MAX)
+	if (!ksem_id(ctx->args[0]))
 		return -EINVAL;
-	s = xa_erase(&ksems, ctx->args[0]);
+	s = xa_erase(&ksems, ksem_id(ctx->args[0]));
 	if (!s)
 		return -EINVAL;
 	kfree(s);

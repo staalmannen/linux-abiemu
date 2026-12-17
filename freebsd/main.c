@@ -185,6 +185,7 @@ static int __init abi_freebsd_init(void)
 static void __exit abi_freebsd_exit(void)
 {
 	abi_unregister_personality(&freebsd_personality);
+	freebsd_umtx_exit();
 }
 
 module_init(abi_freebsd_init);
