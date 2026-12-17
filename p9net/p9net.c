@@ -40,6 +40,8 @@
 #include <linux/socket.h>
 #include <linux/dns_resolver.h>
 #include <linux/nsproxy.h>
+#include <linux/utsname.h>
+#include <linux/vmalloc.h>
 #include <net/sock.h>
 #include <net/net_namespace.h>
 
@@ -577,21 +579,224 @@ static const struct { const char *name; int port; } services[] = {
 	{ "dns", 53 }, { "http", 80 }, { "pop3", 110 }, { "ntp", 123 },
 	{ "imap", 143 }, { "https", 443 }, { "9fs", 564 }, { "rexexec", 17009 },
 	{ "ncpu", 17010 }, { "cpu", 17013 }, { "exportfs", 17007 },
-	{ "venti", 17034 },
+	{ "venti", 17034 }, { "ticket", 567 }, { "rcpu", 17019 },
+	{ "secstore", 5356 },
 };
 
 struct cs_state {
-	char	answer[256];
+	char	answer[2048];	/* one or more lines, read one at a time */
 };
+
+/*
+ * A small reader for the chroot's /lib/ndb/local (ndb(6)), enough for
+ * what Plan 9 programs ask the connection server:
+ *
+ *	tcp!name!svc	name may be a sys= or dom= with an ip=
+ *	tcp!$attr!svc	attr (e.g. auth) from this system's entry, or
+ *			from the first entry that has one
+ *	!attr=val ...	the entries with attr=val (csgetvalue, authdial)
+ *
+ * The file is read from the caller's root on every query, so it
+ * follows edits and chroots without any caching.
+ */
+#define NDB_MAX	(64 * 1024)
+
+struct ndb_tup {
+	char	*attr, *val;
+	int	ent;
+};
+
+struct ndb {
+	char		*buf;
+	int		n;
+	struct ndb_tup	t[];
+};
+
+static void ndb_free(struct ndb *db)
+{
+	if (db) {
+		kvfree(db->buf);
+		kvfree(db);
+	}
+}
+
+static struct ndb *ndb_load(void)
+{
+	struct file *f;
+	struct ndb *db;
+	char *buf, *line, *next, *p;
+	loff_t pos = 0;
+	ssize_t len;
+	int max = 0, ent = -1;
+
+	f = filp_open("/lib/ndb/local", O_RDONLY, 0);
+	if (IS_ERR(f))
+		return NULL;
+	buf = kvmalloc(NDB_MAX + 1, GFP_KERNEL);
+	if (!buf) {
+		fput(f);
+		return NULL;
+	}
+	len = kernel_read(f, buf, NDB_MAX, &pos);
+	fput(f);
+	if (len < 0)
+		len = 0;
+	buf[len] = 0;
+	for (p = buf; *p; p++)
+		if (*p == '=' || *p == ' ' || *p == '\t' || *p == '\n')
+			max++;
+	db = kvmalloc(struct_size(db, t, max + 1), GFP_KERNEL);
+	if (!db) {
+		kvfree(buf);
+		return NULL;
+	}
+	db->buf = buf;
+	db->n = 0;
+	for (line = buf; line; line = next) {
+		next = strchr(line, '\n');
+		if (next)
+			*next++ = 0;
+		p = line;
+		if (*p != ' ' && *p != '\t') {
+			if (*p == 0 || *p == '#')
+				continue;
+			ent++;		/* an unindented line starts an entry */
+		}
+		if (ent < 0)
+			continue;
+		for (;;) {
+			char *a, *v = "";
+
+			p = skip_spaces(p);
+			if (*p == 0 || *p == '#')
+				break;
+			a = p;
+			while (*p && *p != '=' && !isspace(*p))
+				p++;
+			if (*p == '=') {
+				*p++ = 0;
+				if (*p == '\'') {
+					v = ++p;
+					while (*p && *p != '\'')
+						p++;
+				} else {
+					v = p;
+					while (*p && !isspace(*p))
+						p++;
+				}
+			}
+			if (*p)
+				*p++ = 0;
+			if (db->n < max) {
+				db->t[db->n].attr = a;
+				db->t[db->n].val = v;
+				db->t[db->n].ent = ent;
+				db->n++;
+			}
+		}
+	}
+	return db;
+}
+
+/* the value of attr in entry ent, or NULL */
+static const char *ndb_get(struct ndb *db, int ent, const char *attr)
+{
+	int i;
+
+	for (i = 0; i < db->n; i++)
+		if (db->t[i].ent == ent && !strcmp(db->t[i].attr, attr))
+			return db->t[i].val;
+	return NULL;
+}
+
+/* the next entry after 'after' with attr=val, or -1 */
+static int ndb_find(struct ndb *db, int after, const char *attr,
+		    const char *val)
+{
+	int i;
+
+	for (i = 0; i < db->n; i++)
+		if (db->t[i].ent > after && !strcmp(db->t[i].attr, attr) &&
+		    (!val || !strcmp(db->t[i].val, val)))
+			return db->t[i].ent;
+	return -1;
+}
+
+/* "$attr": this system's value, else the first one anywhere */
+static const char *ndb_dollar(struct ndb *db, const char *attr)
+{
+	const char *v;
+	int e;
+
+	e = ndb_find(db, -1, "sys", utsname()->nodename);
+	if (e >= 0 && (v = ndb_get(db, e, attr)))
+		return v;
+	e = ndb_find(db, -1, attr, NULL);
+	return e >= 0 ? ndb_get(db, e, attr) : NULL;
+}
+
+/* a host name's ip= */
+static const char *ndb_ip(struct ndb *db, const char *host)
+{
+	static const char *const keys[] = { "sys", "dom" };
+	const char *v;
+	int i, e;
+
+	for (i = 0; i < ARRAY_SIZE(keys); i++)
+		for (e = -1; (e = ndb_find(db, e, keys[i], host)) >= 0; )
+			if ((v = ndb_get(db, e, "ip")))
+				return v;
+	return NULL;
+}
+
+/* "!attr=val rattr=*": the whole entries, one line each */
+static int cs_ndbquery(const char *req, char *out, size_t n)
+{
+	char key[128], *val;
+	struct ndb *db;
+	size_t len = 0;
+	int e, i, found = 0;
+
+	if (sscanf(req, "!%127s", key) != 1)
+		return -EINVAL;
+	val = strchr(key, '=');
+	if (!val)
+		return -EINVAL;
+	*val++ = 0;
+	if (*val == '\'') {
+		val++;
+		if (*val && val[strlen(val) - 1] == '\'')
+			val[strlen(val) - 1] = 0;
+	}
+	db = ndb_load();
+	if (!db)
+		return -ENOENT;
+	out[0] = 0;
+	for (e = -1; (e = ndb_find(db, e, key, val)) >= 0; ) {
+		for (i = 0; i < db->n; i++) {
+			if (db->t[i].ent != e)
+				continue;
+			len += scnprintf(out + len, n - len, "%s%s=%s",
+					 len && out[len - 1] != '\n' ? " " : "",
+					 db->t[i].attr, db->t[i].val);
+		}
+		len += scnprintf(out + len, n - len, "\n");
+		found = 1;
+	}
+	ndb_free(db);
+	return found ? 0 : -ENOENT;
+}
 
 static int cs_lookup(const char *req, char *out, size_t n)
 {
-	char buf[256], *proto, *host, *svc, *addr = NULL;
+	char buf[256], hbuf[256], *proto, *host, *svc, *addr = NULL;
 	unsigned int port = 0;
 	int i, err;
 
 	strscpy(buf, req, sizeof(buf));
 	strim(buf);
+	if (buf[0] == '!')
+		return cs_ndbquery(buf, out, n);
 	proto = buf;
 	host = strchr(proto, '!');
 	if (!host)
@@ -620,13 +825,36 @@ static int cs_lookup(const char *req, char *out, size_t n)
 	if (!strcmp(host, "localhost") || !strcmp(host, "loopback"))
 		host = "127.0.0.1";
 	{
+		struct ndb *db = NULL;
+		const char *h = host;
 		u8 a[16];
+		int i;
 
-		if (in4_pton(host, -1, a, -1, NULL) ||
-		    in6_pton(host, -1, a, -1, NULL)) {
-			snprintf(out, n, "/net/%s/clone %s!%u", proto, host, port);
-			return 0;
+		/* $attr, then names through ndb (a few hops at most) */
+		for (i = 0; i < 4; i++) {
+			const char *v;
+
+			if (in4_pton(h, -1, a, -1, NULL) ||
+			    in6_pton(h, -1, a, -1, NULL)) {
+				snprintf(out, n, "/net/%s/clone %s!%u", proto,
+					 h, port);
+				ndb_free(db);
+				return 0;
+			}
+			if (!db && !(db = ndb_load()))
+				break;
+			v = h[0] == '$' ? ndb_dollar(db, h + 1) : ndb_ip(db, h);
+			if (!v)
+				break;
+			h = v;
 		}
+		if (h[0] == '$') {
+			ndb_free(db);
+			return -ENOENT;
+		}
+		strscpy(hbuf, h, sizeof(hbuf));
+		host = hbuf;
+		ndb_free(db);
 	}
 	/* ask the kernel DNS resolver (needs a request-key helper) */
 	err = dns_query(current->nsproxy->net_ns, NULL, host, strlen(host),
@@ -675,8 +903,22 @@ static ssize_t cs_write(struct file *f, const char __user *buf, size_t n,
 static ssize_t cs_read(struct file *f, char __user *buf, size_t n, loff_t *pos)
 {
 	struct cs_state *cs = f->private_data;
+	size_t len = strlen(cs->answer), end;
+	char *nl;
 
-	return read_string(f, buf, n, pos, cs->answer);
+	/* one line per read, as from Plan 9's cs */
+	if (*pos >= len)
+		return 0;
+	nl = strchr(cs->answer + *pos, '\n');
+	end = nl ? nl - cs->answer : len;
+	if (end - *pos < n)
+		n = end - *pos;
+	if (copy_to_user(buf, cs->answer + *pos, n))
+		return -EFAULT;
+	*pos += n;
+	if (*pos == end && nl)
+		(*pos)++;
+	return n;
 }
 
 static const struct file_operations cs_fops = {

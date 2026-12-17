@@ -17,6 +17,12 @@
  * Tversion goes to the server once; later sessions are answered here.
  * A reader thread per channel passes each reply back to the session
  * that asked.  The mux lives until the server hangs up.
+ *
+ * fauth(2) is a session of its own, driven from here: Tauth, then the
+ * program's reads and writes of the descriptor it gets back become
+ * Tread and Twrite on the auth fid.  A mount that names that
+ * descriptor has its Tattach carry the auth fid, which the Linux 9P
+ * client cannot send itself.
  */
 #include <linux/kernel.h>
 #include <linux/module.h>
@@ -28,6 +34,7 @@
 #include <linux/vmalloc.h>
 #include <linux/completion.h>
 #include <linux/unaligned.h>
+#include <linux/anon_inodes.h>
 
 #include "plan9.h"
 
@@ -78,6 +85,7 @@ struct msess {
 	struct mutex	wlock;		/* writes to k */
 	u32		trunc[8];	/* fids just opened with OTRUNC */
 	int		ntrunc;
+	u32		afid;		/* for Tattach (server's numbering) */
 };
 
 static bool muxdebug;
@@ -443,6 +451,13 @@ static int mux_writer(void *arg)
 			ok = fix_fid(buf, n, 7, s->sid);
 			break;
 		case Tattach:
+			if (s->afid != NOFID && n >= 15 &&
+			    get_unaligned_le32(buf + 11) == NOFID) {
+				ok = fix_fid(buf, n, 7, s->sid);
+				put_unaligned_le32(s->afid, buf + 11);
+				break;
+			}
+			fallthrough;
 		case Twalk:
 			ok = fix_fid(buf, n, 7, s->sid) &&
 			     fix_fid(buf, n, 11, s->sid);
@@ -541,15 +556,15 @@ static struct mux *mux_get(struct file *chan)
 }
 
 /*
- * A new session on the channel @fd: returns a descriptor (close on
- * exec) for the 9P client's end.
+ * A new session on the channel @fd; *@theirs is the 9P client's end.
+ * Returns the session number.
  */
-int p9_mux_session(int fd)
+static int mux_session(int fd, u32 afid, struct file **theirs_out)
 {
 	struct file *chan, *ours, *theirs;
 	struct msess *s;
 	struct mux *mx;
-	int sid, err, ufd;
+	int sid, err;
 
 	chan = fget(fd);
 	if (!chan)
@@ -567,6 +582,7 @@ int p9_mux_session(int fd)
 		goto out_s;
 	s->mx = mx;
 	s->k = ours;
+	s->afid = afid;
 	memset(s->trunc, 0xff, sizeof(s->trunc));
 	mutex_init(&s->wlock);
 	err = -EMFILE;
@@ -582,19 +598,13 @@ int p9_mux_session(int fd)
 	spin_unlock(&mx->lock);
 	if (err)
 		goto out_files;
-	ufd = get_unused_fd_flags(O_CLOEXEC);
-	if (ufd < 0) {
-		err = ufd;
-		goto out_sess;
-	}
 	/* the writer owns s, ours and the caller's mux reference */
 	if (IS_ERR(kthread_run(mux_writer, s, "p9mux/%d", sid))) {
-		put_unused_fd(ufd);
 		err = -ENOMEM;
 		goto out_sess;
 	}
-	fd_install(ufd, theirs);
-	return ufd;
+	*theirs_out = theirs;
+	return sid;
 
 out_sess:
 	spin_lock(&mx->lock);
@@ -608,4 +618,240 @@ out_s:
 out_mux:
 	mux_put(mx);
 	return err;
+}
+
+/*
+ * A new session for a mount on the channel @fd, attaching with @afid
+ * (NOFID for none): returns a descriptor (close on exec) for the 9P
+ * client's end.
+ */
+int p9_mux_session(int fd, u32 afid)
+{
+	struct file *theirs;
+	int ufd, sid;
+
+	ufd = get_unused_fd_flags(O_CLOEXEC);
+	if (ufd < 0)
+		return ufd;
+	sid = mux_session(fd, afid, &theirs);
+	if (sid < 0) {
+		put_unused_fd(ufd);
+		return sid;
+	}
+	fd_install(ufd, theirs);
+	return ufd;
+}
+
+/* ---- fauth ---- */
+
+#define AUTH_IOUNIT	8192
+
+struct p9auth {
+	struct file	*sess;		/* our end of the auth session */
+	u32		afid;		/* the server's number for it */
+	struct mutex	lock;
+	u8		*buf;
+	char		err[128];	/* the last Rerror */
+};
+
+/* one request in a->buf (n bytes) and its reply; returns its size */
+static int auth_rpc(struct p9auth *a, int n)
+{
+	u8 type = a->buf[4];
+	int r;
+
+	put_unaligned_le32(n, a->buf);
+	put_unaligned_le16(1, a->buf + 5);
+	r = write_full(a->sess, a->buf, n);
+	if (r)
+		return r;
+	r = read_msg(a->sess, a->buf);
+	if (r < 0)
+		return r;
+	if (a->buf[4] == Rerror && r >= 9) {
+		int len = min_t(int, get_unaligned_le16(a->buf + 7), r - 9);
+
+		len = min_t(int, len, sizeof(a->err) - 1);
+		memcpy(a->err, a->buf + 9, len);
+		a->err[len] = 0;
+		return -EREMOTEIO;
+	}
+	return a->buf[4] == type + 1 ? r : -EPROTO;
+}
+
+static int put_str(u8 *p, const char *str)
+{
+	int len = strlen(str);
+
+	put_unaligned_le16(len, p);
+	memcpy(p + 2, str, len);
+	return 2 + len;
+}
+
+static ssize_t auth_read(struct file *f, char __user *ubuf, size_t n,
+			 loff_t *pos)
+{
+	struct p9auth *a = f->private_data;
+	ssize_t r;
+
+	n = min_t(size_t, n, AUTH_IOUNIT);
+	mutex_lock(&a->lock);
+	a->buf[4] = Tread;
+	put_unaligned_le32(a->afid & 0xffffff, a->buf + 7);
+	put_unaligned_le64(*pos, a->buf + 11);
+	put_unaligned_le32(n, a->buf + 19);
+	r = auth_rpc(a, 23);
+	if (r >= 11) {
+		u32 count = get_unaligned_le32(a->buf + 7);
+
+		r = min_t(u32, count, min_t(size_t, n, r - 11));
+		if (copy_to_user(ubuf, a->buf + 11, r))
+			r = -EFAULT;
+		else
+			*pos += r;
+	} else if (r >= 0) {
+		r = -EPROTO;
+	} else if (r == -EREMOTEIO) {
+		r = -EPERM;
+	}
+	mutex_unlock(&a->lock);
+	return r;
+}
+
+static ssize_t auth_write(struct file *f, const char __user *ubuf, size_t n,
+			  loff_t *pos)
+{
+	struct p9auth *a = f->private_data;
+	ssize_t r;
+
+	n = min_t(size_t, n, AUTH_IOUNIT);
+	mutex_lock(&a->lock);
+	a->buf[4] = Twrite;
+	put_unaligned_le32(a->afid & 0xffffff, a->buf + 7);
+	put_unaligned_le64(*pos, a->buf + 11);
+	put_unaligned_le32(n, a->buf + 19);
+	if (copy_from_user(a->buf + 23, ubuf, n)) {
+		mutex_unlock(&a->lock);
+		return -EFAULT;
+	}
+	r = auth_rpc(a, 23 + n);
+	if (r >= 11) {
+		r = min_t(u32, get_unaligned_le32(a->buf + 7), n);
+		*pos += r;
+	} else if (r >= 0) {
+		r = -EPROTO;
+	} else if (r == -EREMOTEIO) {
+		r = -EPERM;
+	}
+	mutex_unlock(&a->lock);
+	return r;
+}
+
+static int auth_release(struct inode *inode, struct file *f)
+{
+	struct p9auth *a = f->private_data;
+
+	a->buf[4] = Tclunk;
+	put_unaligned_le32(a->afid & 0xffffff, a->buf + 7);
+	auth_rpc(a, 11);
+	fput(a->sess);		/* ends the session's writer */
+	kvfree(a->buf);
+	kfree(a);
+	return 0;
+}
+
+static const struct file_operations auth_fops = {
+	.owner		= THIS_MODULE,
+	.read		= auth_read,
+	.write		= auth_write,
+	.release	= auth_release,
+	.llseek		= noop_llseek,
+};
+
+/*
+ * fauth: Tauth on the channel @fd as @uname for @aname.  Returns a
+ * descriptor for the auth file; on the server's Rerror, -EREMOTEIO
+ * with its message in @err.
+ */
+int p9_mux_auth(int fd, const char *uname, const char *aname, char *err,
+		size_t errlen)
+{
+	struct p9auth *a;
+	struct file *f;
+	int sid, n, r, ufd;
+
+	a = kzalloc(sizeof(*a), GFP_KERNEL);
+	if (!a)
+		return -ENOMEM;
+	a->buf = kvmalloc(AUTH_IOUNIT + 64, GFP_KERNEL);
+	if (!a->buf) {
+		kfree(a);
+		return -ENOMEM;
+	}
+	mutex_init(&a->lock);
+	sid = mux_session(fd, NOFID, &a->sess);
+	if (sid < 0) {
+		r = sid;
+		goto out_free;
+	}
+	a->afid = (u32)sid << 24;
+
+	/* Tversion (answered by the mux once the channel has one) */
+	a->buf[4] = Tversion;
+	put_unaligned_le32(AUTH_IOUNIT + 24, a->buf + 7);
+	n = 11 + put_str(a->buf + 11, "9P2000");
+	put_unaligned_le32(n, a->buf);
+	put_unaligned_le16(NOTAG, a->buf + 5);
+	r = write_full(a->sess, a->buf, n);
+	if (!r)
+		r = read_msg(a->sess, a->buf);
+	if (r < 0)
+		goto out_sess;
+
+	/* Tauth afid uname aname */
+	a->buf[4] = Tauth;
+	put_unaligned_le32(0, a->buf + 7);	/* the mux makes it a->afid */
+	n = 11 + put_str(a->buf + 11, uname);
+	n += put_str(a->buf + n, aname);
+	r = auth_rpc(a, n);
+	if (r < 0) {
+		if (r == -EREMOTEIO)
+			strscpy(err, a->err, errlen);
+		goto out_sess;
+	}
+
+	ufd = get_unused_fd_flags(O_CLOEXEC);
+	if (ufd < 0) {
+		r = ufd;
+		goto out_sess;
+	}
+	f = anon_inode_getfile("p9auth", &auth_fops, a, O_RDWR);
+	if (IS_ERR(f)) {
+		put_unused_fd(ufd);
+		r = PTR_ERR(f);
+		goto out_sess;
+	}
+	fd_install(ufd, f);
+	return ufd;
+
+out_sess:
+	fput(a->sess);
+out_free:
+	kvfree(a->buf);
+	kfree(a);
+	return r;
+}
+
+/* the auth fid behind a descriptor from fauth, or NOFID */
+u32 p9_mux_afid(int fd)
+{
+	struct file *f = fget(fd);
+	u32 afid = NOFID;
+
+	if (f) {
+		if (f->f_op == &auth_fops)
+			afid = ((struct p9auth *)f->private_data)->afid;
+		fput(f);
+	}
+	return afid;
 }

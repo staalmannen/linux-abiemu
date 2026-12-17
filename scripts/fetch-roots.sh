@@ -82,14 +82,19 @@ if want 9front && [ ! -e "$DEST/9front/bin/rc" ]; then
 			 read sum md5sum sha1sum tee xargs fmt strings file diff ed \
 			 walk tar gzip gunzip mk split look factor primes cal dd \
 			 clock colors acme stats ps rio plumber plumb wloc \
-			 exportfs srvfs srv; do
+			 exportfs srvfs srv hjfs tlsclient tlssrv aan; do
 			[ -e $N/amd64/bin/$b ] && cp $N/amd64/bin/$b $T/amd64/bin/
 		done
 		mkdir -p $T/amd64/bin/aux
 		cp $N/amd64/bin/aux/listen1 $T/amd64/bin/aux/ 2>/dev/null || true
+		mkdir -p $T/amd64/bin/ndb
+		cp $N/amd64/bin/ndb/csquery $N/amd64/bin/ndb/query \
+		   $T/amd64/bin/ndb/ 2>/dev/null || true
 		# factotum and a few clients of it
 		mkdir -p $T/amd64/bin/auth
-		for b in factotum userpasswd debug none; do
+		# and the auth server: keyfs, authsrv and their setup tools
+		for b in factotum userpasswd debug none keyfs authsrv \
+			 changeuser wrkey printnetkey status enable disable; do
 			[ -e $N/amd64/bin/auth/$b ] && cp $N/amd64/bin/auth/$b $T/amd64/bin/auth/
 		done
 		mkdir -p $T/sys/lib
