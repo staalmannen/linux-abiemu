@@ -237,6 +237,34 @@ FreeBSD's kernel condition variables are small wait queues in
 calls in a row (`thr_exit`: wake, then exit) re-enters itself with
 `ABI_F_REDO`.
 
+## BSD kqueue
+
+`bsd/kqueue.c` serves all three BSDs; a `struct bsd_kq_abi` per system
+gives the `struct kevent` layout (32, 40, 64 or 72 bytes; NetBSD's
+filter and flags are 32 bit and its filters count up from 0), the filter
+numbers and the timer units. A kqueue is an anonymous-inode file,
+pollable itself. Its knotes:
+
+* Descriptors (`EVFILT_READ`, `EVFILT_WRITE`) hold a reference to the
+  file and hang on its poll wait queues, as epoll does. A wakeup queues
+  the knote; `kevent()` then asks the file (`vfs_poll`, `FIONREAD` for
+  `data`, the listen backlog for listening sockets) whether it is ready.
+  Level-triggered knotes stay queued after being reported, `EV_CLEAR`
+  ones leave the queue until the next wakeup.
+* Regular files are always readable to `poll()`, and nothing tells
+  about file changes, so `EVFILT_READ` on a regular file (size minus
+  offset) and `EVFILT_VNODE` (size, times, link count, name and parent
+  compared with a snapshot) are checked again every 100 ms while
+  `kevent()` waits.
+* `EVFILT_TIMER` is an hrtimer that counts its expirations.
+* `EVFILT_SIGNAL` and `EVFILT_PROC` use the `signal_generate`,
+  `sched_process_exit`, `_fork` and `_exec` tracepoints. `signal_generate`
+  also sees signals that are ignored, which BSD counts too.
+
+The knote's file reference would keep a closed socket open, so
+`close`, `dup2`, `dup3`, `close_range` and `closefrom` first drop the
+knotes of the descriptors being closed (`bsd_kq_fdclose`), as BSD does.
+
 ## illumos libraries, threads and sockets
 
 `ld.so.1` maps each library with `mmapobj(fd, MMOBJ_INTERPRET, ...)`:

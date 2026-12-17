@@ -232,4 +232,26 @@ static inline u64 abi_bsd_mkdev(unsigned int major, unsigned int minor)
 	       ((u64)(minor & 0xff00) << 24) | (minor & 0xffff00ff);
 }
 
+
+/* kqueue (bsd/kqueue.c) */
+enum { KF_NONE, KF_READ, KF_WRITE, KF_VNODE, KF_PROC, KF_SIGNAL,
+       KF_TIMER, KF_USER };
+
+struct bsd_kq_abi {
+	u8	size;		/* sizeof(struct kevent) */
+	u8	wide;		/* NetBSD: u32 filter and flags, filters from 0 */
+	u8	timer_bits;	/* FreeBSD: NOTE_SECONDS etc. are bits */
+	u32	note_truncate;	/* OpenBSD: NOTE_TRUNCATE, else 0 */
+	/* filter type, indexed by -filter (or filter + 1 if wide) */
+	u8	filt[16];
+};
+
+long bsd_kq_create(unsigned int oflags);
+long bsd_kq_kevent(struct abi_ctx *ctx, const struct bsd_kq_abi *abi);
+void bsd_kq_fdclose(unsigned int lo, unsigned int hi);
+int bsd_kq_init(void);
+void bsd_kq_exit(void);
+long bsd_sys_close(struct abi_ctx *ctx);
+long bsd_sys_dup2(struct abi_ctx *ctx);
+
 #endif /* _ABIEMU_BSD_H */

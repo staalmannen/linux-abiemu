@@ -2,20 +2,24 @@
 # SPDX-License-Identifier: GPL-2.0
 """Download an OCI image from Docker Hub and unpack it as a root tree.
 
-usage: fetch-oci-rootfs.py [--layer-min BYTES] <repo> <tag> <arch> <outdir>
+usage: fetch-oci-rootfs.py [--layer-min BYTES] [--link-root DIR]
+                           <repo> <tag> <arch> <outdir>
 e.g.   fetch-oci-rootfs.py freebsd/freebsd-runtime 14.3 amd64 roots/freebsd
 
 --layer-min only unpacks layers of at least that size (handy for images
-that wrap a foreign root tree inside a Linux image).
+that wrap a foreign root tree inside a Linux image).  Absolute symbolic
+links are made relative, as if the image's root were DIR (--link-root,
+default the image's own root): /libexec/ld.elf_so in bsd/usr/libexec
+becomes ../../libexec/ld.elf_so with --link-root bsd.
 
 The FreeBSD project publishes its base system as OCI images, which is
 the easiest way to get a FreeBSD userland onto a Linux box.  Only the
-Python standard library and tar(1) are needed.
+Python standard library is needed.
 """
 import json
 import os
-import subprocess
 import sys
+import tarfile
 import tempfile
 import urllib.request
 
@@ -37,8 +41,14 @@ def get(url, headers, raw=False):
 def main():
     args = sys.argv[1:]
     layer_min = 0
-    if args[0] == "--layer-min":
-        layer_min = int(args[1])
+    link_root = ""
+    while args and args[0].startswith("--"):
+        if args[0] == "--layer-min":
+            layer_min = int(args[1])
+        elif args[0] == "--link-root":
+            link_root = args[1].strip("/")
+        else:
+            sys.exit(__doc__)
         args = args[2:]
     repo, tag, arch, out = args[:4]
     tok = get("https://auth.docker.io/token?service=registry.docker.io"
@@ -59,8 +69,23 @@ def main():
         with tempfile.NamedTemporaryFile() as f:
             f.write(blob)
             f.flush()
-            subprocess.run(["tar", "-xf", f.name, "-C", out,
-                            "--warning=no-unknown-keyword"], check=True)
+            unpack(f.name, out, link_root)
+
+
+def unpack(path, out, link_root=""):
+    """Unpack a layer.  Absolute symbolic links (/libexec/ld.elf_so) are
+    made relative, so that they point into the tree, not at the host's
+    files; anything that would land outside the tree is skipped."""
+    with tarfile.open(path) as tf:
+        for m in tf:
+            if m.issym() and m.linkname.startswith("/"):
+                target = os.path.join(link_root, m.linkname.lstrip("/"))
+                m.linkname = os.path.relpath(target or ".",
+                                             os.path.dirname(m.name) or ".")
+            try:
+                tf.extract(m, out, filter="data")
+            except (tarfile.FilterError, OSError) as e:
+                print("skipped %s: %s" % (m.name, e))
 
 
 if __name__ == "__main__":

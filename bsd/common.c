@@ -504,13 +504,14 @@ static int __init abi_bsd_init(void)
 	for (sig = 1; sig <= BSD_NSIG; sig++)
 		if (bsd_to_linux_sig[sig] <= BSD_NSIG)
 			linux_to_bsd_sig[bsd_to_linux_sig[sig]] = sig;
-	return 0;
+	return bsd_kq_init();
 }
 
 void abi_bsd_thread_exit(void);
 
 static void __exit abi_bsd_exit(void)
 {
+	bsd_kq_exit();
 	abi_bsd_thread_exit();
 }
 

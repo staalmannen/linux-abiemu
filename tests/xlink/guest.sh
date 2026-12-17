@@ -5,7 +5,7 @@ ip link set lo up 2>/dev/null || ifconfig lo 127.0.0.1 up 2>/dev/null
 for os in freebsd netbsd illumos; do
 	R=/roots/$os
 	mounted=
-	for prog in pthreads sockets; do
+	for prog in pthreads sockets kqueue; do
 		[ -e /t/$prog-$os ] || continue
 		if [ -z "$mounted" ]; then
 			mount -t devtmpfs dev $R/dev; mkdir -p $R/tmp; mounted=1

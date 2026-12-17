@@ -218,9 +218,56 @@ static long freebsd_sys_mkfifo(struct abi_ctx *ctx)
 			   S_IFIFO | (ctx->args[1] & 07777), 0);
 }
 
+/* kqueue: struct kevent is 64 bytes (32 before FreeBSD 12) */
+static const struct bsd_kq_abi freebsd_kq = {
+	.size = 64, .timer_bits = 1,
+	.filt = { [1] = KF_READ, [2] = KF_WRITE, [4] = KF_VNODE,
+		  [5] = KF_PROC, [6] = KF_SIGNAL, [7] = KF_TIMER,
+		  [11] = KF_USER },
+};
+static const struct bsd_kq_abi freebsd11_kq = {
+	.size = 32, .timer_bits = 1,
+	.filt = { [1] = KF_READ, [2] = KF_WRITE, [4] = KF_VNODE,
+		  [5] = KF_PROC, [6] = KF_SIGNAL, [7] = KF_TIMER,
+		  [11] = KF_USER },
+};
+
+static long freebsd_sys_kqueue(struct abi_ctx *ctx)
+{
+	return bsd_kq_create(0);
+}
+
+/* kqueuex(u_int flags): KQUEUE_CLOEXEC = 1 */
+static long freebsd_sys_kqueuex(struct abi_ctx *ctx)
+{
+	if (ctx->args[0] & ~3UL)
+		return -EINVAL;
+	return bsd_kq_create(ctx->args[0] & 1 ? O_CLOEXEC : 0);
+}
+
+static long freebsd_sys_kevent(struct abi_ctx *ctx)
+{
+	return bsd_kq_kevent(ctx, &freebsd_kq);
+}
+
+static long freebsd_sys_kevent11(struct abi_ctx *ctx)
+{
+	return bsd_kq_kevent(ctx, &freebsd11_kq);
+}
+
+/* close_range(lo, hi, flags) */
+static long freebsd_sys_close_range(struct abi_ctx *ctx)
+{
+	if (!(ctx->args[2] & 4))	/* CLOSE_RANGE_CLOEXEC */
+		bsd_kq_fdclose(ctx->args[0], ctx->args[1]);
+	return abi_native3(ctx, __NR_close_range, ctx->args[0], ctx->args[1],
+			   ctx->args[2]);
+}
+
 /* closefrom(int lowfd) */
 static long freebsd_sys_closefrom(struct abi_ctx *ctx)
 {
+	bsd_kq_fdclose(ctx->args[0], ~0U);
 	return abi_native3(ctx, __NR_close_range, ctx->args[0], ~0U, 0);
 }
 
@@ -593,11 +640,15 @@ const struct abi_sysent freebsd_sysent[] = {
 	S(pwrite)	= ABI_PASS("pwrite", 4, __NR_pwrite64),
 	S(open)		= ABI_EMUL("open", 3, bsd_sys_open),
 	S(openat)	= ABI_EMUL("openat", 4, bsd_sys_openat),
-	S(close)	= ABI_PASS("close", 1, __NR_close),
-	S(close_range)	= ABI_PASS("close_range", 3, __NR_close_range),
+	S(close)	= ABI_EMUL("close", 1, bsd_sys_close),
+	S(close_range)	= ABI_EMUL("close_range", 3, freebsd_sys_close_range),
+	S(kqueue)	= ABI_EMUL("kqueue", 0, freebsd_sys_kqueue),
+	S(kqueuex)	= ABI_EMUL("kqueuex", 1, freebsd_sys_kqueuex),
+	S(kevent)	= ABI_EMUL("kevent", 6, freebsd_sys_kevent),
+	S(freebsd11_kevent) = ABI_EMUL("freebsd11_kevent", 6, freebsd_sys_kevent11),
 	S(freebsd12_closefrom)	= ABI_EMUL("closefrom", 1, freebsd_sys_closefrom),
 	S(dup)		= ABI_PASS("dup", 1, __NR_dup),
-	S(dup2)		= ABI_PASS("dup2", 2, __NR_dup2),
+	S(dup2)		= ABI_EMUL("dup2", 2, bsd_sys_dup2),
 	S(freebsd10_pipe) = ABI_EMUL("pipe", 0, bsd_sys_pipe),
 	S(pipe2)	= ABI_EMUL("pipe2", 2, bsd_sys_pipe2),
 	S(fcntl)	= ABI_EMUL("fcntl", 3, freebsd_sys_fcntl),

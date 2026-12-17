@@ -10,5 +10,10 @@ after-term
 child done
 wait status 7
 killed status 143 (expect 143)
+PID: exited with status 3.
+pwait timeout status 124
+tail: one
+tail: two
+tail: three
 heredoc 2
 == done

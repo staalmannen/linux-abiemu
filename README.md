@@ -13,9 +13,9 @@ patches**. The old tree is kept in `legacy/` for reference.
 |-------------------|----------------------------------------|-----------------------------------------------|
 | `abiemu.ko`       | core: interception, exec, signals      | everything below                              |
 | `abi_bsd.ko`      | code shared by the BSDs                |                                               |
-| `abi_freebsd.ko`  | FreeBSD/amd64 ELF                      | FreeBSD 14.3 base system: `sh`, `ls`, `cp`, `dd`, `fetch`, `bsdtar`; libthr |
-| `abi_netbsd.ko`   | NetBSD/amd64 ELF                       | NetBSD 10.1 base system: `sh`, `ls`, `df`, `httpd`, `ftp`, `nc`, `xz -T2`; libpthread |
-| `abi_openbsd.ko`  | OpenBSD/amd64 ELF                      | raw system call test programs (incl. sockets, threads) |
+| `abi_freebsd.ko`  | FreeBSD/amd64 ELF                      | FreeBSD 14.3 base system: `sh`, `ls`, `cp`, `dd`, `fetch`, `bsdtar`, `pwait`; libthr, kqueue |
+| `abi_netbsd.ko`   | NetBSD/amd64 ELF                       | NetBSD 10.1 base system: `sh`, `ls`, `df`, `httpd`, `ftp`, `nc`, `xz -T2`, `tail -F`; libpthread, kqueue |
+| `abi_openbsd.ko`  | OpenBSD/amd64 ELF                      | raw system call test programs (incl. sockets, threads, kqueue) |
 | `abi_illumos.ko`  | illumos/amd64 ELF (OmniOS, SmartOS…)   | the real `ld.so.1`, `libc` and `libsocket`: pthreads, TCP/UDP/IPv6, fd passing; raw system call tests |
 | `abi_plan9.ko`    | Plan 9 (9front) amd64 a.out            | 9front's own `rc`, coreutils, `mk`, `ramfs`, `ps`, `kill`, `ns`, `clock`, `colors`, `acme` (typing works) |
 | `abi_p9net.ko`    | Plan 9 `/net` (`cs`, `tcp`, `udp`)     | dial/announce/listen from a Plan 9 a.out      |
@@ -114,7 +114,8 @@ default `glenda`), `$home` (`/usr/$user` if it exists) and `$sysname`
 
 FreeBSD's official `freebsd/freebsd-runtime` OCI image is a convenient
 source of a FreeBSD base system. `scripts/fetch-oci-rootfs.py` unpacks any
-OCI image with nothing but Python.
+OCI image with nothing but Python; absolute symbolic links in the image
+are made relative, so they point into the tree and not at the host.
 
 ## Booting a foreign system on a Linux kernel
 
@@ -159,15 +160,16 @@ make test KVER=6.17.0-42-generic        # needs qemu-system-x86_64 and busybox
 Each suite boots the kernel in QEMU with a busybox initramfs:
 
 * `rawsys`: libc-free programs for FreeBSD, NetBSD, OpenBSD and illumos,
-  including sockets and threads on the BSDs.
+  including sockets, threads and kqueue on the BSDs.
 * `plan9`: Plan 9 a.out programs covering the system calls, `/net` and
   `/dev/draw`. The last one also checks the frame buffer.
 * `9front`: 9front's own `rc`, tools, `ramfs` and `clock`.
 * `freebsd`, `netbsd`: a shell workload in a chroot of the real systems.
 * `bsdnet`: NetBSD's `httpd`, `ftp`, `nc` and FreeBSD's `fetch` over TCP.
 * `threads`: a pthreads program linked against FreeBSD's libthr,
-  NetBSD's libpthread and illumos' libc, and a sockets test linked
-  against illumos' libsocket (`tests/xlink`).
+  NetBSD's libpthread and illumos' libc, a sockets test linked
+  against illumos' libsocket, and a kqueue test linked against FreeBSD's
+  libc (`tests/xlink`).
 
 ## Status and limitations
 
@@ -182,6 +184,12 @@ Working (tested):
   variables, rwlocks, semaphores, waits), NetBSD LWPs (`_lwp_create`,
   park/unpark, `_lwp_wait`, `_lwp_ctl`, kernel semaphores, `__futex`),
   OpenBSD `__tfork`/`__threxit`/`futex`.
+* BSD kqueue: `EVFILT_READ`/`WRITE` on pipes, sockets, terminals and
+  regular files, `EVFILT_VNODE`, `EVFILT_TIMER`, `EVFILT_USER`,
+  `EVFILT_SIGNAL` (counted even when ignored), `EVFILT_PROC`
+  (`NOTE_EXIT` with the status, `NOTE_FORK`, `NOTE_EXEC`); `EV_CLEAR`,
+  `EV_ONESHOT`, `EV_DISPATCH`, `EV_RECEIPT`, `EV_DISABLE`; FreeBSD's
+  `pwait` and NetBSD's `tail -F` use it.
 * illumos: `mmapobj` (how `ld.so.1` maps libraries), fast traps
   (`int $0xd2`: `gethrtime`, `gettimeofday`), LWPs (`lwp_create` held
   until `lwp_continue`, park/unpark, `lwp_wait`), the kernel side of
@@ -207,7 +215,11 @@ Not done yet (roughly in order of importance):
 * illumos: doors, `/proc`, event ports, `lwp_sema_*` and `lwp_rwlock`
   (process-shared semaphores and rwlocks), `lwp_suspend` of a running
   LWP; untested beyond libc (no illumos commands to try).
-* BSD `kqueue`, process-shared (`pshared`) thread objects, `SO_NOSIGPIPE`.
+* BSD kqueue: `EVFILT_AIO`, `EVFILT_FS`, `EVFILT_EMPTY`, OpenBSD's
+  `EVFILT_DEVICE`/`EXCEPT`, `NOTE_TRACK`; files and vnodes are checked
+  every 100 ms rather than notified; a kqueue is shared with a forked child
+  instead of left behind.
+* BSD process-shared (`pshared`) thread objects, `SO_NOSIGPIPE`.
 * Plan 9 `#` device paths; `/proc` has no `mem`, `regs`, `segment`,
   `text` or `wait` (so no debugging with `acid`); notes posted through
   `/proc` arrive as the nearest Linux signal, so arbitrary note strings are

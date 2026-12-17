@@ -9,7 +9,7 @@ FB = $(ROOTS)/freebsd
 NB = $(ROOTS)/netbsd
 IL = $(ROOTS)/illumos
 
-PROGS = $(if $(wildcard $(FB)/lib/libthr.so.3),pthreads-freebsd) \
+PROGS = $(if $(wildcard $(FB)/lib/libthr.so.3),pthreads-freebsd kqueue-freebsd) \
 	$(if $(wildcard $(NB)/usr/lib/libpthread.so.1),pthreads-netbsd) \
 	$(if $(wildcard $(IL)/lib/amd64/libc.so.1),pthreads-illumos sockets-illumos)
 
@@ -20,6 +20,13 @@ pthreads-freebsd: pthreads.c start-freebsd.S
 	$(CC) -c start-freebsd.S -o start-freebsd.o
 	ld -o $@ -no-pie --dynamic-linker=/libexec/ld-elf.so.1 \
 	   start-freebsd.o $@.o $(FB)/lib/libthr.so.3 $(FB)/lib/libc.so.7
+	printf '\011' | dd of=$@ bs=1 seek=7 conv=notrunc status=none
+
+kqueue-freebsd: kqueue.c start-freebsd.S
+	$(CC) $(CFLAGS) -DOS_FREEBSD -c kqueue.c -o $@.o
+	$(CC) -c start-freebsd.S -o start-freebsd.o
+	ld -o $@ -no-pie --dynamic-linker=/libexec/ld-elf.so.1 \
+	   start-freebsd.o $@.o $(FB)/lib/libc.so.7
 	printf '\011' | dd of=$@ bs=1 seek=7 conv=notrunc status=none
 
 pthreads-netbsd: pthreads.c start-netbsd.S

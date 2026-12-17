@@ -3,3 +3,4 @@ pthreads-netbsd
 *.o
 pthreads-illumos
 sockets-illumos
+kqueue-freebsd

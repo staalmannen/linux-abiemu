@@ -45,7 +45,7 @@ fi
 if want netbsd && [ ! -d "$DEST/netbsd/bin" ]; then
 	echo "== NetBSD 10.1"
 	TMP=$(mktemp -d)
-	python3 "$FETCH" --layer-min 50000000 madworx/netbsd 10.1 amd64 "$TMP"
+	python3 "$FETCH" --layer-min 50000000 --link-root bsd madworx/netbsd 10.1 amd64 "$TMP"
 	N=$TMP/bsd
 	T=$DEST/netbsd
 	mkdir -p $T/usr/bin $T/usr/lib $T/dev $T/tmp
