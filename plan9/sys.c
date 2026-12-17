@@ -263,7 +263,7 @@ static long p9_write_post(struct abi_ctx *ctx, long ret)
 {
 	if (ret == 0 && ctx->args[2] && p9_errsave_pending())
 		return -EIO;
-	return ret;
+	return p9_mlock_write_post(ctx, ret);
 }
 
 static long p9_sys_pwrite(struct abi_ctx *ctx)

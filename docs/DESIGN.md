@@ -48,6 +48,10 @@ registers. Each table entry is either:
   * calls `abi_native()` to have Linux run a (different) native call,
     optionally with a `post` routine that converts the result.
 
+A personality's `decode` may also start a native call of its own before
+the real one (the Plan 9 `noswap` above); its `post` then sets
+`ABI_F_REDO`, and the foreign call is decoded again from the start.
+
 Structures that need converting before a native call are written to a
 *stack gap* below the user stack pointer (and its red zone), because
 native calls only accept user pointers.
@@ -193,6 +197,21 @@ program's handler, or kills it as before.
   `bind`/`mount` lines (`9p` mounts become `mount`, known file systems get
   their Plan 9 device letter). As in Plan 9, `fd` and `ns` return one line
   per `read`.
+  `ctl` takes `kill`, `stop`, `start`, and the two messages factotum
+  sends to protect its keys. `private` makes the process not dumpable:
+  `ptrace` and `/proc/N/mem` then need `CAP_SYS_PTRACE`, there is no core
+  dump, and this is kept across `fork` as on Plan 9. `noswap` is
+  `mlockall(MCL_CURRENT|MCL_FUTURE|MCL_ONFAULT)`, which only the process
+  can call: the Plan 9 personality's `decode` makes the call on its behalf
+  at its next system call and then runs that call again (`ABI_F_REDO`).
+  When a process asks for itself, the result of the `mlockall` is the
+  result of its `write` to `ctl`. Linux drops memory locks on `fork` and
+  Plan 9 does not, so a child of a locked process is locked the same way
+  at its first system call. `MCL_ONFAULT` locks pages as they are touched;
+  populating them at once would fill the 4 GB heap reservation of a
+  process that shares memory. Linux still counts that whole reservation
+  against `RLIMIT_MEMLOCK`, so without root (or a large enough limit)
+  `noswap` fails and factotum says it cannot turn off swapping.
 * `/dev/consctl` `rawon` switches the terminal to raw mode, or, for the
   keyboard device of `abi_p9draw`, tells it to stop line editing.
 * `/fd/N` opens are a `dup`.

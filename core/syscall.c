@@ -174,6 +174,8 @@ void abi_sys_enter(void *data, struct pt_regs *regs, long id)
 	}
 
 	ret = p->decode(ctx);
+	if (ctx->state == ABI_ST_NATIVE)
+		return;		/* decode runs a native call first, see @decode */
 	if (ret)
 		goto done;
 

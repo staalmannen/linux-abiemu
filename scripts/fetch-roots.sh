@@ -84,6 +84,11 @@ if want 9front && [ ! -e "$DEST/9front/bin/rc" ]; then
 			 clock colors acme stats ps rio plumber plumb wloc; do
 			[ -e $N/amd64/bin/$b ] && cp $N/amd64/bin/$b $T/amd64/bin/
 		done
+		# factotum and a few clients of it
+		mkdir -p $T/amd64/bin/auth
+		for b in factotum userpasswd debug none; do
+			[ -e $N/amd64/bin/auth/$b ] && cp $N/amd64/bin/auth/$b $T/amd64/bin/auth/
+		done
 		mkdir -p $T/sys/lib
 		cp -a $N/sys/lib/plumb $T/sys/lib/
 	fi
@@ -105,6 +110,7 @@ if want 9front && [ ! -e "$DEST/9front/bin/rc" ]; then
 		n=$(basename $f)
 		[ -e $T/bin/$n ] || ln -s ..${f#$T} $T/bin/$n
 	done
+	[ -d $T/amd64/bin/auth ] && { [ -e $T/bin/auth ] || ln -s ../amd64/bin/auth $T/bin/auth; }
 	rm -rf "$TMP"
 fi
 if want illumos && [ ! -e "$DEST/illumos/lib/amd64/ld.so.1" ]; then

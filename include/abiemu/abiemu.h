@@ -101,7 +101,9 @@ struct abi_ctx {
 
 /**
  * struct abi_personality - description of a foreign ABI
- * @decode:      extract system call number and arguments into the ctx
+ * @decode:      extract system call number and arguments into the ctx;
+ *               it may instead start a native call of its own first
+ *               (abi_native), whose @post sets ABI_F_REDO
  * @set_result:  store a Linux style result using the foreign convention
  * @fork_child:  fix up the registers of a freshly forked child (atomic)
  * @probe_elf:   return > 0 if the ELF image belongs to this personality;

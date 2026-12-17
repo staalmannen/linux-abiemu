@@ -193,6 +193,8 @@ static int p9_decode(struct abi_ctx *ctx)
 
 	ctx->nr = ctx->regs->bp;
 	p9_errsave_take(NULL, 0);
+	if (p9_mlock_prologue(ctx))
+		return 0;	/* mlockall() first, then this call again */
 	if (ctx->nr < ARRAY_SIZE(p9_argtypes))
 		types = p9_argtypes[ctx->nr];
 	for (i = 0; i < 6; i++) {
@@ -246,6 +248,7 @@ static void p9_fork_task(struct abi_ctx *parent, struct task_struct *child)
 {
 	if (parent->priv[5])
 		p9_mem_fork_task(child);
+	p9_mlock_fork(child);
 	p9_rfork_child(parent, child);
 }
 

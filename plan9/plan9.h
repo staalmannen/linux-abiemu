@@ -40,7 +40,13 @@ struct p9_task {
 	unsigned long	note_ureg;	/* Plan 9 Ureg handed to the handler */
 	unsigned int	notify_idx;	/* notify(): signals done so far */
 	unsigned long	notify_fn;
+	unsigned int	mlock;		/* P9_MLOCK_*: "noswap" to carry out */
+	long		mlock_ret;	/* result of the write that asked */
 };
+
+/* p9_task.mlock */
+#define P9_MLOCK_ASKED	1	/* lock memory before the next call */
+#define P9_MLOCK_REPORT	2	/* lock memory; the result is mlock_ret */
 
 extern const struct abi_sysent plan9_sysent[];
 extern const unsigned int plan9_nsysent;
@@ -49,6 +55,11 @@ struct p9_task *p9_task(void);
 long p9_error(struct abi_ctx *ctx, const char *msg);
 const char *p9_errno_str(long err, char *buf);
 void p9_exitmsg_put(pid_t pid, const char *msg);
+
+/* proc.c: the "private" and "noswap" ctl messages */
+bool p9_mlock_prologue(struct abi_ctx *ctx);
+long p9_mlock_write_post(struct abi_ctx *ctx, long ret);
+void p9_mlock_fork(struct task_struct *child);
 
 /* errstr.c */
 bool p9_errsave_take(char *buf, size_t n);

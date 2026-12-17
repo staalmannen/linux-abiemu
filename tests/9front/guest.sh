@@ -120,5 +120,47 @@ if [ -e /t/uiput ] && [ -x $R/bin/plumber ] && [ -x $R/bin/rio ]; then
 	[ $fail = 0 ] || { echo "--- plumb log"; cat /tmp/plumb.log; cat $G/edit.msg; echo; }
 	killall rio plumber cat 2>/dev/null
 fi
+
+# factotum: keys, a client of it, /srv, and the "private" and "noswap"
+# it asks of /proc.  A second factotum with -p (no protection) is the
+# control.  peek -x keeps CAP_SYS_PTRACE away from them, so that only
+# dumpability decides whether peek may open their memory.
+if [ -x $R/bin/auth/factotum ] && [ -e /t/peek ]; then
+	G=$R/usr/glenda
+	printf '%s\n' 'auth/factotum -n -s factotum' \
+		'auth/factotum -n -p -s factotum.open -m /mnt/keys' \
+		"echo 'key proto=pass service=test user=glenda !password=secret' > /mnt/factotum/ctl" \
+		'cat /mnt/factotum/ctl' > $G/fa1.rc
+	printf '%s\n' 'mount -b /srv/factotum /mnt' \
+		"auth/userpasswd 'proto=pass service=test'" \
+		"echo 'delkey service=test' > /mnt/factotum/ctl" \
+		"auth/userpasswd 'proto=pass service=test' </dev/null >[2]/dev/null || echo gone" \
+		> $G/fa2.rc
+	echo 0 > /proc/sys/kernel/yama/ptrace_scope 2>/dev/null
+	MODDIR=/mod /t/peek -x sh /t/abiemu-chroot plan9 $R /bin/rc \
+		/usr/glenda/fa1.rc > /tmp/fa.log 2>&1
+	MODDIR=/mod sh /t/abiemu-chroot plan9 $R /bin/rc /usr/glenda/fa2.rc \
+		>> /tmp/fa.log 2>&1
+	for p in /proc/[0-9]*; do
+		[ "$(cat $p/comm 2>/dev/null)" = factotum ] || continue
+		echo "$(tr '\0' ' ' < $p/cmdline): peek=$(/t/peek ${p#/proc/})" \
+			"$(grep VmLck $p/status | tr -s ' \t' ' ')" >> /tmp/fa.log
+	done
+	ls -l $R/srv/factotum >> /tmp/fa.log 2>&1
+	ok=1
+	for want in '^key proto=pass service=test user=glenda !password?$' \
+		    '^secret$' '^gone$' \
+		    '^auth/factotum -n -s factotum : peek=private VmLck: [1-9]' \
+		    '^auth/factotum -n -p .*: peek=readable VmLck: 0 kB' \
+		    '^-rw-rw-rw- .*/srv/factotum'; do
+		grep -q -- "$want" /tmp/fa.log || { echo "MISSING: factotum $want"; ok=0; }
+	done
+	if [ $ok = 1 ]; then
+		echo "# factotum: keys, userpasswd, /srv, private and noswap"
+	else
+		fail=1; echo "--- factotum log"; cat /tmp/fa.log
+	fi
+	killall factotum 2>/dev/null
+fi
 dmesg | grep -E "abiemu: plan9|traps:|BUG|Oops|WARNING"
 [ $fail = 0 ] && echo "RESULT 9front: PASS" || echo "RESULT 9front: FAIL"

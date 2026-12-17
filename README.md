@@ -110,6 +110,15 @@ one with acme as the editor). `abiemu-chroot` sets `$user` (`P9USER`,
 default `glenda`), `$home` (`/usr/$user` if it exists) and `$sysname`
 (`P9SYSNAME`, default the host name).
 
+factotum works as well: `auth/factotum` (with `-s factotum` it posts
+`/srv/factotum` for other sessions) holds keys, and clients such as
+`auth/userpasswd` get them through its `rpc` file. Its `private` and
+`noswap` requests are carried out: no debugger can read the process
+(Linux: not dumpable), and its memory is locked in RAM (`mlockall`; as
+non-root this needs a large `RLIMIT_MEMLOCK`, see DESIGN.md).
+Authenticating to other machines (`p9any`, `dp9ik`) needs an auth server
+and has not been tried.
+
 ![rio with acme, clock and rc](docs/9front-rio.png)
 
 FreeBSD's official `freebsd/freebsd-runtime` OCI image is a convenient
@@ -208,13 +217,14 @@ Working (tested):
   `#|` pipes), `mount` of 9P servers (via the Linux 9P client,
   `trans=fd`, one channel mounted any number of times), the `#c` files, `/dev/consctl` (`rawon`/`rawoff`), `/fd/N`,
   `/srv` (posting channels, as `ramfs -S` and acme do), `/proc` (`status`,
-  `args`, `note`, `notepg`, `ctl`, `fd`, `ns`: enough for `ps`, `kill`
-  and `ns`), `/net`, `/dev/draw` with windows (screens, stacking,
+  `args`, `note`, `notepg`, `ctl` with `private` and `noswap`, `fd`,
+  `ns`: enough for `ps`, `kill` and `ns`), `/net`, `/dev/draw` with windows (screens, stacking,
   backing store), a pointer, mouse and keyboard.
 * 9front's rio with acme, clock and rc in its windows, driven by mouse
   and keyboard; the plumber, with acme opening plumbed and button 3
   clicked files; file servers' own error strings (`unrecognized wctl
-  command`), and creating files in union directories (`bind -c`).
+  command`), and creating files in union directories (`bind -c`);
+  factotum, with `auth/userpasswd` as a client and `/srv/factotum`.
 
 Not done yet (roughly in order of importance):
 * illumos: doors, `/proc`, event ports, `lwp_sema_*` and `lwp_rwlock`
@@ -230,8 +240,9 @@ Not done yet (roughly in order of importance):
   `text` or `wait` (so no debugging with `acid`); notes posted through
   `/proc` arrive as the nearest Linux signal, so arbitrary note strings are
   lost; Plan 9 i386 binaries (`int $64`, as in Glendix's samples).
-* Plan 9: factotum and `exportfs` are untested; mothra (the browser in
-  the default plumbing rules) is not in the test root.
+* Plan 9: `exportfs` and authentication with an auth server (`p9any`,
+  `dp9ik`, `cpu`) are untested; mothra (the browser in the default
+  plumbing rules) is not in the test root.
 * `/dev/draw`: arcs; line end styles.
 * Other architectures, 32-bit binaries.
 
