@@ -75,7 +75,15 @@ if [ "$OS" = plan9 ]; then
 	for f in bintime time pid ppid user hostowner sysname cputime osversion consctl; do
 		ln -sf p9$f "$ROOT/dev/$f"
 	done
-	echo "${USER:-glenda}" > "$ROOT/env/user"
+	# rc variables: the value, list elements NUL separated, no newline
+	u=${P9USER:-glenda}
+	printf '%s' "$u" > "$ROOT/env/user"
+	if [ -d "$ROOT/usr/$u" ]; then
+		printf '%s' "/usr/$u" > "$ROOT/env/home"
+	else
+		printf '/' > "$ROOT/env/home"
+	fi
+	printf '%s' "${P9SYSNAME:-$(hostname 2>/dev/null || echo plan9)}" > "$ROOT/env/sysname"
 	# as Plan 9's boot does: the local time zone for date(1) and ctime(2)
 	[ -e "$ROOT/env/timezone" ] || [ ! -e "$ROOT/adm/timezone/local" ] ||
 		cp "$ROOT/adm/timezone/local" "$ROOT/env/timezone"

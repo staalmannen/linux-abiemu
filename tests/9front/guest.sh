@@ -55,15 +55,157 @@ if [ -e /t/uiput ] && [ -x $R/bin/rio ]; then
 	uiput press 3 sleep 300 release 3 sleep 300
 	echo "m 450 50" > /dev/p9mouse; sleep 0.3
 	uiput press 3 sleep 200 move 300 120 sleep 300 release 3 sleep 2500 \
-		type 'echo swept >/tmp/new.txt' key enter
+		type 'echo swept >/tmp/new.txt; echo bad >/dev/wctl >[2]/tmp/wctl.txt; read -c 59 /dev/wctl >>/tmp/wctl.txt' key enter
 	sleep 2
 	if grep -q swept $R/tmp/new.txt 2>/dev/null; then
 		echo "# rio made a new window from its menu"
 	else
 		echo "MISSING: rio menu New"; fail=1
 	fi
+	# rio's own error string, and a read shorter than its reply
+	sleep 1
+	if grep -q "unrecognized wctl command" $R/tmp/wctl.txt 2>/dev/null &&
+	   grep -q " current" $R/tmp/wctl.txt; then
+		echo "# rio wctl errors and short reads as on Plan 9"
+	else
+		echo "MISSING: rio wctl"; cat $R/tmp/wctl.txt; fail=1
+	fi
 	[ $fail = 0 ] || { echo "--- rio log"; cat /tmp/rio.log; ps -o pid,comm | grep -E "acme|rio|rc|clock"; }
 	killall rio 2>/dev/null
+fi
+# the plumber: started before rio, files plumbed to acme from outside
+# and by button 3 inside acme
+if [ -e /t/uiput ] && [ -x $R/bin/plumber ] && [ -x $R/bin/rio ]; then
+	sleep 1
+	G=$R/usr/glenda
+	echo /usr/glenda/lib/plumbing > $G/notes
+	rm -f $G/edit.msg
+	# acme lists its directory: an empty one keeps the layout fixed
+	rm -rf $G/acmedir; mkdir -p $G/acmedir
+	printf '%s\n' plumber \
+		"rio -i 'window -r 20 20 1000 700 -cd /usr/glenda/acmedir acme'" \
+		> $G/start.rc
+	printf '%s\n' 'mount /srv/plumb.glenda.* /mnt/plumb' \
+		'cat /mnt/plumb/edit > /usr/glenda/edit.msg' > $G/listen.rc
+	printf '%s\n' 'mount /srv/plumb.glenda.* /mnt/plumb' \
+		'plumb /usr/glenda/notes' > $G/send.rc
+	(MODDIR=/mod sh /t/abiemu-chroot -g plan9 $R /bin/rc /usr/glenda/start.rc \
+		>/tmp/plumb.log 2>&1 &)
+	sleep 8
+	(MODDIR=/mod sh /t/abiemu-chroot plan9 $R /bin/rc /usr/glenda/listen.rc \
+		>>/tmp/plumb.log 2>&1 &)
+	sleep 1
+	MODDIR=/mod sh /t/abiemu-chroot plan9 $R /bin/rc /usr/glenda/send.rc \
+		>>/tmp/plumb.log 2>&1
+	sleep 2
+	# acme opened notes: its body line /usr/glenda/lib/plumbing is
+	# at 720,102; button 3 there plumbs it from acme
+	echo "m 720 102" > /dev/p9mouse; sleep 0.3
+	uiput click 3
+	sleep 3
+	# messages end without a newline: the first's data runs into the
+	# second's first line, its source
+	if grep -q "^/usr/glenda/notes" $G/edit.msg 2>/dev/null; then
+		echo "# plumb sent a file to the edit port"
+	else
+		echo "MISSING: plumb to edit port"; fail=1
+	fi
+	if grep -q "^/usr/glenda/notesacme$" $G/edit.msg 2>/dev/null &&
+	   grep -q "^/usr/glenda/lib/plumbing" $G/edit.msg; then
+		echo "# acme plumbed a file name clicked with button 3"
+	else
+		echo "MISSING: acme button 3 plumbing"; fail=1
+	fi
+	s=$(cat /sys/class/graphics/fb0/stride)
+	# the new window's tag: "/usr/glenda/lib/plumbing Del Snarf | Look"
+	tag=$(dd if=/dev/fb0 bs=$s skip=113 count=14 2>/dev/null | md5sum)
+	body=$(dd if=/dev/fb0 bs=$s skip=600 count=14 2>/dev/null | md5sum)
+	[ "$tag" != "$body" ] || { echo "MISSING: acme window for the plumbed file"; fail=1; }
+	[ $fail = 0 ] || { echo "--- plumb log"; cat /tmp/plumb.log; cat $G/edit.msg; echo; }
+	killall rio plumber cat 2>/dev/null
+fi
+
+# factotum: keys, a client of it, /srv, and the "private" and "noswap"
+# it asks of /proc.  A second factotum with -p (no protection) is the
+# control.  peek -x keeps CAP_SYS_PTRACE away from them, so that only
+# dumpability decides whether peek may open their memory.
+if [ -x $R/bin/auth/factotum ] && [ -e /t/peek ]; then
+	G=$R/usr/glenda
+	printf '%s\n' 'auth/factotum -n -s factotum' \
+		'auth/factotum -n -p -s factotum.open -m /mnt/keys' \
+		"echo 'key proto=pass service=test user=glenda !password=secret' > /mnt/factotum/ctl" \
+		'cat /mnt/factotum/ctl' > $G/fa1.rc
+	printf '%s\n' 'mount -b /srv/factotum /mnt' \
+		"auth/userpasswd 'proto=pass service=test'" \
+		"echo 'delkey service=test' > /mnt/factotum/ctl" \
+		"auth/userpasswd 'proto=pass service=test' </dev/null >[2]/dev/null || echo gone" \
+		> $G/fa2.rc
+	echo 0 > /proc/sys/kernel/yama/ptrace_scope 2>/dev/null
+	MODDIR=/mod /t/peek -x sh /t/abiemu-chroot plan9 $R /bin/rc \
+		/usr/glenda/fa1.rc > /tmp/fa.log 2>&1
+	MODDIR=/mod sh /t/abiemu-chroot plan9 $R /bin/rc /usr/glenda/fa2.rc \
+		>> /tmp/fa.log 2>&1
+	for p in /proc/[0-9]*; do
+		[ "$(cat $p/comm 2>/dev/null)" = factotum ] || continue
+		echo "$(tr '\0' ' ' < $p/cmdline): peek=$(/t/peek ${p#/proc/})" \
+			"$(grep VmLck $p/status | tr -s ' \t' ' ')" >> /tmp/fa.log
+	done
+	ls -l $R/srv/factotum >> /tmp/fa.log 2>&1
+	ok=1
+	for want in '^key proto=pass service=test user=glenda !password?$' \
+		    '^secret$' '^gone$' \
+		    '^auth/factotum -n -s factotum : peek=private VmLck: [1-9]' \
+		    '^auth/factotum -n -p .*: peek=readable VmLck: 0 kB' \
+		    '^-rw-rw-rw- .*/srv/factotum'; do
+		grep -q -- "$want" /tmp/fa.log || { echo "MISSING: factotum $want"; ok=0; }
+	done
+	if [ $ok = 1 ]; then
+		echo "# factotum: keys, userpasswd, /srv, private and noswap"
+	else
+		fail=1; echo "--- factotum log"; cat /tmp/fa.log
+	fi
+	killall factotum 2>/dev/null
+fi
+
+# exportfs: through a pipe (srvfs) and over TCP (listen1 runs it for
+# each call; srv dials and posts the connection; mount).  No auth server.
+if [ -x $R/bin/exportfs ] && [ -x $R/bin/aux/listen1 ]; then
+	G=$R/usr/glenda
+	ip link set lo up 2>/dev/null || ifconfig lo 127.0.0.1 up
+	rm -rf $G/share; mkdir -p $G/share
+	echo hello from exportfs > $G/share/greeting
+	cat > $G/ex.rc <<'EOF'
+srvfs share /usr/glenda/share
+mount /srv/share /n
+cat /n/greeting
+echo written through srvfs > /n/new
+unmount /n
+aux/listen1 -q -t 'tcp!*!17007' /bin/exportfs -r /usr/glenda/share &
+sleep 1
+srv -q 'tcp!127.0.0.1!17007' netshare
+mount /srv/netshare /n
+ls /n
+cat /n/new
+echo written over tcp > /n/tcp
+rm /n/new
+unmount /n
+EOF
+	timeout 60 env MODDIR=/mod sh /t/abiemu-chroot plan9 $R /bin/rc \
+		/usr/glenda/ex.rc > /tmp/ex.log 2>&1
+	ok=1
+	for want in '^hello from exportfs$' '^written through srvfs$' \
+		    '^/n/greeting$' '^/n/new$'; do
+		grep -q -- "$want" /tmp/ex.log || { echo "MISSING: exportfs $want"; ok=0; }
+	done
+	[ "$(cat $G/share/tcp 2>/dev/null)" = "written over tcp" ] ||
+		{ echo "MISSING: exportfs write over tcp"; ok=0; }
+	[ ! -e $G/share/new ] || { echo "MISSING: exportfs remove over tcp"; ok=0; }
+	if [ $ok = 1 ]; then
+		echo "# exportfs: srvfs, and listen1 + srv + mount over TCP"
+	else
+		fail=1; echo "--- exportfs log"; cat /tmp/ex.log
+	fi
+	killall listen1 exportfs 2>/dev/null
 fi
 dmesg | grep -E "abiemu: plan9|traps:|BUG|Oops|WARNING"
 [ $fail = 0 ] && echo "RESULT 9front: PASS" || echo "RESULT 9front: FAIL"

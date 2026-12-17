@@ -121,14 +121,41 @@ static long openbsd_sys_fcntl(struct abi_ctx *ctx)
 	return bsd_sys_fcntl(ctx);
 }
 
+/* kqueue: struct kevent is 32 bytes */
+static const struct bsd_kq_abi openbsd_kq = {
+	.size = 32, .note_truncate = 0x80,
+	.filt = { [1] = KF_READ, [2] = KF_WRITE, [4] = KF_VNODE,
+		  [5] = KF_PROC, [6] = KF_SIGNAL, [7] = KF_TIMER,
+		  [10] = KF_USER },
+};
+
+static long openbsd_sys_kqueue(struct abi_ctx *ctx)
+{
+	return bsd_kq_create(0);
+}
+
+static long openbsd_sys_kqueue1(struct abi_ctx *ctx)
+{
+	return bsd_kq_create(abi_flags_to_linux(abi_bsd_ops(ctx)->oflags,
+						ctx->args[0]));
+}
+
+static long openbsd_sys_kevent(struct abi_ctx *ctx)
+{
+	return bsd_kq_kevent(ctx, &openbsd_kq);
+}
+
 static long openbsd_sys_dup3(struct abi_ctx *ctx)
 {
+	if (ctx->args[0] != ctx->args[1])
+		bsd_kq_fdclose(ctx->args[1], ctx->args[1]);
 	return abi_native3(ctx, __NR_dup3, ctx->args[0], ctx->args[1],
 			   (ctx->args[2] & 0x10000) ? O_CLOEXEC : 0);
 }
 
 static long openbsd_sys_closefrom(struct abi_ctx *ctx)
 {
+	bsd_kq_fdclose(ctx->args[0], ~0U);
 	return abi_native3(ctx, __NR_close_range, ctx->args[0], ~0U, 0);
 }
 
@@ -502,10 +529,13 @@ const struct abi_sysent openbsd_sysent[] = {
 	S(pwrite)	= ABI_PASS("pwrite", 4, __NR_pwrite64),
 	S(open)		= ABI_EMUL("open", 3, bsd_sys_open),
 	S(openat)	= ABI_EMUL("openat", 4, bsd_sys_openat),
-	S(close)	= ABI_PASS("close", 1, __NR_close),
+	S(close)	= ABI_EMUL("close", 1, bsd_sys_close),
+	S(kqueue)	= ABI_EMUL("kqueue", 0, openbsd_sys_kqueue),
+	S(kqueue1)	= ABI_EMUL("kqueue1", 1, openbsd_sys_kqueue1),
+	S(kevent)	= ABI_EMUL("kevent", 6, openbsd_sys_kevent),
 	S(closefrom)	= ABI_EMUL("closefrom", 1, openbsd_sys_closefrom),
 	S(dup)		= ABI_PASS("dup", 1, __NR_dup),
-	S(dup2)		= ABI_PASS("dup2", 2, __NR_dup2),
+	S(dup2)		= ABI_EMUL("dup2", 2, bsd_sys_dup2),
 	S(dup3)		= ABI_EMUL("dup3", 3, openbsd_sys_dup3),
 	S(pipe)		= ABI_EMUL("pipe", 1, openbsd_sys_pipe),
 	S(pipe2)	= ABI_EMUL("pipe2", 2, bsd_sys_pipe2),

@@ -48,6 +48,10 @@ registers. Each table entry is either:
   * calls `abi_native()` to have Linux run a (different) native call,
     optionally with a `post` routine that converts the result.
 
+A personality's `decode` may also start a native call of its own before
+the real one (the Plan 9 `noswap` above); its `post` then sets
+`ABI_F_REDO`, and the foreign call is decoded again from the start.
+
 Structures that need converting before a native call are written to a
 *stack gap* below the user stack pointer (and its red zone), because
 native calls only accept user pointers.
@@ -117,7 +121,14 @@ program's handler, or kills it as before.
 
 * Calls: number in `%rbp`, arguments in 8-byte slots above the return
   address.
-* Errors: the error string is per task; `errstr` swaps it.
+* Errors: the error string is per task; `errstr` swaps it. A 9P
+  server's own error text (`Rerror`) is kept: a kprobe on
+  `p9_errstr2errno` (`plan9/errstr.c`) saves the string for the calling
+  task, and the failing system call reports it instead of the errno
+  Linux made of it (anything Linux does not know becomes `ESERVERFAULT`).
+  Linux's netfs layer returns 0 instead of the error for a rejected
+  unbuffered write; a write of nonzero length that returns 0 with a saved
+  string is turned back into that error.
 * `exits` messages are kept in a table until the parent's `await` picks
   them up, because Linux only passes an exit code.
 * `rfork` maps to `clone`/`unshare` (`RFNAMEG` = `CLONE_NEWNS`,
@@ -133,6 +144,11 @@ program's handler, or kills it as before.
   ordinary forked process that inherits it (`plan9/mem.c`). Plan 9 `brk`
   then only moves a marker inside the reservation; a later fork without
   `RFMEM` gives its child a private copy.
+* `rendezvous` only meets processes of the same rendezvous group. The
+  group is kept per process (by tgid) across fork and exec, and `RFREND`
+  makes a new one. Without groups, two copies of exportfs, whose slave
+  procs wait on the address of their `Proc` (the same in both), handed
+  requests to each other's slaves.
 * `int` and `long` are 32 bit on Plan 9 amd64, so the upper half of their
   stack slots is garbage: a table of argument types per call says which
   ones to extend.
@@ -159,7 +175,10 @@ program's handler, or kills it as before.
   writer per session, tags remapped through a table and fids given the
   session number in their top byte. `Tversion` goes to the server once;
   later ones are answered locally, as is the `wstat` Linux sends after
-  an `OTRUNC` open, which Plan 9 servers refuse.
+  an `OTRUNC` open, which Plan 9 servers refuse. An `Rread` with more
+  data than its `Tread` asked for (rio's `wctl` always sends 72 bytes)
+  is cut to the count, as Plan 9's mount driver does; Linux's 9P client
+  would drop the whole connection.
 * A read of a 9P file is one `Tread` (`p9_client_read_once`, found with
   `kallsyms_lookup_name`): Linux's netfs layer would read again after a
   short read, and a short read is how rio's `/dev/cons` returns a line.
@@ -183,12 +202,32 @@ program's handler, or kills it as before.
   `bind`/`mount` lines (`9p` mounts become `mount`, known file systems get
   their Plan 9 device letter). As in Plan 9, `fd` and `ns` return one line
   per `read`.
+  `ctl` takes `kill`, `stop`, `start`, and the two messages factotum
+  sends to protect its keys. `private` makes the process not dumpable:
+  `ptrace` and `/proc/N/mem` then need `CAP_SYS_PTRACE`, there is no core
+  dump, and this is kept across `fork` as on Plan 9. `noswap` is
+  `mlockall(MCL_CURRENT|MCL_FUTURE|MCL_ONFAULT)`, which only the process
+  can call: the Plan 9 personality's `decode` makes the call on its behalf
+  at its next system call and then runs that call again (`ABI_F_REDO`).
+  When a process asks for itself, the result of the `mlockall` is the
+  result of its `write` to `ctl`. Linux drops memory locks on `fork` and
+  Plan 9 does not, so a child of a locked process is locked the same way
+  at its first system call. `MCL_ONFAULT` locks pages as they are touched;
+  populating them at once would fill the 4 GB heap reservation of a
+  process that shares memory. Linux still counts that whole reservation
+  against `RLIMIT_MEMLOCK`, so without root (or a large enough limit)
+  `noswap` fails and factotum says it cannot turn off swapping.
 * `/dev/consctl` `rawon` switches the terminal to raw mode, or, for the
   keyboard device of `abi_p9draw`, tells it to stop line editing.
 * `/fd/N` opens are a `dup`.
 
 `/net` (`abi_p9net`) and `/dev/draw` (`abi_p9draw`) are file systems
-mounted inside the Plan 9 tree. `/dev/draw` keeps all images as
+mounted inside the Plan 9 tree. A connection's `data` file has
+`read_iter`, `write_iter` and `poll`, honours `O_NONBLOCK`, and has no
+`f_pos` lock (like a socket), so that Linux's 9P client can mount it
+(`srv tcp!host!port name`, then `mount`) and a proc can write to it
+while another proc sharing the descriptor is blocked reading it, as
+exportfs and its slaves do. `/dev/draw` keeps all images as
 premultiplied ARGB, converts at load and read time, and copies the screen
 to the frame buffer on `v` (flush) through `fbdev` writes.
 
@@ -226,6 +265,53 @@ FreeBSD's kernel condition variables are small wait queues in
 `bsd/thread.c` and `netbsd/thread.c`. A call that needs several native
 calls in a row (`thr_exit`: wake, then exit) re-enters itself with
 `ABI_F_REDO`.
+
+Process-shared objects need the same object to be found from every
+process, whatever address each has it at. `abi_shared_key()` names an
+address by what is under it: for a shared mapping the file (shared
+anonymous memory is a shmem file too) and the offset in it, otherwise
+the process's mm and the address. The futex calls are shared Linux
+futexes, which Linux already finds by page. The kernel condition
+variables are sequence numbers in a fixed table indexed by a hash of
+that name: nothing is allocated, and two conditions that hash alike only
+see each other's wakeups, which a condition variable allows.
+
+FreeBSD's libthr keeps a process-shared mutex, condition variable,
+rwlock or barrier on a page of its own, found with `UMTX_OP_SHM`: the
+page is a shmem file registered under the object's name (`CREAT`,
+`LOOKUP` return a descriptor for it, `DESTROY` drops it, `ALIVE` reports
+a mapped page whose registration is gone). NetBSD's `sem_init(pshared)`
+stores the kernel semaphore id itself in the shared `sem_t`, so the id is
+returned with the marker (`'p' << 24 | id << 1 | 1`) that tells it from a
+pointer.
+
+## BSD kqueue
+
+`bsd/kqueue.c` serves all three BSDs; a `struct bsd_kq_abi` per system
+gives the `struct kevent` layout (32, 40, 64 or 72 bytes; NetBSD's
+filter and flags are 32 bit and its filters count up from 0), the filter
+numbers and the timer units. A kqueue is an anonymous-inode file,
+pollable itself. Its knotes:
+
+* Descriptors (`EVFILT_READ`, `EVFILT_WRITE`) hold a reference to the
+  file and hang on its poll wait queues, as epoll does. A wakeup queues
+  the knote; `kevent()` then asks the file (`vfs_poll`, `FIONREAD` for
+  `data`, the listen backlog for listening sockets) whether it is ready.
+  Level-triggered knotes stay queued after being reported, `EV_CLEAR`
+  ones leave the queue until the next wakeup.
+* Regular files are always readable to `poll()`, and nothing tells
+  about file changes, so `EVFILT_READ` on a regular file (size minus
+  offset) and `EVFILT_VNODE` (size, times, link count, name and parent
+  compared with a snapshot) are checked again every 100 ms while
+  `kevent()` waits.
+* `EVFILT_TIMER` is an hrtimer that counts its expirations.
+* `EVFILT_SIGNAL` and `EVFILT_PROC` use the `signal_generate`,
+  `sched_process_exit`, `_fork` and `_exec` tracepoints. `signal_generate`
+  also sees signals that are ignored, which BSD counts too.
+
+The knote's file reference would keep a closed socket open, so
+`close`, `dup2`, `dup3`, `close_range` and `closefrom` first drop the
+knotes of the descriptors being closed (`bsd_kq_fdclose`), as BSD does.
 
 ## illumos libraries, threads and sockets
 

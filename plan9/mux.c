@@ -48,6 +48,7 @@ struct mtag {
 	u8	sid;
 	u16	otag;
 	u32	flushof;	/* Tflush: the tag it flushes, + 1 */
+	u32	rcount;		/* Tread: the count asked for */
 };
 
 struct msess;
@@ -287,7 +288,7 @@ static int tag_alloc(struct mux *mx, int sid, u16 otag)
 	for (i = 0; i < NOTAG; i++) {
 		t = (mx->tnext + i) % NOTAG;
 		if (!mx->tags[t].used) {
-			mx->tags[t] = (struct mtag){ 1, sid, otag, 0 };
+			mx->tags[t] = (struct mtag){ 1, sid, otag, 0, U32_MAX };
 			mx->tnext = t + 1;
 			spin_unlock(&mx->lock);
 			return t;
@@ -350,6 +351,18 @@ static int mux_reader(void *arg)
 		wake_up(&mx->tagwait);
 		if (!s)
 			continue;
+		/*
+		 * A server may answer a Tread with more than was asked for
+		 * (rio does, for wctl).  Plan 9's mount driver cuts the
+		 * data to the count; Linux's 9P client drops the whole
+		 * connection.  Cut it here.
+		 */
+		if (buf[4] == Rread && n >= 11 &&
+		    get_unaligned_le32(buf + 7) > mt.rcount) {
+			put_unaligned_le32(mt.rcount, buf + 7);
+			n = 11 + mt.rcount;
+			put_unaligned_le32(n, buf);
+		}
 		put_unaligned_le16(mt.otag, buf + 5);
 		trace("<-", sid, buf, n);
 		sess_send(s, buf, n);
@@ -457,6 +470,8 @@ static int mux_writer(void *arg)
 			break;
 		if (ot >= 0)
 			mx->tags[t].flushof = ot + 1;
+		if (buf[4] == Tread && n >= 23)
+			mx->tags[t].rcount = get_unaligned_le32(buf + 19);
 		put_unaligned_le16(t, buf + 5);
 		mutex_lock(&mx->wlock);
 		n = write_full(mx->chan, buf, n);

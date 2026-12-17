@@ -192,6 +192,9 @@ static int p9_decode(struct abi_ctx *ctx)
 	int i;
 
 	ctx->nr = ctx->regs->bp;
+	p9_errsave_take(NULL, 0);
+	if (p9_mlock_prologue(ctx))
+		return 0;	/* mlockall() first, then this call again */
 	if (ctx->nr < ARRAY_SIZE(p9_argtypes))
 		types = p9_argtypes[ctx->nr];
 	for (i = 0; i < 6; i++) {
@@ -215,7 +218,8 @@ static void p9_set_result(struct abi_ctx *ctx, long ret)
 		if (!(ctx->flags & P9_F_ERRSET)) {
 			struct p9_task *t = p9_task();
 
-			if (t)
+			/* a 9P server's own error string beats the errno */
+			if (t && !p9_errsave_take(t->errstr, sizeof(t->errstr)))
 				strscpy(t->errstr, p9_errno_str(ret, buf),
 					sizeof(t->errstr));
 		}
@@ -244,6 +248,7 @@ static void p9_fork_task(struct abi_ctx *parent, struct task_struct *child)
 {
 	if (parent->priv[5])
 		p9_mem_fork_task(child);
+	p9_mlock_fork(child);
 	p9_rfork_child(parent, child);
 }
 
@@ -418,6 +423,7 @@ static int __init abi_plan9_init(void)
 	err = abi_register_personality(&plan9_personality);
 	if (err)
 		goto err_union;
+	p9_errsave_init();
 	return 0;
 err_union:
 	p9_union_exit();
@@ -433,11 +439,13 @@ err_cons:
 static void __exit abi_plan9_exit(void)
 {
 	abi_unregister_personality(&plan9_personality);
+	p9_errsave_exit();
 	p9_union_exit();
 	p9_proc_exit();
 	p9_srv_exit();
 	p9_devcons_exit();
 	p9_exitmsg_flush();
+	p9_rgroup_exit();
 }
 
 module_init(abi_plan9_init);

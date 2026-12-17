@@ -29,6 +29,8 @@
 #include <uapi/linux/mount.h>
 #include <asm/unistd.h>
 
+#include <linux/xarray.h>
+
 #include "plan9.h"
 
 /*
@@ -254,8 +256,21 @@ static long p9_sys_pread(struct abi_ctx *ctx)
 			   ctx->args[2], ctx->args[3]);
 }
 
+/*
+ * Linux's netfs layer (6.x) loses the error of an unbuffered write
+ * to a 9P file: the write returns 0 instead.  A server's Rerror was
+ * seen though (errstr.c), so report it as Plan 9 would.
+ */
+static long p9_write_post(struct abi_ctx *ctx, long ret)
+{
+	if (ret == 0 && ctx->args[2] && p9_errsave_pending())
+		return -EIO;
+	return p9_mlock_write_post(ctx, ret);
+}
+
 static long p9_sys_pwrite(struct abi_ctx *ctx)
 {
+	ctx->post = p9_write_post;
 	if ((long)ctx->args[3] == -1)
 		return abi_native3(ctx, __NR_write, ctx->args[0], ctx->args[1],
 				   ctx->args[2]);
@@ -496,6 +511,44 @@ static long p9_sys_fauth(struct abi_ctx *ctx)
  */
 #define P9_FORK_NOTEG	1
 #define P9_FORK_NOWAIT	2
+#define P9_FORK_REND	4
+
+/*
+ * Rendezvous groups.  rendezvous() only meets processes of the same
+ * group: two programs that use the same tags (two copies of exportfs,
+ * whose slave procs wait on the address of their Proc) must not meet.
+ * A group is kept across fork and exec; RFREND makes a new one.  The
+ * group of each process is kept by tgid; group 0, the first, has no
+ * entry.  An entry is set or cleared at every Plan 9 fork, so one left
+ * behind by a dead process is replaced when its pid is used again.
+ */
+static DEFINE_XARRAY(p9_rgroups);
+static atomic_t p9_rgroup_next = ATOMIC_INIT(0);
+
+static u32 p9_rgroup(struct task_struct *t)
+{
+	void *e = xa_load(&p9_rgroups, task_tgid_nr(t));
+
+	return e ? xa_to_value(e) : 0;
+}
+
+static void p9_rgroup_set(struct task_struct *t, u32 grp, gfp_t gfp)
+{
+	if (grp)
+		xa_store(&p9_rgroups, task_tgid_nr(t), xa_mk_value(grp), gfp);
+	else
+		xa_erase(&p9_rgroups, task_tgid_nr(t));
+}
+
+static u32 p9_rgroup_new(void)
+{
+	return (atomic_inc_return(&p9_rgroup_next) & 0x7fffffff) ?: 1;
+}
+
+void p9_rgroup_exit(void)
+{
+	xa_destroy(&p9_rgroups);
+}
 
 typedef long (*p9_syscall_t)(const struct pt_regs *);
 static p9_syscall_t p9_setpgid;
@@ -532,6 +585,8 @@ void p9_rfork_child(struct abi_ctx *parent, struct task_struct *child)
 		p9_setpgid_call(task_tgid_vnr(child));
 	if (parent->priv[4] & P9_FORK_NOWAIT)
 		p9_orphan(child);
+	p9_rgroup_set(child, parent->priv[4] & P9_FORK_REND ? p9_rgroup_new() :
+			     p9_rgroup(current), GFP_ATOMIC);
 }
 
 /* rfork(int flags) */
@@ -549,6 +604,8 @@ static long p9_sys_rfork(struct abi_ctx *ctx)
 		/* change the current process */
 		if (flags & RFNOTEG)
 			p9_setpgid_call(0);
+		if (flags & RFREND)
+			p9_rgroup_set(current, p9_rgroup_new(), GFP_KERNEL);
 		if (flags & (RFNAMEG | RFCNAMEG))
 			cf |= CLONE_NEWNS;
 		if (flags & RFFDG)
@@ -560,7 +617,8 @@ static long p9_sys_rfork(struct abi_ctx *ctx)
 		return abi_native1(ctx, __NR_unshare, cf);
 	}
 	ctx->priv[4] = (flags & RFNOTEG ? P9_FORK_NOTEG : 0) |
-		       (flags & RFNOWAIT ? P9_FORK_NOWAIT : 0);
+		       (flags & RFNOWAIT ? P9_FORK_NOWAIT : 0) |
+		       (flags & RFREND ? P9_FORK_REND : 0);
 
 	/* RFMEM: share data and heap, but not the stack (see mem.c) */
 	ctx->priv[5] = 0;
@@ -767,11 +825,12 @@ static long p9_sys_nsec(struct abi_ctx *ctx)
 }
 
 /*
- * Synchronisation: rendezvous() and the semaphores, between all Plan 9
- * processes of the system (rendezvous groups are not separated).
+ * Synchronisation: rendezvous() within a rendezvous group (above), and
+ * the semaphores, which are memory addresses.
  */
 struct p9_rv {
 	struct hlist_node	node;
+	u32			grp;
 	unsigned long		tag;
 	unsigned long		val;
 	unsigned long		other;
@@ -786,12 +845,13 @@ static DECLARE_WAIT_QUEUE_HEAD(p9_rv_wq);
 static long p9_sys_rendezvous(struct abi_ctx *ctx)
 {
 	unsigned long tag = ctx->args[0], val = ctx->args[1];
-	struct p9_rv *r, me = { .tag = tag, .val = val };
+	u32 grp = p9_rgroup(current);
+	struct p9_rv *r, me = { .grp = grp, .tag = tag, .val = val };
 	long ret;
 
 	spin_lock(&p9_rv_lock);
-	hash_for_each_possible(p9_rvs, r, node, tag) {
-		if (r->tag == tag && !r->done) {
+	hash_for_each_possible(p9_rvs, r, node, tag ^ grp) {
+		if (r->tag == tag && r->grp == grp && !r->done) {
 			hash_del(&r->node);
 			r->other = val;
 			r->done = true;
@@ -800,7 +860,7 @@ static long p9_sys_rendezvous(struct abi_ctx *ctx)
 			return r->val;
 		}
 	}
-	hash_add(p9_rvs, &me.node, tag);
+	hash_add(p9_rvs, &me.node, tag ^ grp);
 	spin_unlock(&p9_rv_lock);
 
 	ret = wait_event_interruptible(p9_rv_wq, READ_ONCE(me.done));

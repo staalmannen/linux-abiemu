@@ -238,10 +238,46 @@ static long netbsd_sys_ftruncate(struct abi_ctx *ctx)
 	return abi_native2(ctx, __NR_ftruncate, ctx->args[0], ctx->args[2]);
 }
 
+/* kqueue: struct kevent is 72 bytes (40 before NetBSD 10) */
+static const struct bsd_kq_abi netbsd_kq = {
+	.size = 72, .wide = 1,
+	.filt = { [1] = KF_READ, [2] = KF_WRITE, [4] = KF_VNODE,
+		  [5] = KF_PROC, [6] = KF_SIGNAL, [7] = KF_TIMER,
+		  [9] = KF_USER },
+};
+static const struct bsd_kq_abi netbsd50_kq = {
+	.size = 40, .wide = 1,
+	.filt = { [1] = KF_READ, [2] = KF_WRITE, [4] = KF_VNODE,
+		  [5] = KF_PROC, [6] = KF_SIGNAL, [7] = KF_TIMER,
+		  [9] = KF_USER },
+};
+
+static long netbsd_sys_kqueue(struct abi_ctx *ctx)
+{
+	return bsd_kq_create(0);
+}
+
+static long netbsd_sys_kqueue1(struct abi_ctx *ctx)
+{
+	return bsd_kq_create(abi_flags_to_linux(abi_bsd_ops(ctx)->oflags,
+						ctx->args[0]));
+}
+
+static long netbsd_sys_kevent(struct abi_ctx *ctx)
+{
+	return bsd_kq_kevent(ctx, &netbsd_kq);
+}
+
+static long netbsd_sys_kevent50(struct abi_ctx *ctx)
+{
+	return bsd_kq_kevent(ctx, &netbsd50_kq);
+}
+
 static long netbsd_sys_fcntl(struct abi_ctx *ctx)
 {
 	switch ((int)ctx->args[1]) {
 	case 10:	/* F_CLOSEM */
+		bsd_kq_fdclose(ctx->args[0], ~0U);
 		return abi_native3(ctx, __NR_close_range, ctx->args[0], ~0U, 0);
 	case 13:	/* F_GETNOSIGPIPE */
 		return 0;
@@ -570,9 +606,13 @@ const struct abi_sysent netbsd_sysent[] = {
 	S(pwrite)	= ABI_EMUL("pwrite", 5, netbsd_sys_pwrite),
 	S(open)		= ABI_EMUL("open", 3, bsd_sys_open),
 	S(openat)	= ABI_EMUL("openat", 4, bsd_sys_openat),
-	S(close)	= ABI_PASS("close", 1, __NR_close),
+	S(close)	= ABI_EMUL("close", 1, bsd_sys_close),
+	S(kqueue)	= ABI_EMUL("kqueue", 0, netbsd_sys_kqueue),
+	S(kqueue1)	= ABI_EMUL("kqueue1", 1, netbsd_sys_kqueue1),
+	S(__kevent100)	= ABI_EMUL("kevent", 6, netbsd_sys_kevent),
+	S(compat_100___kevent50) = ABI_EMUL("kevent50", 6, netbsd_sys_kevent50),
 	S(dup)		= ABI_PASS("dup", 1, __NR_dup),
-	S(dup2)		= ABI_PASS("dup2", 2, __NR_dup2),
+	S(dup2)		= ABI_EMUL("dup2", 2, bsd_sys_dup2),
 	S(__dup3100)	= ABI_EMUL("dup3", 3, netbsd_sys_dup3),
 	S(pipe)		= ABI_EMUL("pipe", 0, bsd_sys_pipe),
 	S(pipe2)	= ABI_EMUL("pipe2", 2, bsd_sys_pipe2),

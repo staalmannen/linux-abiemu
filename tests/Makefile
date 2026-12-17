@@ -34,7 +34,7 @@ run-9front:
 	@if [ -d roots/9front/bin ]; then \
 		KMODS="netfs 9pnet 9pnet_fd 9p" APPEND=vga=0x318 ./run-qemu.sh \
 			-r 9front=roots/9front 9front/guest.sh 9front/workload.rc \
-			9front/expected.txt ../scripts/abiemu-chroot tools/uiput | \
+			9front/expected.txt ../scripts/abiemu-chroot tools/uiput tools/peek | \
 			grep -a -E '^(RESULT|MISSING|\[)'; \
 	else echo "RESULT 9front: SKIP (no roots/9front)"; fi
 
@@ -46,7 +46,8 @@ run-bsdnet:
 	else echo "RESULT bsdnet: SKIP (needs roots/freebsd and roots/netbsd)"; fi
 
 # POSIX threads (and illumos sockets) with each system's own libraries
-XL_PROGS = xlink/pthreads-freebsd xlink/pthreads-netbsd xlink/pthreads-illumos \
+XL_PROGS = xlink/pthreads-freebsd xlink/kqueue-freebsd xlink/pshared-freebsd \
+	xlink/pthreads-netbsd xlink/pshared-netbsd xlink/pthreads-illumos \
 	xlink/sockets-illumos
 run-threads:
 	@$(MAKE) -s -C xlink

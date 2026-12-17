@@ -13,9 +13,9 @@ patches**. The old tree is kept in `legacy/` for reference.
 |-------------------|----------------------------------------|-----------------------------------------------|
 | `abiemu.ko`       | core: interception, exec, signals      | everything below                              |
 | `abi_bsd.ko`      | code shared by the BSDs                |                                               |
-| `abi_freebsd.ko`  | FreeBSD/amd64 ELF                      | FreeBSD 14.3 base system: `sh`, `ls`, `cp`, `dd`, `fetch`, `bsdtar`; libthr |
-| `abi_netbsd.ko`   | NetBSD/amd64 ELF                       | NetBSD 10.1 base system: `sh`, `ls`, `df`, `httpd`, `ftp`, `nc`, `xz -T2`; libpthread |
-| `abi_openbsd.ko`  | OpenBSD/amd64 ELF                      | raw system call test programs (incl. sockets, threads) |
+| `abi_freebsd.ko`  | FreeBSD/amd64 ELF                      | FreeBSD 14.3 base system: `sh`, `ls`, `cp`, `dd`, `fetch`, `bsdtar`, `pwait`; libthr, kqueue |
+| `abi_netbsd.ko`   | NetBSD/amd64 ELF                       | NetBSD 10.1 base system: `sh`, `ls`, `df`, `httpd`, `ftp`, `nc`, `xz -T2`, `tail -F`; libpthread, kqueue |
+| `abi_openbsd.ko`  | OpenBSD/amd64 ELF                      | raw system call test programs (incl. sockets, threads, kqueue) |
 | `abi_illumos.ko`  | illumos/amd64 ELF (OmniOS, SmartOS…)   | the real `ld.so.1`, `libc` and `libsocket`: pthreads, TCP/UDP/IPv6, fd passing; raw system call tests |
 | `abi_plan9.ko`    | Plan 9 (9front) amd64 a.out            | 9front's own `rc`, coreutils, `mk`, `ramfs`, `ps`, `kill`, `ns`, `clock`, `colors`, `acme` (typing works) |
 | `abi_p9net.ko`    | Plan 9 `/net` (`cs`, `tcp`, `udp`)     | dial/announce/listen from a Plan 9 a.out      |
@@ -95,11 +95,47 @@ started in windows (acme, clock, …) get their own `/dev/draw` window,
 and `/dev/snarf` and the button 2 menu work. Start windows at once with
 `rio -i 'window -r 0 0 640 480 acme'`.
 
+The plumber works too. Start it before rio, so that rio and everything
+started in it share the plumber's `/mnt/plumb`; acme then opens files
+clicked with button 3 and files sent with `plumb`. A script like this,
+run with `abiemu-chroot -g plan9 ROOT /bin/rc /usr/glenda/start.rc`:
+
+```
+plumber
+rio -i 'window -r 0 0 1000 700 acme'
+```
+
+The rules are read from `$home/lib/plumbing` (`fetch-roots.sh` writes
+one with acme as the editor). `abiemu-chroot` sets `$user` (`P9USER`,
+default `glenda`), `$home` (`/usr/$user` if it exists) and `$sysname`
+(`P9SYSNAME`, default the host name).
+
+exportfs serves a directory tree over a pipe or the network, without
+an auth server: `srvfs name dir` posts `/srv/name` for `mount`, and
+
+```
+aux/listen1 -t 'tcp!*!17007' /bin/exportfs -r /usr/glenda/share &
+srv 'tcp!127.0.0.1!17007' share
+mount /srv/share /n
+```
+
+does the same over TCP (any Plan 9 or 9P client can connect).
+
+factotum works as well: `auth/factotum` (with `-s factotum` it posts
+`/srv/factotum` for other sessions) holds keys, and clients such as
+`auth/userpasswd` get them through its `rpc` file. Its `private` and
+`noswap` requests are carried out: no debugger can read the process
+(Linux: not dumpable), and its memory is locked in RAM (`mlockall`; as
+non-root this needs a large `RLIMIT_MEMLOCK`, see DESIGN.md).
+Authenticating to other machines (`p9any`, `dp9ik`) needs an auth server
+and has not been tried.
+
 ![rio with acme, clock and rc](docs/9front-rio.png)
 
 FreeBSD's official `freebsd/freebsd-runtime` OCI image is a convenient
 source of a FreeBSD base system. `scripts/fetch-oci-rootfs.py` unpacks any
-OCI image with nothing but Python.
+OCI image with nothing but Python; absolute symbolic links in the image
+are made relative, so they point into the tree and not at the host.
 
 ## Booting a foreign system on a Linux kernel
 
@@ -144,15 +180,17 @@ make test KVER=6.17.0-42-generic        # needs qemu-system-x86_64 and busybox
 Each suite boots the kernel in QEMU with a busybox initramfs:
 
 * `rawsys`: libc-free programs for FreeBSD, NetBSD, OpenBSD and illumos,
-  including sockets and threads on the BSDs.
+  including sockets, threads and kqueue on the BSDs.
 * `plan9`: Plan 9 a.out programs covering the system calls, `/net` and
   `/dev/draw`. The last one also checks the frame buffer.
 * `9front`: 9front's own `rc`, tools, `ramfs` and `clock`.
 * `freebsd`, `netbsd`: a shell workload in a chroot of the real systems.
 * `bsdnet`: NetBSD's `httpd`, `ftp`, `nc` and FreeBSD's `fetch` over TCP.
 * `threads`: a pthreads program linked against FreeBSD's libthr,
-  NetBSD's libpthread and illumos' libc, and a sockets test linked
-  against illumos' libsocket (`tests/xlink`).
+  NetBSD's libpthread and illumos' libc, a sockets test linked
+  against illumos' libsocket, and a kqueue test linked against FreeBSD's
+  libc, and a process-shared objects test for FreeBSD and NetBSD
+  (`tests/xlink`).
 
 ## Status and limitations
 
@@ -167,6 +205,16 @@ Working (tested):
   variables, rwlocks, semaphores, waits), NetBSD LWPs (`_lwp_create`,
   park/unpark, `_lwp_wait`, `_lwp_ctl`, kernel semaphores, `__futex`),
   OpenBSD `__tfork`/`__threxit`/`futex`.
+* BSD process-shared thread objects: FreeBSD's shared mutexes, condition
+  variables, barriers, rwlocks and semaphores (`UMTX_OP_SHM`), NetBSD's
+  shared semaphores (the only kind its libpthread has; OpenBSD's has
+  none).
+* BSD kqueue: `EVFILT_READ`/`WRITE` on pipes, sockets, terminals and
+  regular files, `EVFILT_VNODE`, `EVFILT_TIMER`, `EVFILT_USER`,
+  `EVFILT_SIGNAL` (counted even when ignored), `EVFILT_PROC`
+  (`NOTE_EXIT` with the status, `NOTE_FORK`, `NOTE_EXEC`); `EV_CLEAR`,
+  `EV_ONESHOT`, `EV_DISPATCH`, `EV_RECEIPT`, `EV_DISABLE`; FreeBSD's
+  `pwait` and NetBSD's `tail -F` use it.
 * illumos: `mmapobj` (how `ld.so.1` maps libraries), fast traps
   (`int $0xd2`: `gethrtime`, `gettimeofday`), LWPs (`lwp_create` held
   until `lwp_continue`, park/unpark, `lwp_wait`), the kernel side of
@@ -180,23 +228,33 @@ Working (tested):
   `#|` pipes), `mount` of 9P servers (via the Linux 9P client,
   `trans=fd`, one channel mounted any number of times), the `#c` files, `/dev/consctl` (`rawon`/`rawoff`), `/fd/N`,
   `/srv` (posting channels, as `ramfs -S` and acme do), `/proc` (`status`,
-  `args`, `note`, `notepg`, `ctl`, `fd`, `ns`: enough for `ps`, `kill`
-  and `ns`), `/net`, `/dev/draw` with windows (screens, stacking,
+  `args`, `note`, `notepg`, `ctl` with `private` and `noswap`, `fd`,
+  `ns`: enough for `ps`, `kill` and `ns`), `/net`, `/dev/draw` with windows (screens, stacking,
   backing store), a pointer, mouse and keyboard.
 * 9front's rio with acme, clock and rc in its windows, driven by mouse
-  and keyboard.
+  and keyboard; the plumber, with acme opening plumbed and button 3
+  clicked files; file servers' own error strings (`unrecognized wctl
+  command`), and creating files in union directories (`bind -c`);
+  factotum, with `auth/userpasswd` as a client and `/srv/factotum`;
+  exportfs through `srvfs` and over TCP (`aux/listen1`, `srv`, `mount`).
 
 Not done yet (roughly in order of importance):
 * illumos: doors, `/proc`, event ports, `lwp_sema_*` and `lwp_rwlock`
   (process-shared semaphores and rwlocks), `lwp_suspend` of a running
   LWP; untested beyond libc (no illumos commands to try).
-* BSD `kqueue`, process-shared (`pshared`) thread objects, `SO_NOSIGPIPE`.
+* BSD kqueue: `EVFILT_AIO`, `EVFILT_FS`, `EVFILT_EMPTY`, OpenBSD's
+  `EVFILT_DEVICE`/`EXCEPT`, `NOTE_TRACK`; files and vnodes are checked
+  every 100 ms rather than notified; a kqueue is shared with a forked child
+  instead of left behind.
+* BSD `SO_NOSIGPIPE`; robust mutexes and priority-inheritance and
+  priority-protect mutexes on FreeBSD.
 * Plan 9 `#` device paths; `/proc` has no `mem`, `regs`, `segment`,
   `text` or `wait` (so no debugging with `acid`); notes posted through
   `/proc` arrive as the nearest Linux signal, so arbitrary note strings are
   lost; Plan 9 i386 binaries (`int $64`, as in Glendix's samples).
-* Plan 9: creating files in a union directory (`bind -c`); the plumber,
-  factotum and `exportfs` are untested.
+* Plan 9: authentication with an auth server (`p9any`, `dp9ik`, so also
+  `cpu`, `rcpu` and `rimport`) is untested; mothra (the browser in the default
+  plumbing rules) is not in the test root.
 * `/dev/draw`: arcs; line end styles.
 * Other architectures, 32-bit binaries.
 

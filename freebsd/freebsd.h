@@ -27,6 +27,7 @@ long freebsd_sys_thr_kill2(struct abi_ctx *ctx);
 long freebsd_sys_thr_suspend(struct abi_ctx *ctx);
 long freebsd_sys_thr_wake(struct abi_ctx *ctx);
 long freebsd_sys_umtx_op(struct abi_ctx *ctx);
+void freebsd_umtx_exit(void);
 
 /* signal.c */
 long freebsd_sys_getcontext(struct abi_ctx *ctx);

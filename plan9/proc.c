@@ -41,6 +41,9 @@
 #include <linux/slab.h>
 #include <linux/uaccess.h>
 #include <linux/vmalloc.h>
+#include <linux/mman.h>
+#include <linux/sched/coredump.h>
+#include <linux/xarray.h>
 
 #include "plan9.h"
 
@@ -503,6 +506,123 @@ static int note_sig(const char *note)
 	return SIGTERM;
 }
 
+/*
+ * "private": nobody may debug the process or read its memory.  Linux
+ * calls that not dumpable: ptrace and /proc/N/mem then need
+ * CAP_SYS_PTRACE, and there is no core dump.  It is kept across fork,
+ * as on Plan 9.
+ */
+static int p9_ctl_private(struct pid *pid)
+{
+	struct task_struct *t = get_pid_task(pid, PIDTYPE_TGID);
+	struct mm_struct *mm;
+
+	if (!t)
+		return -ESRCH;
+	mm = get_task_mm(t);
+	put_task_struct(t);
+	if (!mm)
+		return -ESRCH;
+	set_mask_bits(&mm->flags, MMF_DUMPABLE_MASK, SUID_DUMP_DISABLE);
+	mmput(mm);
+	return 0;
+}
+
+/*
+ * "noswap": keep the memory of the process in RAM, mlockall() on Linux.
+ * That is a system call the process has to make itself, so it is made
+ * on its behalf at its next system call (p9_mlock_prologue), which is
+ * then run as usual.  When a process asks for itself, the write that
+ * asks carries the result.  Linux does not keep memory locks across
+ * fork, Plan 9 does: a child of a locked process locks itself too.
+ */
+static DEFINE_XARRAY(p9_mlock_pending);	/* tgid -> lock at next call */
+
+static int p9_ctl_noswap(struct pid *pid)
+{
+	struct task_struct *task;
+	struct p9_task *t;
+	bool plan9;
+
+	if (pid != task_tgid(current)) {
+		/* only a Plan 9 process makes the Plan 9 calls that lock */
+		task = get_pid_task(pid, PIDTYPE_TGID);
+		if (!task)
+			return -ESRCH;
+		plan9 = (task->personality & PER_MASK) ==
+			(current->personality & PER_MASK);
+		put_task_struct(task);
+		if (!plan9)
+			return 0;
+		return xa_err(xa_store(&p9_mlock_pending, pid_nr(pid),
+				       xa_mk_value(1), GFP_KERNEL));
+	}
+	t = p9_task();
+	if (!t)
+		return -ENOMEM;
+	t->mlock = P9_MLOCK_ASKED;
+	return 0;
+}
+
+void p9_mlock_fork(struct task_struct *child)
+{
+	if (current->mm && (current->mm->def_flags & VM_LOCKED))
+		xa_store(&p9_mlock_pending, task_tgid_nr(child),
+			 xa_mk_value(1), GFP_ATOMIC);
+}
+
+/* the write to ctl is over: now lock, and let that be its result */
+long p9_mlock_write_post(struct abi_ctx *ctx, long ret)
+{
+	struct p9_task *t = p9_task();
+
+	if (t && t->mlock == P9_MLOCK_ASKED && ret > 0) {
+		t->mlock = P9_MLOCK_REPORT;
+		t->mlock_ret = ret;
+		ctx->flags |= ABI_F_REDO;
+	}
+	return ret;
+}
+
+static long p9_mlock_post(struct abi_ctx *ctx, long ret)
+{
+	struct p9_task *t = p9_task();
+
+	if (ctx->priv[0] == P9_MLOCK_REPORT)
+		return abi_is_error(ret) || !t ? ret : t->mlock_ret;
+	if (abi_is_error(ret))
+		pr_info_ratelimited("%s[%d]: noswap: mlockall: error %ld\n",
+				    current->comm, task_pid_nr(current), ret);
+	ctx->flags |= ABI_F_REDO;	/* now the call the process made */
+	return 0;
+}
+
+bool p9_mlock_prologue(struct abi_ctx *ctx)
+{
+	struct p9_task *t;
+	bool asked = false;
+
+	if (unlikely(!xa_empty(&p9_mlock_pending)))
+		asked = xa_erase(&p9_mlock_pending, task_tgid_nr(current));
+	t = p9_task();
+	if (!t)
+		return false;
+	if (asked && !t->mlock)
+		t->mlock = P9_MLOCK_ASKED;
+	if (likely(!t->mlock))
+		return false;
+	ctx->priv[0] = t->mlock;
+	t->mlock = 0;
+	ctx->post = p9_mlock_post;
+	/*
+	 * MCL_ONFAULT: lock pages as they are touched.  Populating
+	 * everything at once would fill the 4 GB heap reservation of a
+	 * process that shares memory (mem.c).
+	 */
+	abi_native1(ctx, __NR_mlockall, MCL_CURRENT | MCL_FUTURE | MCL_ONFAULT);
+	return true;
+}
+
 static ssize_t proc_file_write(struct file *file, const char __user *ubuf,
 			       size_t n, loff_t *ppos)
 {
@@ -539,6 +659,10 @@ static ssize_t proc_file_write(struct file *file, const char __user *ubuf,
 			sig = SIGSTOP;
 		else if (!strcmp(msg, "start"))
 			sig = SIGCONT;
+		else if (!strcmp(msg, "private"))
+			return p9_ctl_private(pid) ?: n;
+		else if (!strcmp(msg, "noswap"))
+			return p9_ctl_noswap(pid) ?: n;
 		else
 			return n;	/* hang, pri, wired, ...: ignored */
 		err = kill_pid(pid, sig, 1);
@@ -795,6 +919,7 @@ int p9_proc_init(void)
 void p9_proc_exit(void)
 {
 	unregister_filesystem(&proc_fs_type);
+	xa_destroy(&p9_mlock_pending);
 	if (linux_proc)
 		kern_unmount(linux_proc);
 }

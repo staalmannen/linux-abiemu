@@ -425,6 +425,55 @@ int main(void)
 	}
 
 #if !defined(OS_ILLUMOS)
+	/*
+	 * kqueue: each BSD's own struct kevent.  A pipe with data in it,
+	 * then a 10 ms timer.
+	 */
+	{
+# if defined(OS_NETBSD)
+		struct kev { u64 ident; u32 filter, flags, fflags, pad;
+			     s64 data; u64 udata, ext[4]; };
+#  define KF_READ 0
+#  define KF_TIMER 6
+#  define NR_kevent P(__kevent100)
+# elif defined(OS_FREEBSD)
+		struct kev { u64 ident; short filter; unsigned short flags;
+			     u32 fflags; s64 data; u64 udata, ext[4]; };
+#  define KF_READ (-1)
+#  define KF_TIMER (-7)
+#  define NR_kevent P(kevent)
+# else
+		struct kev { u64 ident; short filter; unsigned short flags;
+			     u32 fflags; s64 data; u64 udata; };
+#  define KF_READ (-1)
+#  define KF_TIMER (-7)
+#  define NR_kevent P(kevent)
+# endif
+		struct kev ch = { 0 }, ev = { 0 };
+		struct { s64 sec, nsec; } t0 = { 0, 0 }, t1 = { 1, 0 };
+		long kq = sys0(P(kqueue));
+
+		check(kq >= 0, "kqueue");
+		ch.ident = fds[0];
+		ch.filter = KF_READ;
+		ch.flags = 1;			/* EV_ADD */
+		ch.udata = 0x55;
+		sys3(NR_write, fds[1], "kq", 2);
+		n = sys6(NR_kevent, kq, (u64)&ch, 1, (u64)&ev, 1, (u64)&t0);
+		check(n == 1 && ev.ident == (u64)fds[0] && ev.filter == KF_READ &&
+		      ev.data == 2 && ev.udata == 0x55,
+		      "kevent: pipe readable with 2 bytes");
+		sys3(NR_read, fds[0], buf, 2);
+		ch.ident = 9;
+		ch.filter = KF_TIMER;
+		ch.flags = 0x11;		/* EV_ADD | EV_ONESHOT */
+		ch.data = 10;			/* ms */
+		n = sys6(NR_kevent, kq, (u64)&ch, 1, (u64)&ev, 1, (u64)&t1);
+		check(n == 1 && ev.ident == 9 && ev.filter == KF_TIMER &&
+		      ev.data == 1, "kevent: 10 ms timer");
+		sys1(NR_close, kq);
+	}
+
 	/* sockets: same numbers on the three BSDs; sockaddr has sa_len */
 	{
 		struct { unsigned char len, fam; unsigned short port; unsigned addr; char z[8]; }
