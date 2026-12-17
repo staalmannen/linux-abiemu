@@ -144,6 +144,12 @@ enum {
 };
 
 #define UMUTEX_CONTESTED	0x80000000U
+#define UMUTEX_PRIO_PROTECT	0x0008
+#define UMUTEX_NONCONSISTENT	0x0020
+/* a robust mutex whose owner died, and one nobody made consistent */
+#define UMUTEX_RB_OWNERDEAD	(UMUTEX_CONTESTED | 0x10)
+#define UMUTEX_RB_NOTRECOV	(UMUTEX_CONTESTED | 0x11)
+#define RTP_PRIO_MAX		31
 #define USEM_HAS_WAITERS	0x80000000U
 #define URWLOCK_WRITE_OWNER	0x80000000U
 #define URWLOCK_WRITE_WAITERS	0x40000000U
@@ -192,6 +198,16 @@ static long umtx_mutex_lock(struct abi_ctx *ctx, bool try)
 	for (;;) {
 		if (get_user(v, m))
 			return -EFAULT;
+		if (v == UMUTEX_RB_OWNERDEAD) {
+			/* ours, and the caller is told so (robust.c) */
+			if (abi_cmpxchg_user(m, v, id | UMUTEX_CONTESTED, &cur))
+				return -EFAULT;
+			if (cur == v)
+				return -EOWNERDEAD;
+			continue;
+		}
+		if (v == UMUTEX_RB_NOTRECOV)
+			return -ENOTRECOVERABLE;
 		if ((v & ~UMUTEX_CONTESTED) == id)
 			return -EDEADLK;
 		if ((v & ~UMUTEX_CONTESTED) == 0) {
@@ -217,14 +233,16 @@ static long umtx_mutex_lock(struct abi_ctx *ctx, bool try)
 static long umtx_mutex_unlock(struct abi_ctx *ctx, unsigned long addr)
 {
 	u32 __user *m = (u32 __user *)addr;
-	u32 v, cur;
+	u32 v, cur, flags, unowned;
 
-	if (get_user(v, m))
+	if (get_user(v, m) || get_user(flags, m + 1))
 		return -EFAULT;
 	if ((v & ~UMUTEX_CONTESTED) != task_pid_vnr(current))
 		return -EPERM;
+	/* unlocked while inconsistent: nobody may use it again */
+	unowned = (flags & UMUTEX_NONCONSISTENT) ? UMUTEX_RB_NOTRECOV : 0;
 	do {
-		if (abi_cmpxchg_user(m, v, 0, &cur))
+		if (abi_cmpxchg_user(m, v, unowned, &cur))
 			return -EFAULT;
 		if (cur == v)
 			break;
@@ -517,6 +535,28 @@ void freebsd_umtx_exit(void)
 	}
 }
 
+/*
+ * SET_CEILING(m, ceiling, old): the priority ceiling of a priority
+ * protect mutex.  Priorities are not boosted (Linux schedules these
+ * threads as it likes), but the ceiling is kept and reported.
+ */
+static long umtx_set_ceiling(unsigned long obj, unsigned long ceiling,
+			     unsigned long old)
+{
+	u32 __user *m = (u32 __user *)obj;
+	u32 flags, prev;
+
+	if (get_user(flags, m + 1) || get_user(prev, m + 2))
+		return -EFAULT;
+	if (!(flags & UMUTEX_PRIO_PROTECT) || ceiling > RTP_PRIO_MAX)
+		return -EINVAL;
+	if (put_user((u32)ceiling, m + 2))
+		return -EFAULT;
+	if (old && put_user(prev, (u32 __user *)old))
+		return -EFAULT;
+	return 0;
+}
+
 long freebsd_sys_umtx_op(struct abi_ctx *ctx)
 {
 	unsigned long obj = ctx->args[0], val = ctx->args[2];
@@ -550,6 +590,10 @@ long freebsd_sys_umtx_op(struct abi_ctx *ctx)
 	case UMTX_OP_MUTEX_UNLOCK:
 		return umtx_mutex_unlock(ctx, obj);
 	case UMTX_OP_MUTEX_WAIT:
+		if (get_user(v, (u32 __user *)obj))
+			return -EFAULT;
+		if (v == UMUTEX_RB_OWNERDEAD || v == UMUTEX_RB_NOTRECOV)
+			return 0;		/* the locker deals with it */
 		v = umtx_mark((u32 __user *)obj, ~UMUTEX_CONTESTED,
 			      UMUTEX_CONTESTED);
 		if (!v)
@@ -596,11 +640,12 @@ long freebsd_sys_umtx_op(struct abi_ctx *ctx)
 	case UMTX_OP_SHM:
 		return umtx_shm(ctx);
 	case UMTX_OP_ROBUST_LISTS:
+		return freebsd_umtx_robust_lists(val, ctx->args[3]);
 	case UMTX_OP_GET_MIN_TIMEOUT:
 	case UMTX_OP_SET_MIN_TIMEOUT:
 		return 0;
 	case UMTX_OP_SET_CEILING:
-		return -EINVAL;
+		return umtx_set_ceiling(obj, val, ctx->args[3]);
 	}
 	return -EOPNOTSUPP;
 }

@@ -29,6 +29,11 @@ long freebsd_sys_thr_wake(struct abi_ctx *ctx);
 long freebsd_sys_umtx_op(struct abi_ctx *ctx);
 void freebsd_umtx_exit(void);
 
+/* robust.c */
+long freebsd_umtx_robust_lists(unsigned long size, unsigned long uaddr);
+int freebsd_robust_init(void);
+void freebsd_robust_exit(void);
+
 /* signal.c */
 long freebsd_sys_getcontext(struct abi_ctx *ctx);
 long freebsd_sys_sigaction(struct abi_ctx *ctx);

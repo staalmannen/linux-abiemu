@@ -285,6 +285,22 @@ stores the kernel semaphore id itself in the shared `sem_t`, so the id is
 returned with the marker (`'p' << 24 | id << 1 | 1`) that tells it from a
 pointer.
 
+FreeBSD robust mutexes (`freebsd/robust.c`): libthr links the robust
+mutexes a thread holds into lists in user memory and registers the list
+heads (`UMTX_OP_ROBUST_LISTS`). When the thread ends, each mutex still
+owned by it becomes `UMUTEX_RB_OWNERDEAD` and its waiters are woken.
+Linux walks robust futex lists of its own at exit, but marks them with a
+different bit, so the walk is done here. At the `sched_process_exit`
+tracepoint the address space is going away and nothing may sleep, so
+the registration holds a reference on the address space (`mm_users`)
+and the walk runs from a worker that borrows it (`kthread_use_mm`) and
+wakes waiters with the futex system call (found with a kprobe).
+`sched_process_exec` walks the old image's lists, and
+`sched_process_fork` copies a registration to a new process, as FreeBSD
+does. The kernel's own lock, wait and unlock calls know the owner-dead
+and not-recoverable states, and unlocking a mutex marked inconsistent
+makes it not recoverable.
+
 ## BSD kqueue
 
 `bsd/kqueue.c` serves all three BSDs; a `struct bsd_kq_abi` per system
