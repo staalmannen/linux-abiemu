@@ -106,6 +106,7 @@ int p9_union_init(void);
 void *p9_ksym(const char *name);
 void *p9_ksym_data(const char *name);
 void p9_rfork_child(struct abi_ctx *parent, struct task_struct *child);
+void p9_rgroup_exit(void);
 char *p9_union_name(const struct path *p, char *name, char *buf, size_t n);
 void p9_union_exit(void);
 

@@ -80,7 +80,11 @@ if [ -e /t/uiput ] && [ -x $R/bin/plumber ] && [ -x $R/bin/rio ]; then
 	G=$R/usr/glenda
 	echo /usr/glenda/lib/plumbing > $G/notes
 	rm -f $G/edit.msg
-	printf '%s\n' plumber "rio -i 'window -r 20 20 1000 700 acme'" > $G/start.rc
+	# acme lists its directory: an empty one keeps the layout fixed
+	rm -rf $G/acmedir; mkdir -p $G/acmedir
+	printf '%s\n' plumber \
+		"rio -i 'window -r 20 20 1000 700 -cd /usr/glenda/acmedir acme'" \
+		> $G/start.rc
 	printf '%s\n' 'mount /srv/plumb.glenda.* /mnt/plumb' \
 		'cat /mnt/plumb/edit > /usr/glenda/edit.msg' > $G/listen.rc
 	printf '%s\n' 'mount /srv/plumb.glenda.* /mnt/plumb' \
@@ -95,8 +99,8 @@ if [ -e /t/uiput ] && [ -x $R/bin/plumber ] && [ -x $R/bin/rio ]; then
 		>>/tmp/plumb.log 2>&1
 	sleep 2
 	# acme opened notes: its body line /usr/glenda/lib/plumbing is
-	# at 720,151; button 3 there plumbs it from acme
-	echo "m 720 151" > /dev/p9mouse; sleep 0.3
+	# at 720,102; button 3 there plumbs it from acme
+	echo "m 720 102" > /dev/p9mouse; sleep 0.3
 	uiput click 3
 	sleep 3
 	# messages end without a newline: the first's data runs into the
@@ -114,7 +118,7 @@ if [ -e /t/uiput ] && [ -x $R/bin/plumber ] && [ -x $R/bin/rio ]; then
 	fi
 	s=$(cat /sys/class/graphics/fb0/stride)
 	# the new window's tag: "/usr/glenda/lib/plumbing Del Snarf | Look"
-	tag=$(dd if=/dev/fb0 bs=$s skip=162 count=14 2>/dev/null | md5sum)
+	tag=$(dd if=/dev/fb0 bs=$s skip=113 count=14 2>/dev/null | md5sum)
 	body=$(dd if=/dev/fb0 bs=$s skip=600 count=14 2>/dev/null | md5sum)
 	[ "$tag" != "$body" ] || { echo "MISSING: acme window for the plumbed file"; fail=1; }
 	[ $fail = 0 ] || { echo "--- plumb log"; cat /tmp/plumb.log; cat $G/edit.msg; echo; }
@@ -161,6 +165,47 @@ if [ -x $R/bin/auth/factotum ] && [ -e /t/peek ]; then
 		fail=1; echo "--- factotum log"; cat /tmp/fa.log
 	fi
 	killall factotum 2>/dev/null
+fi
+
+# exportfs: through a pipe (srvfs) and over TCP (listen1 runs it for
+# each call; srv dials and posts the connection; mount).  No auth server.
+if [ -x $R/bin/exportfs ] && [ -x $R/bin/aux/listen1 ]; then
+	G=$R/usr/glenda
+	ip link set lo up 2>/dev/null || ifconfig lo 127.0.0.1 up
+	rm -rf $G/share; mkdir -p $G/share
+	echo hello from exportfs > $G/share/greeting
+	cat > $G/ex.rc <<'EOF'
+srvfs share /usr/glenda/share
+mount /srv/share /n
+cat /n/greeting
+echo written through srvfs > /n/new
+unmount /n
+aux/listen1 -q -t 'tcp!*!17007' /bin/exportfs -r /usr/glenda/share &
+sleep 1
+srv -q 'tcp!127.0.0.1!17007' netshare
+mount /srv/netshare /n
+ls /n
+cat /n/new
+echo written over tcp > /n/tcp
+rm /n/new
+unmount /n
+EOF
+	timeout 60 env MODDIR=/mod sh /t/abiemu-chroot plan9 $R /bin/rc \
+		/usr/glenda/ex.rc > /tmp/ex.log 2>&1
+	ok=1
+	for want in '^hello from exportfs$' '^written through srvfs$' \
+		    '^/n/greeting$' '^/n/new$'; do
+		grep -q -- "$want" /tmp/ex.log || { echo "MISSING: exportfs $want"; ok=0; }
+	done
+	[ "$(cat $G/share/tcp 2>/dev/null)" = "written over tcp" ] ||
+		{ echo "MISSING: exportfs write over tcp"; ok=0; }
+	[ ! -e $G/share/new ] || { echo "MISSING: exportfs remove over tcp"; ok=0; }
+	if [ $ok = 1 ]; then
+		echo "# exportfs: srvfs, and listen1 + srv + mount over TCP"
+	else
+		fail=1; echo "--- exportfs log"; cat /tmp/ex.log
+	fi
+	killall listen1 exportfs 2>/dev/null
 fi
 dmesg | grep -E "abiemu: plan9|traps:|BUG|Oops|WARNING"
 [ $fail = 0 ] && echo "RESULT 9front: PASS" || echo "RESULT 9front: FAIL"

@@ -445,6 +445,7 @@ static void __exit abi_plan9_exit(void)
 	p9_srv_exit();
 	p9_devcons_exit();
 	p9_exitmsg_flush();
+	p9_rgroup_exit();
 }
 
 module_init(abi_plan9_init);

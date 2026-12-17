@@ -81,9 +81,12 @@ if want 9front && [ ! -e "$DEST/9front/bin/rc" ]; then
 			 basename cleanname pwd touch chmod tr uniq mtime ns hoc dc \
 			 read sum md5sum sha1sum tee xargs fmt strings file diff ed \
 			 walk tar gzip gunzip mk split look factor primes cal dd \
-			 clock colors acme stats ps rio plumber plumb wloc; do
+			 clock colors acme stats ps rio plumber plumb wloc \
+			 exportfs srvfs srv; do
 			[ -e $N/amd64/bin/$b ] && cp $N/amd64/bin/$b $T/amd64/bin/
 		done
+		mkdir -p $T/amd64/bin/aux
+		cp $N/amd64/bin/aux/listen1 $T/amd64/bin/aux/ 2>/dev/null || true
 		# factotum and a few clients of it
 		mkdir -p $T/amd64/bin/auth
 		for b in factotum userpasswd debug none; do
@@ -93,7 +96,7 @@ if want 9front && [ ! -e "$DEST/9front/bin/rc" ]; then
 		cp -a $N/sys/lib/plumb $T/sys/lib/
 	fi
 	mkdir -p $T/bin $T/env $T/tmp $T/dev $T/net $T/mnt $T/srv $T/proc \
-		 $T/fd $T/usr/glenda
+		 $T/fd $T/n $T/usr/glenda
 	# the mount points the Plan 9 kernel's root device would provide
 	for m in temp wsys term acme plumb exportfs keys factotum web; do
 		mkdir -p $T/mnt/$m
@@ -110,7 +113,9 @@ if want 9front && [ ! -e "$DEST/9front/bin/rc" ]; then
 		n=$(basename $f)
 		[ -e $T/bin/$n ] || ln -s ..${f#$T} $T/bin/$n
 	done
-	[ -d $T/amd64/bin/auth ] && { [ -e $T/bin/auth ] || ln -s ../amd64/bin/auth $T/bin/auth; }
+	for d in auth aux; do
+		[ -d $T/amd64/bin/$d ] && { [ -e $T/bin/$d ] || ln -s ../amd64/bin/$d $T/bin/$d; }
+	done
 	rm -rf "$TMP"
 fi
 if want illumos && [ ! -e "$DEST/illumos/lib/amd64/ld.so.1" ]; then

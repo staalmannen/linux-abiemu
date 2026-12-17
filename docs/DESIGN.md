@@ -144,6 +144,11 @@ program's handler, or kills it as before.
   ordinary forked process that inherits it (`plan9/mem.c`). Plan 9 `brk`
   then only moves a marker inside the reservation; a later fork without
   `RFMEM` gives its child a private copy.
+* `rendezvous` only meets processes of the same rendezvous group. The
+  group is kept per process (by tgid) across fork and exec, and `RFREND`
+  makes a new one. Without groups, two copies of exportfs, whose slave
+  procs wait on the address of their `Proc` (the same in both), handed
+  requests to each other's slaves.
 * `int` and `long` are 32 bit on Plan 9 amd64, so the upper half of their
   stack slots is garbage: a table of argument types per call says which
   ones to extend.
@@ -217,7 +222,12 @@ program's handler, or kills it as before.
 * `/fd/N` opens are a `dup`.
 
 `/net` (`abi_p9net`) and `/dev/draw` (`abi_p9draw`) are file systems
-mounted inside the Plan 9 tree. `/dev/draw` keeps all images as
+mounted inside the Plan 9 tree. A connection's `data` file has
+`read_iter`, `write_iter` and `poll`, honours `O_NONBLOCK`, and has no
+`f_pos` lock (like a socket), so that Linux's 9P client can mount it
+(`srv tcp!host!port name`, then `mount`) and a proc can write to it
+while another proc sharing the descriptor is blocked reading it, as
+exportfs and its slaves do. `/dev/draw` keeps all images as
 premultiplied ARGB, converts at load and read time, and copies the screen
 to the frame buffer on `v` (flush) through `fbdev` writes.
 

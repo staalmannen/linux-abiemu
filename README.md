@@ -110,6 +110,17 @@ one with acme as the editor). `abiemu-chroot` sets `$user` (`P9USER`,
 default `glenda`), `$home` (`/usr/$user` if it exists) and `$sysname`
 (`P9SYSNAME`, default the host name).
 
+exportfs serves a directory tree over a pipe or the network, without
+an auth server: `srvfs name dir` posts `/srv/name` for `mount`, and
+
+```
+aux/listen1 -t 'tcp!*!17007' /bin/exportfs -r /usr/glenda/share &
+srv 'tcp!127.0.0.1!17007' share
+mount /srv/share /n
+```
+
+does the same over TCP (any Plan 9 or 9P client can connect).
+
 factotum works as well: `auth/factotum` (with `-s factotum` it posts
 `/srv/factotum` for other sessions) holds keys, and clients such as
 `auth/userpasswd` get them through its `rpc` file. Its `private` and
@@ -224,7 +235,8 @@ Working (tested):
   and keyboard; the plumber, with acme opening plumbed and button 3
   clicked files; file servers' own error strings (`unrecognized wctl
   command`), and creating files in union directories (`bind -c`);
-  factotum, with `auth/userpasswd` as a client and `/srv/factotum`.
+  factotum, with `auth/userpasswd` as a client and `/srv/factotum`;
+  exportfs through `srvfs` and over TCP (`aux/listen1`, `srv`, `mount`).
 
 Not done yet (roughly in order of importance):
 * illumos: doors, `/proc`, event ports, `lwp_sema_*` and `lwp_rwlock`
@@ -240,8 +252,8 @@ Not done yet (roughly in order of importance):
   `text` or `wait` (so no debugging with `acid`); notes posted through
   `/proc` arrive as the nearest Linux signal, so arbitrary note strings are
   lost; Plan 9 i386 binaries (`int $64`, as in Glendix's samples).
-* Plan 9: `exportfs` and authentication with an auth server (`p9any`,
-  `dp9ik`, `cpu`) are untested; mothra (the browser in the default
+* Plan 9: authentication with an auth server (`p9any`, `dp9ik`, so also
+  `cpu`, `rcpu` and `rimport`) is untested; mothra (the browser in the default
   plumbing rules) is not in the test root.
 * `/dev/draw`: arcs; line end styles.
 * Other architectures, 32-bit binaries.

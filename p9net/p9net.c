@@ -352,6 +352,13 @@ static int conv_open(struct inode *inode, struct file *f)
 	c->ref++;
 	mutex_unlock(&c->lock);
 	f->private_data = c;
+	/*
+	 * No f_pos lock, as for a socket or a pipe: Plan 9 programs read
+	 * a connection in one proc while another proc sharing the file
+	 * writes to it (exportfs and its slaves), and Linux would hold
+	 * the write back until the blocked read returned.
+	 */
+	f->f_mode &= ~FMODE_ATOMIC_POS;
 	return 0;
 }
 
@@ -396,34 +403,51 @@ static ssize_t ctl_write(struct file *f, const char __user *buf, size_t n,
 	return err ?: n;
 }
 
-static ssize_t data_read(struct file *f, char __user *buf, size_t n,
-			 loff_t *pos)
+/*
+ * The data file has iter and poll operations, so that Linux's own
+ * readers work on it too: the 9P client mounts a connection that
+ * exportfs serves (srv tcp!host!port, then mount) and reads it without
+ * blocking.
+ */
+static ssize_t data_read_iter(struct kiocb *iocb, struct iov_iter *to)
 {
-	struct conv *c = f->private_data;
-	struct msghdr msg = { };
-	int err;
+	struct conv *c = iocb->ki_filp->private_data;
+	struct msghdr msg = { .msg_iter = *to };
+	int flags = 0;
+	ssize_t ret;
 
 	if (!c->sock || c->state == S_CLOSED)
 		return 0;
-	err = import_ubuf(ITER_DEST, buf, n, &msg.msg_iter);
-	if (err)
-		return err;
-	return sock_recvmsg(c->sock, &msg, 0);
+	if ((iocb->ki_flags & IOCB_NOWAIT) || (iocb->ki_filp->f_flags & O_NONBLOCK))
+		flags = MSG_DONTWAIT;
+	ret = sock_recvmsg(c->sock, &msg, flags);
+	*to = msg.msg_iter;
+	return ret;
 }
 
-static ssize_t data_write(struct file *f, const char __user *buf, size_t n,
-			  loff_t *pos)
+static ssize_t data_write_iter(struct kiocb *iocb, struct iov_iter *from)
 {
-	struct conv *c = f->private_data;
-	struct msghdr msg = { .msg_flags = MSG_NOSIGNAL };
-	int err;
+	struct conv *c = iocb->ki_filp->private_data;
+	struct msghdr msg = { .msg_iter = *from, .msg_flags = MSG_NOSIGNAL };
+	ssize_t ret;
 
 	if (!c->sock || c->state != S_CONNECTED)
 		return -EPIPE;
-	err = import_ubuf(ITER_SOURCE, (void __user *)buf, n, &msg.msg_iter);
-	if (err)
-		return err;
-	return sock_sendmsg(c->sock, &msg);
+	if ((iocb->ki_flags & IOCB_NOWAIT) || (iocb->ki_filp->f_flags & O_NONBLOCK))
+		msg.msg_flags |= MSG_DONTWAIT;
+	ret = sock_sendmsg(c->sock, &msg);
+	*from = msg.msg_iter;
+	return ret;
+}
+
+static __poll_t data_poll(struct file *f, poll_table *wait)
+{
+	struct conv *c = f->private_data;
+	struct socket *sock = READ_ONCE(c->sock);
+
+	if (!sock || c->state == S_CLOSED)
+		return EPOLLIN | EPOLLHUP;
+	return sock->ops->poll(f, sock, wait);
 }
 
 static ssize_t addr_read(struct file *f, char __user *buf, size_t n,
@@ -523,8 +547,9 @@ static const struct file_operations conv_fops[F_CLONE + 1] = {
 		    .release = conv_release, .read = ctl_read,
 		    .write = ctl_write, .llseek = default_llseek },
 	[F_DATA] = { .owner = THIS_MODULE, .open = conv_open,
-		     .release = conv_release, .read = data_read,
-		     .write = data_write, .llseek = noop_llseek },
+		     .release = conv_release, .read_iter = data_read_iter,
+		     .write_iter = data_write_iter, .poll = data_poll,
+		     .llseek = noop_llseek },
 	[F_LISTEN] = { .owner = THIS_MODULE, .open = listen_open,
 		       .release = conv_release, .read = ctl_read,
 		       .write = ctl_write, .llseek = default_llseek },
