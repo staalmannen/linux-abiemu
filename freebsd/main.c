@@ -178,13 +178,22 @@ static struct abi_personality freebsd_personality = {
 
 static int __init abi_freebsd_init(void)
 {
+	int err;
+
 	freebsd_personality.nsysent = freebsd_nsysent;
-	return abi_register_personality(&freebsd_personality);
+	err = freebsd_robust_init();
+	if (err)
+		return err;
+	err = abi_register_personality(&freebsd_personality);
+	if (err)
+		freebsd_robust_exit();
+	return err;
 }
 
 static void __exit abi_freebsd_exit(void)
 {
 	abi_unregister_personality(&freebsd_personality);
+	freebsd_robust_exit();
 	freebsd_umtx_exit();
 }
 

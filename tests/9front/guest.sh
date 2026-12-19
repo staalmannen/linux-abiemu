@@ -207,5 +207,68 @@ EOF
 	fi
 	killall listen1 exportfs 2>/dev/null
 fi
+# The auth server: wrkey writes the key into an nvram file, keyfs
+# serves /mnt/keys with it, changeuser adds glenda, and authsrv answers
+# on tcp!*!567, which clients find through /lib/ndb/local (authdom= and
+# $auth through our /net/cs).  hjfs, a file server that demands
+# authentication, is then mounted over TCP: fauth and a dp9ik ticket
+# from authsrv must let the right password in and keep a wrong one out.
+# ptyrun answers the programs' questions on a terminal.
+if [ -x $R/bin/auth/authsrv ] && [ -x $R/bin/hjfs ] && [ -e /t/ptyrun ]; then
+	cp /t/ptyrun /bin/ptyrun; chmod +x /bin/ptyrun
+	mkdir -p /dev/pts
+	grep -q ' /dev/pts ' /proc/mounts ||
+		mount -t devpts -o ptmxmode=666 devpts /dev/pts
+	[ -e /dev/ptmx ] || ln -s pts/ptmx /dev/ptmx
+	ip link set lo up 2>/dev/null || ifconfig lo 127.0.0.1 up
+	G=$R/usr/glenda
+	rm -f $R/adm/keys
+	dd if=/dev/zero of=$R/adm/nvram bs=1024 count=1 2>/dev/null
+	dd if=/dev/zero of=$G/hj.img bs=1M count=16 2>/dev/null
+	grep -q '^authdom=' $R/lib/ndb/local ||
+		printf '\nauthdom=nativix auth=127.0.0.1\n' >> $R/lib/ndb/local
+	cat > $G/au.rc <<'EOF'
+nvram=/adm/nvram
+auth/wrkey
+auth/keyfs
+auth/changeuser glenda
+ls /mnt/keys/glenda
+aux/listen1 -q -t 'tcp!*!567' /bin/auth/authsrv &
+echo 'tcp!$auth!ticket' | ndb/csquery
+echo '!authdom=nativix auth=*' | ndb/csquery
+auth/factotum -n
+echo 'key proto=dp9ik dom=nativix user=glenda !password=s3cretpw' >/mnt/factotum/ctl
+hjfs -A -r -f /usr/glenda/hj.img -n hj -a 'tcp!*!564' >[2]/dev/null &
+sleep 2
+echo newuser glenda >>/srv/hj.cmd
+echo newuser adm +glenda >>/srv/hj.cmd
+sleep 1
+srv 'tcp!127.0.0.1!564' hjauth /n
+echo stored on hjfs >/n/f
+cat /n/f
+unmount /n
+echo 'delkey proto=dp9ik' >/mnt/factotum/ctl
+echo 'key proto=dp9ik dom=nativix user=glenda !password=wrongpw' >/mnt/factotum/ctl
+srv 'tcp!127.0.0.1!564' hjbad /n >[2]/dev/null || echo wrong password refused
+EOF
+	timeout 90 env MODDIR=/mod ptyrun \
+		-e 'onfirm password: ' s3cretpw -e 'assword: ' s3cretpw \
+		-e 'secstore key' '' -e authid glenda -e authdom nativix \
+		-e p9sk1 no -e 'Inferno/POP' n -e Expiration never -- \
+		sh /t/abiemu-chroot plan9 $R /bin/rc /usr/glenda/au.rc \
+		> /tmp/au.log 2>&1
+	ok=1
+	for want in 'user glenda installed for Plan 9' '/mnt/keys/glenda/aeskey' \
+		    'clone 127.0.0.1!567' 'authdom=nativix auth=127.0.0.1' \
+		    '^stored on hjfs' '^wrong password refused'; do
+		grep -aq -- "$want" /tmp/au.log || { echo "MISSING: auth server $want"; ok=0; }
+	done
+	if [ $ok = 1 ]; then
+		echo "# auth server: keyfs, authsrv, and an hjfs mount authenticated with dp9ik"
+	else
+		fail=1; echo "--- auth server log"; cat /tmp/au.log
+	fi
+	killall listen1 authsrv hjfs keyfs factotum 2>/dev/null
+fi
 dmesg | grep -E "abiemu: plan9|traps:|BUG|Oops|WARNING"
 [ $fail = 0 ] && echo "RESULT 9front: PASS" || echo "RESULT 9front: FAIL"

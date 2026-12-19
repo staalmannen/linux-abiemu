@@ -9,7 +9,7 @@ FB = $(ROOTS)/freebsd
 NB = $(ROOTS)/netbsd
 IL = $(ROOTS)/illumos
 
-PROGS = $(if $(wildcard $(FB)/lib/libthr.so.3),pthreads-freebsd kqueue-freebsd pshared-freebsd) \
+PROGS = $(if $(wildcard $(FB)/lib/libthr.so.3),pthreads-freebsd kqueue-freebsd pshared-freebsd robust-freebsd) \
 	$(if $(wildcard $(NB)/usr/lib/libpthread.so.1),pthreads-netbsd pshared-netbsd) \
 	$(if $(wildcard $(IL)/lib/amd64/libc.so.1),pthreads-illumos sockets-illumos)
 
@@ -31,6 +31,13 @@ kqueue-freebsd: kqueue.c start-freebsd.S
 
 pshared-freebsd: pshared.c start-freebsd.S
 	$(CC) $(CFLAGS) -DOS_FREEBSD -c pshared.c -o $@.o
+	$(CC) -c start-freebsd.S -o start-freebsd.o
+	ld -o $@ -no-pie --dynamic-linker=/libexec/ld-elf.so.1 \
+	   start-freebsd.o $@.o $(FB)/lib/libthr.so.3 $(FB)/lib/libc.so.7
+	printf '\011' | dd of=$@ bs=1 seek=7 conv=notrunc status=none
+
+robust-freebsd: robust.c start-freebsd.S
+	$(CC) $(CFLAGS) -DOS_FREEBSD -c robust.c -o $@.o
 	$(CC) -c start-freebsd.S -o start-freebsd.o
 	ld -o $@ -no-pie --dynamic-linker=/libexec/ld-elf.so.1 \
 	   start-freebsd.o $@.o $(FB)/lib/libthr.so.3 $(FB)/lib/libc.so.7

@@ -97,7 +97,10 @@ void p9_srv_exit(void);
 
 /* mux.c */
 int p9_socketpair(struct file **a, struct file **b);
-int p9_mux_session(int fd);
+int p9_mux_session(int fd, u32 afid);
+int p9_mux_auth(int fd, const char *uname, const char *aname, char *err,
+		size_t errlen);
+u32 p9_mux_afid(int fd);
 
 /* union.c */
 int p9_union_prepare(const char __user *unew, const char __user *uold,

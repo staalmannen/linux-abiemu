@@ -179,6 +179,14 @@ program's handler, or kills it as before.
   data than its `Tread` asked for (rio's `wctl` always sends 72 bytes)
   is cut to the count, as Plan 9's mount driver does; Linux's 9P client
   would drop the whole connection.
+* `fauth(fd, aname)` opens a session of its own on the multiplexer and
+  sends `Tauth` from the kernel; the descriptor it returns is an
+  anonymous file whose reads and writes are `Tread` and `Twrite` on the
+  auth fid (and close is `Tclunk`), so factotum's `auth_proxy` talks to
+  the server through it as on Plan 9. A server's `Rerror` (`authentication
+  not required`) becomes the call's error string. `mount(fd, afd, …)`
+  marks its session with that fid, and the multiplexer puts it into the
+  `Tattach` that Linux's 9P client sends with `NOFID`.
 * A read of a 9P file is one `Tread` (`p9_client_read_once`, found with
   `kallsyms_lookup_name`): Linux's netfs layer would read again after a
   short read, and a short read is how rio's `/dev/cons` returns a line.
@@ -222,7 +230,17 @@ program's handler, or kills it as before.
 * `/fd/N` opens are a `dup`.
 
 `/net` (`abi_p9net`) and `/dev/draw` (`abi_p9draw`) are file systems
-mounted inside the Plan 9 tree. A connection's `data` file has
+mounted inside the Plan 9 tree. `/net/cs` translates `proto!host!service`
+itself (a small table of service names, IP literals, the kernel DNS
+resolver) and also reads the chroot's `/lib/ndb/local` on each query
+(`filp_open` resolves against the caller's root), for the three things
+Plan 9 programs ask of `ndb/cs`: a host's `ip=` through its `sys=` or
+`dom=`; `$attr` (as in `tcp!$auth!ticket`), taken from the entry whose
+`sys=` is the host name, else from the first entry that has the
+attribute; and `!attr=val rattr=*` (`csgetvalue`, as `authdial` uses
+for `authdom=`), answered with each matching entry on a line. Answers
+are read one line per `read`, as from Plan 9's cs. Only `local` is
+read, not the `database=` files it lists. A connection's `data` file has
 `read_iter`, `write_iter` and `poll`, honours `O_NONBLOCK`, and has no
 `f_pos` lock (like a socket), so that Linux's 9P client can mount it
 (`srv tcp!host!port name`, then `mount`) and a proc can write to it
@@ -284,6 +302,22 @@ a mapped page whose registration is gone). NetBSD's `sem_init(pshared)`
 stores the kernel semaphore id itself in the shared `sem_t`, so the id is
 returned with the marker (`'p' << 24 | id << 1 | 1`) that tells it from a
 pointer.
+
+FreeBSD robust mutexes (`freebsd/robust.c`): libthr links the robust
+mutexes a thread holds into lists in user memory and registers the list
+heads (`UMTX_OP_ROBUST_LISTS`). When the thread ends, each mutex still
+owned by it becomes `UMUTEX_RB_OWNERDEAD` and its waiters are woken.
+Linux walks robust futex lists of its own at exit, but marks them with a
+different bit, so the walk is done here. At the `sched_process_exit`
+tracepoint the address space is going away and nothing may sleep, so
+the registration holds a reference on the address space (`mm_users`)
+and the walk runs from a worker that borrows it (`kthread_use_mm`) and
+wakes waiters with the futex system call (found with a kprobe).
+`sched_process_exec` walks the old image's lists, and
+`sched_process_fork` copies a registration to a new process, as FreeBSD
+does. The kernel's own lock, wait and unlock calls know the owner-dead
+and not-recoverable states, and unlocking a mutex marked inconsistent
+makes it not recoverable.
 
 ## BSD kqueue
 

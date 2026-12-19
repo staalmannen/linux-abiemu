@@ -75,7 +75,10 @@ sudo scripts/abiemu-chroot plan9 /srv/roots/9front     # rc
 `/tmp` inside the tree and chroots. For Plan 9 it also mounts `/net`,
 `/dev/draw`, `/srv`, `/proc` and a `/env`, and links `/dev/mouse`, `/dev/cursor`,
 `/dev/cons`, `/dev/consctl` and the `#c` files (`/dev/bintime`, `/dev/pid`,
-`/dev/user`, …), and sets `/env/timezone`. The chroot starts `rc`
+`/dev/user`, …), and sets `/env/timezone`. Each Plan 9 session runs in a
+mount name space of its own (`unshare -m`), as a Plan 9 login does: what
+it mounts goes away with it, and sessions share servers through `/srv`.
+The chroot starts `rc`
 without 9front's `/lib/namespace`, so a 9front tree needs a `/bin` holding
 links into `/amd64/bin` and `/rc/bin`; `fetch-roots.sh` builds one. Plan 9's `ramfs` and other file servers need Linux's 9P client
 (`modprobe 9p 9pnet_fd`). Graphical programs need a frame buffer
@@ -127,8 +130,33 @@ factotum works as well: `auth/factotum` (with `-s factotum` it posts
 `noswap` requests are carried out: no debugger can read the process
 (Linux: not dumpable), and its memory is locked in RAM (`mlockall`; as
 non-root this needs a large `RLIMIT_MEMLOCK`, see DESIGN.md).
-Authenticating to other machines (`p9any`, `dp9ik`) needs an auth server
-and has not been tried.
+
+An auth server runs too, with 9front's own tools. Add an authentication
+domain to the root's `/lib/ndb/local`:
+
+```
+authdom=nativix auth=127.0.0.1
+```
+
+and then, in `rc` (`$nvram` names a plain file that stands in for the
+machine's nvram):
+
+```
+nvram=/adm/nvram          # an empty file of 1024 bytes to begin with
+auth/wrkey                # asks for authid, authdom and the password
+auth/keyfs                # serves /mnt/keys; creates /adm/keys
+auth/changeuser glenda    # the user's password, kept in /adm/keys
+aux/listen1 -t 'tcp!*!567' /bin/auth/authsrv &
+```
+
+Clients find it through `/net/cs`, which reads `/lib/ndb/local` for
+`authdom=` and `$auth`. A factotum holding
+`key proto=dp9ik dom=nativix user=glenda !password=…` then gets tickets
+from it, so file servers that ask for authentication can be mounted:
+`hjfs -A -a 'tcp!*!564' …` on one side, `srv 'tcp!host!564' name /n` on
+the other (`fauth`, `p9any`/`dp9ik`); a wrong password is refused.
+`rcpu`, `cpu` and `rimport` also need Plan 9's TLS device (`#a/tls`),
+which is not there yet.
 
 ![rio with acme, clock and rc](docs/9front-rio.png)
 
@@ -189,8 +217,8 @@ Each suite boots the kernel in QEMU with a busybox initramfs:
 * `threads`: a pthreads program linked against FreeBSD's libthr,
   NetBSD's libpthread and illumos' libc, a sockets test linked
   against illumos' libsocket, and a kqueue test linked against FreeBSD's
-  libc, and a process-shared objects test for FreeBSD and NetBSD
-  (`tests/xlink`).
+  libc, a process-shared objects test for FreeBSD and NetBSD, and a
+  robust mutex test for FreeBSD (`tests/xlink`).
 
 ## Status and limitations
 
@@ -209,6 +237,12 @@ Working (tested):
   variables, barriers, rwlocks and semaphores (`UMTX_OP_SHM`), NetBSD's
   shared semaphores (the only kind its libpthread has; OpenBSD's has
   none).
+* FreeBSD robust mutexes: when the owner exits, is killed, or is a
+  thread that ends, the next locker (also one already waiting) gets
+  `EOWNERDEAD`; `pthread_mutex_consistent` repairs it, otherwise it
+  becomes `ENOTRECOVERABLE`. Priority-protect and priority-inheritance
+  mutexes lock, unlock and keep their ceiling, but priorities are not
+  actually raised.
 * BSD kqueue: `EVFILT_READ`/`WRITE` on pipes, sockets, terminals and
   regular files, `EVFILT_VNODE`, `EVFILT_TIMER`, `EVFILT_USER`,
   `EVFILT_SIGNAL` (counted even when ignored), `EVFILT_PROC`
@@ -236,7 +270,9 @@ Working (tested):
   clicked files; file servers' own error strings (`unrecognized wctl
   command`), and creating files in union directories (`bind -c`);
   factotum, with `auth/userpasswd` as a client and `/srv/factotum`;
-  exportfs through `srvfs` and over TCP (`aux/listen1`, `srv`, `mount`).
+  exportfs through `srvfs` and over TCP (`aux/listen1`, `srv`, `mount`);
+  an auth server (`wrkey`, `keyfs`, `changeuser`, `authsrv`) and an hjfs
+  mount over TCP authenticated with `dp9ik` (`fauth`).
 
 Not done yet (roughly in order of importance):
 * illumos: doors, `/proc`, event ports, `lwp_sema_*` and `lwp_rwlock`
@@ -246,15 +282,18 @@ Not done yet (roughly in order of importance):
   `EVFILT_DEVICE`/`EXCEPT`, `NOTE_TRACK`; files and vnodes are checked
   every 100 ms rather than notified; a kqueue is shared with a forked child
   instead of left behind.
-* BSD `SO_NOSIGPIPE`; robust mutexes and priority-inheritance and
-  priority-protect mutexes on FreeBSD.
+* BSD `SO_NOSIGPIPE`; NetBSD and OpenBSD robust mutexes (their thread
+  libraries have none to emulate); real priority boosting for FreeBSD's
+  priority mutexes.
 * Plan 9 `#` device paths; `/proc` has no `mem`, `regs`, `segment`,
   `text` or `wait` (so no debugging with `acid`); notes posted through
   `/proc` arrive as the nearest Linux signal, so arbitrary note strings are
   lost; Plan 9 i386 binaries (`int $64`, as in Glendix's samples).
-* Plan 9: authentication with an auth server (`p9any`, `dp9ik`, so also
-  `cpu`, `rcpu` and `rimport`) is untested; mothra (the browser in the default
-  plumbing rules) is not in the test root.
+* Plan 9: the TLS device (`#a/tls`), which `rcpu`, `cpu`, `rimport` and
+  `tlssrv`/`tlsclient` need; `/dev/caphash` and `/dev/capuse`, so a server
+  cannot become the user who authenticated (`auth_chuid`); `/net/cs` reads
+  only `/lib/ndb/local`; mothra (the browser in the default plumbing
+  rules) is not in the test root.
 * `/dev/draw`: arcs; line end styles.
 * Other architectures, 32-bit binaries.
 

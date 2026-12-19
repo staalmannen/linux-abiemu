@@ -6,3 +6,4 @@ sockets-illumos
 kqueue-freebsd
 pshared-freebsd
 pshared-netbsd
+robust-freebsd

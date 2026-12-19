@@ -427,7 +427,8 @@ static long p9_sys_mount(struct abi_ctx *ctx)
 	int fd;
 
 	/* every mount gets its own session on the channel (mux.c) */
-	fd = p9_mux_session(ctx->args[0]);
+	fd = p9_mux_session(ctx->args[0], (int)ctx->args[1] >= 0 ?
+			    p9_mux_afid(ctx->args[1]) : ~0u);
 	if (fd < 0)
 		return fd;
 	ctx->priv[0] = fd;
@@ -479,9 +480,23 @@ static long p9_sys_fversion(struct abi_ctx *ctx)
 	return sizeof(v) - 1;
 }
 
+/* fauth(int fd, char *aname): Tauth on the channel (mux.c) */
 static long p9_sys_fauth(struct abi_ctx *ctx)
 {
-	return p9_error(ctx, "authentication not required");
+	char *aname = NULL, err[128] = "";
+	long ret;
+
+	if (ctx->args[1]) {
+		aname = p9_strdup_user(ctx->args[1], 256);
+		if (IS_ERR(aname))
+			return PTR_ERR(aname);
+	}
+	ret = p9_mux_auth(ctx->args[0], p9_user_name(), aname ?: "", err,
+			  sizeof(err));
+	kfree(aname);
+	if (ret == -EREMOTEIO)
+		return p9_error(ctx, err);
+	return ret;
 }
 
 /*
