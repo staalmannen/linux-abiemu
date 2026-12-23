@@ -22,7 +22,8 @@
 #include <linux/mman.h>
 #include <linux/shmem_fs.h>
 #include <linux/slab.h>
-#include <linux/vmalloc.h>
+#include <linux/string.h>
+#include <linux/sched/signal.h>
 #include <linux/uaccess.h>
 #include <linux/spinlock.h>
 #include <linux/list.h>
@@ -51,6 +52,8 @@ struct p9_unshare {
 };
 static LIST_HEAD(p9_unshares);
 static DEFINE_SPINLOCK(p9_unshare_lock);
+
+static long (*p9_mremap)(const struct pt_regs *);
 
 /* drop regions no process maps any more */
 static void p9_mem_gc(void)
@@ -99,6 +102,10 @@ int p9_mem_share(void)
 
 	if (p9_mem_current())
 		return 0;
+	if (!p9_mremap)
+		p9_mremap = p9_ksym("__x64_sys_mremap");
+	if (!p9_mremap)
+		return -ENOSYS;
 	if (!base || end <= base)
 		return -EINVAL;
 
@@ -116,6 +123,8 @@ int p9_mem_share(void)
 
 		if (copy_from_user(buf, (void __user *)(base + off), PAGE_SIZE))
 			memset(buf, 0, PAGE_SIZE);
+		if (!memchr_inv(buf, 0, PAGE_SIZE))
+			continue;	/* leave a hole */
 		if (kernel_write(shm, buf, PAGE_SIZE, &pos) != PAGE_SIZE) {
 			err = -EIO;
 			goto fail;
@@ -221,14 +230,57 @@ static void p9_mem_copied(struct p9_unshare *u)
 	kfree(u);
 }
 
-/* In the child, at its first return to user space. */
+/*
+ * Copy what the region holds to addr.  Most of a big heap has never been
+ * written: go through the pages the file has, and pass over those that
+ * are all zero, so that both stay holes.
+ */
+static int p9_mem_copy(struct p9_mem *m, unsigned long addr, loff_t len)
+{
+	void *buf = kmalloc(PAGE_SIZE, GFP_KERNEL);
+	loff_t off = 0, pos;
+	int err = 0;
+
+	if (!buf)
+		return -ENOMEM;
+	while (off < len) {
+		off = vfs_llseek(m->shm, off, SEEK_DATA);
+		if (off < 0 || off >= len)
+			break;		/* -ENXIO: no more data */
+		off &= PAGE_MASK;
+		pos = off;
+		if (kernel_read(m->shm, buf, PAGE_SIZE, &pos) != PAGE_SIZE) {
+			err = -EIO;
+			break;
+		}
+		if (memchr_inv(buf, 0, PAGE_SIZE) &&
+		    copy_to_user((void __user *)(addr + off), buf, PAGE_SIZE)) {
+			err = -EFAULT;
+			break;
+		}
+		off += PAGE_SIZE;
+		if (fatal_signal_pending(current)) {
+			err = -EINTR;
+			break;
+		}
+		cond_resched();
+	}
+	kfree(buf);
+	return err;
+}
+
+/*
+ * In the child, at its first return to user space: copy the region to a
+ * new mapping, let the parent go on, and move the copy into place.
+ */
 void p9_mem_fork_return(void)
 {
 	struct p9_unshare *u, *found = NULL;
 	struct mm_struct *mm = current->mm;
 	struct p9_mem *m;
-	unsigned long len, addr, brk;
-	void *copy;
+	unsigned long base, len, addr, brk;
+	struct pt_regs r;
+	int err;
 
 	spin_lock(&p9_unshare_lock);
 	list_for_each_entry(u, &p9_unshares, list)
@@ -246,24 +298,31 @@ void p9_mem_fork_return(void)
 		return;
 	}
 	brk = READ_ONCE(m->brk);
-	len = PAGE_ALIGN(brk) - m->base;
-	copy = vmalloc(len ?: PAGE_SIZE);
-	if (!copy || copy_from_user(copy, (void __user *)m->base, len)) {
-		p9_mem_copied(found);
-		goto out;
-	}
+	base = m->base;
+	len = PAGE_ALIGN(brk) - base;
+	addr = vm_mmap(NULL, 0, len, PROT_READ | PROT_WRITE,
+		       MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, 0);
+	err = IS_ERR_VALUE(addr) ? (long)addr : p9_mem_copy(m, addr, len);
 	p9_mem_copied(found);
-	addr = vm_mmap(NULL, m->base, m->size, PROT_READ | PROT_WRITE,
-		       MAP_PRIVATE | MAP_FIXED | MAP_ANONYMOUS | MAP_NORESERVE, 0);
-	if (IS_ERR_VALUE(addr) ||
-	    copy_to_user((void __user *)m->base, copy, len))
-		goto out;
+	if (!err) {
+		r = (struct pt_regs){
+			.di = addr, .si = len, .dx = len,
+			.r10 = MREMAP_MAYMOVE | MREMAP_FIXED, .r8 = base,
+		};
+		/* nothing may be mapped above the heap, or brk could not grow */
+		if (vm_munmap(base, m->size) || p9_mremap(&r) != base)
+			err = -ENOMEM;
+	}
+	if (err) {
+		/* it must not run on in its parent's memory */
+		pr_warn("abi_plan9: fork: no copy of the heap (%d)\n", err);
+		send_sig(SIGKILL, current, 1);
+		return;
+	}
 	/* from now on brk is ours alone: keep it in the mm */
 	mmap_write_lock(mm);
 	mm->brk = mm->start_brk = PAGE_ALIGN(brk);
 	mmap_write_unlock(mm);
-out:
-	vfree(copy);
 }
 
 /*
