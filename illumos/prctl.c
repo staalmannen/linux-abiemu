@@ -409,8 +409,14 @@ int ilctl_run(struct ilctl *c, struct task_struct *only, unsigned long flags)
 		if (!th)
 			continue;
 		th->dstop = false;
-		if (th->stopped)
+		if (th->stopped) {
+			/* running from now on: a PCWSTOP that follows waits
+			 * for the next stop, not this one (the LWP may not
+			 * have woken up yet) */
 			th->run = true;
+			th->stopped = false;
+			th->why = th->what = 0;
+		}
 	}
 	spin_unlock_irq(&c->lock);
 	wake_up_all(&c->wq);
