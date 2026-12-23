@@ -136,6 +136,33 @@ static const struct inode_operations srv_dir_iops = {
 };
 
 /*
+ * A #| pipe keeps each end only until it is first opened: the opener
+ * gets the pipe's reference, and later opens share it while some
+ * descriptor still has it.  So, as in Plan 9, when every open of one
+ * end is closed the other end reads end of file.
+ */
+struct p9pipe {
+	spinlock_t	lock;
+	struct file	*end[2];
+	bool		given[2];
+};
+
+static struct file *pipe_end(struct p9pipe *pp, int i)
+{
+	struct file *f;
+
+	spin_lock(&pp->lock);
+	if (!pp->given[i]) {
+		f = pp->end[i];
+		pp->given[i] = true;
+	} else {
+		f = get_file_active(&pp->end[i]);
+	}
+	spin_unlock(&pp->lock);
+	return f;
+}
+
+/*
  * For the Plan 9 open(): if @upath names a posted /srv entry, install
  * its channel as a new descriptor and return it; -ENOENT otherwise.
  */
@@ -159,9 +186,12 @@ long p9_srv_open(const char __user *upath, bool cexec)
 		spin_unlock(&se->lock);
 	} else if (path.dentry->d_sb->s_magic == P9PIPE_MAGIC &&
 		   inode && S_ISREG(inode->i_mode)) {
-		struct file **ends = path.dentry->d_sb->s_fs_info;
-
-		chan = get_file(ends[inode->i_generation]);
+		chan = pipe_end(path.dentry->d_sb->s_fs_info,
+				inode->i_generation);
+		if (!chan) {
+			path_put(&path);
+			return -EPIPE;	/* that end has been closed for good */
+		}
 	}
 	path_put(&path);
 	if (!chan)
@@ -233,20 +263,21 @@ static const struct super_operations pipe_sops = {
 static int pipe_fill_super(struct super_block *sb, struct fs_context *fc)
 {
 	static const char *const names[] = { "data", "data1" };
-	struct file **ends;
+	struct p9pipe *pp;
 	struct inode *root, *inode;
 	struct dentry *d;
 	int i, err;
 
-	ends = kcalloc(2, sizeof(*ends), GFP_KERNEL);
-	if (!ends)
+	pp = kzalloc(sizeof(*pp), GFP_KERNEL);
+	if (!pp)
 		return -ENOMEM;
-	err = p9_socketpair(&ends[0], &ends[1]);
+	spin_lock_init(&pp->lock);
+	err = p9_socketpair(&pp->end[0], &pp->end[1]);
 	if (err) {
-		kfree(ends);
+		kfree(pp);
 		return err;
 	}
-	sb->s_fs_info = ends;
+	sb->s_fs_info = pp;
 	sb->s_blocksize = PAGE_SIZE;
 	sb->s_blocksize_bits = PAGE_SHIFT;
 	sb->s_magic = P9PIPE_MAGIC;
@@ -292,15 +323,15 @@ static int pipe_init_fs_context(struct fs_context *fc)
 
 static void pipe_kill_sb(struct super_block *sb)
 {
-	struct file **ends = sb->s_fs_info;
+	struct p9pipe *pp = sb->s_fs_info;
+	int i;
 
 	kill_litter_super(sb);
-	if (ends) {
-		if (ends[0])
-			fput(ends[0]);
-		if (ends[1])
-			fput(ends[1]);
-		kfree(ends);
+	if (pp) {
+		for (i = 0; i < 2; i++)
+			if (!pp->given[i])
+				fput(pp->end[i]);
+		kfree(pp);
 	}
 }
 

@@ -173,7 +173,12 @@ program's handler, or kills it as before.
   directory, as Plan 9 does (rc only reads interactively from something
   called `/dev/cons`).
 * `bind '#|' dir` mounts `p9pipe`, whose `data` and `data1` are the two
-  ends of a new socket pair.
+  ends of a new socket pair. The pipe keeps each end only until its
+  first open; later opens share it while some descriptor has it
+  (`get_file_active`). So, as in Plan 9, once every open of one end is
+  closed the other end reads end of file (aan's server learns this way
+  that its session is over); an end closed for good cannot be opened
+  again.
 * `mount(fd, …)` is a Linux 9P mount with `trans=fd`, `version=9p2000`,
   `uname` the Plan 9 user and `dfltuid`/`dfltgid` the caller. Plan 9
   mounts one channel many times (rio: once per window), while a Linux
@@ -278,7 +283,10 @@ Plan 9 programs ask of `ndb/cs`: a host's `ip=` through its `sys=` or
 `sys=` is the host name, else from the first entry that has the
 attribute; and `!attr=val rattr=*` (`csgetvalue`, as `authdial` uses
 for `authdom=`), answered with each matching entry on a line. Answers
-are read one line per `read`, as from Plan 9's cs. Only `local` is
+are read one line per `read`, as from Plan 9's cs. A `hangup` written to
+`ctl` shuts the connection down, so readers blocked in it (in other procs
+too: aan's network reader) return end of file; the socket is freed only
+when the conversation's last file is closed. Only `local` is
 read, not the `database=` files it lists. A connection's `data` file has
 `read_iter`, `write_iter` and `poll`, honours `O_NONBLOCK`, and has no
 `f_pos` lock (like a socket), so that Linux's 9P client can mount it

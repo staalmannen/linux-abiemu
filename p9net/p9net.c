@@ -224,7 +224,20 @@ static int conv_mkdir(struct conv *c)
 /*
  * Conversations
  */
+/*
+ * "hangup": the connection ends, and readers blocked in it, in other
+ * procs too, return end of file.  The socket itself stays until the
+ * last file of the conversation is closed (conv_put), as a blocked
+ * reader is still inside it.
+ */
 static void conv_hangup(struct conv *c)
+{
+	if (c->sock)
+		kernel_sock_shutdown(c->sock, SHUT_RDWR);
+	c->state = S_CLOSED;
+}
+
+static void conv_free_sock(struct conv *c)
 {
 	if (c->sock) {
 		kernel_sock_shutdown(c->sock, SHUT_RDWR);
@@ -268,7 +281,7 @@ static void conv_put(struct conv *c)
 {
 	mutex_lock(&c->lock);
 	if (--c->ref == 0) {
-		conv_hangup(c);
+		conv_free_sock(c);
 		c->state = S_FREE;
 	}
 	mutex_unlock(&c->lock);

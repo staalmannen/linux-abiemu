@@ -301,6 +301,25 @@ echo rimport back `{cat /usr/glenda/rtree/g}
 unmount /n/imp
 rexport -m /n/exp /usr/glenda/rtree 'tcp!127.0.0.1!17019' rc -c 'cat /n/exp/f /n/exp/g > /usr/glenda/rexp.out'
 echo rexport `{cat /usr/glenda/rexp.out}
+# rcpu -p goes through aan, which reconnects when the connection is cut:
+# hang up the TCP connection to aan's port while the command sleeps
+rcpu -p -h 'tcp!127.0.0.1!17019' -c 'echo before drop; sleep 5; echo after drop' >/usr/glenda/drop.out &
+apid=$apid
+sleep 2
+known=(17019 17020 17022 567 564)
+for(c in /net/tcp/[0-9]*){
+	st=`{cat $c/status >[2]/dev/null}
+	lp=`{cat $c/local >[2]/dev/null | sed 's/.*!//'}
+	if(~ $st Listen && ! ~ $lp $known) aanport=$lp
+}
+for(c in /net/tcp/[0-9]*){
+	if(~ `{cat $c/status >[2]/dev/null} Established && ~ `{cat $c/remote >[2]/dev/null} *!$aanport){
+		echo aan cut
+		echo hangup >$c/ctl
+	}
+}
+wait $apid
+sed 's/^/aan: /' /usr/glenda/drop.out
 TLEOF
 		cat > $G/tl2.rc <<'TLEOF'
 auth/factotum -n
@@ -318,7 +337,8 @@ TLEOF
 			    'EncIn: ' '^hello from rcpu' '^glenda$' \
 			    '^/mnt/term/usr/glenda/tl.rc' '^rimport tree text' \
 			    '^rimport back written here' \
-			    '^rexport tree text written here'; do
+			    '^rexport tree text written here' '^aan cut' \
+			    '^aan: before drop' '^aan: after drop'; do
 			grep -aq -- "$want" /tmp/tl.log || { echo "MISSING: tls $want"; ok=0; }
 		done
 		down=$(grep -a '^down ' /tmp/tl.log | cut -d' ' -f2)
@@ -328,7 +348,7 @@ TLEOF
 		grep -aq 'EncIn: aes_128_cbc' /tmp/tl2.log ||
 			{ echo "MISSING: tls aes_128_cbc"; ok=0; }
 		if [ $ok = 1 ]; then
-			echo "# tls: tlssrv/tlsclient (default and AES-CBC), 200 KB intact; rcpu, rimport, rexport"
+			echo "# tls: tlssrv/tlsclient (default and AES-CBC), 200 KB intact; rcpu, rimport, rexport, rcpu -p reconnecting"
 		else
 			fail=1; echo "--- tls log"; cat /tmp/tl.log /tmp/tl2.log
 		fi

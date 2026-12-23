@@ -192,7 +192,9 @@ rimport 'tcp!host!17019' /usr/glenda/tree /n/tree
 rexport -m /n/tree /usr/glenda/tree 'tcp!host!17019' rc -c '...'
 ```
 
-9front has no `cpu` or `import` any more; these three replace them. The ciphers are those of 9front:
+9front has no `cpu` or `import` any more; these three replace them.
+`rcpu -p` runs the session through `aan`, which reconnects when the
+network connection is cut and carries on where it left off. The ciphers are those of 9front:
 ChaCha20-Poly1305 (the `chacha20poly1305` kernel module), AES-GCM and
 AES-CBC with SHA-1 or SHA-256, all done by the kernel's crypto API.
 
@@ -313,7 +315,8 @@ Working (tested):
   mount over TCP authenticated with `dp9ik` (`fauth`); TLS (`/net/tls`)
   with `tlssrv` and `tlsclient`, and `rcpu` (`/dev/caphash`,
   `/dev/capuse`, `newns`, the client's name space on `/mnt/term`),
-  `rimport` and `rexport`.
+  `rimport` and `rexport`; `rcpu -p` (through `aan`) surviving a cut
+  connection.
 
 Not done yet (roughly in order of importance):
 * illumos: doors, `/proc`, event ports, `lwp_sema_*` and `lwp_rwlock`
@@ -330,8 +333,7 @@ Not done yet (roughly in order of importance):
   `text` or `wait` (so no debugging with `acid`); Plan 9 i386 binaries
   (`int $64`, as in Glendix's samples).
 * Plan 9: the user set by `/dev/capuse` is only the Plan 9 name (the
-  Linux uid stays the same); `rcpu -p` (reconnecting through `aan`) is
-  untested; TLS has no SSLv3 and no RC4 or 3DES; `/net/cs` reads only
+  Linux uid stays the same); TLS has no SSLv3 and no RC4 or 3DES; `/net/cs` reads only
   `/lib/ndb/local`; mothra (the browser in the default plumbing rules)
   is not in the test root.
 * `/dev/draw`: arcs; line end styles.

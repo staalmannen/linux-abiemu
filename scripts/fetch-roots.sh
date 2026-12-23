@@ -106,7 +106,7 @@ if want 9front && [ ! -e "$DEST/9front/bin/rc" ]; then
 	mkdir -p $T/bin $T/env $T/tmp $T/dev $T/net $T/mnt $T/srv $T/proc \
 		 $T/fd $T/n $T/usr/glenda
 	# the mount points the Plan 9 kernel's root device would provide
-	for m in temp wsys term acme plumb exportfs keys factotum web cpunote; do
+	for m in temp wsys term acme plumb exportfs keys factotum web cpunote aan; do
 		mkdir -p $T/mnt/$m
 	done
 	# the plumber's rules: 9front's own, with acme as the editor
