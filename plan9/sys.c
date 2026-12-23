@@ -204,6 +204,57 @@ static long p9_fdctl_open(unsigned int fd, bool cexec)
 	return ret;
 }
 
+/*
+ * Plan 9 lets the file of a running program be replaced (mk install over
+ * the grep that a pipeline is just using); Linux says ETXTBSY.  If @uname
+ * is such a file take the name away, so that the native open makes a new
+ * file; the program keeps the old one.  Returns the mode for the new
+ * file, or 0 if there was nothing to do.
+ */
+static umode_t p9_unbusy(const char __user *uname)
+{
+	struct dentry *parent;
+	struct inode *inode, *dir;
+	struct path path;
+	umode_t mode = 0;
+
+	if (user_path_at(AT_FDCWD, uname, LOOKUP_FOLLOW, &path))
+		return 0;
+	inode = d_inode(path.dentry);
+	if (!S_ISREG(inode->i_mode) ||
+	    atomic_read(&inode->i_writecount) >= 0 ||
+	    inode_permission(mnt_idmap(path.mnt), inode, MAY_WRITE) ||
+	    mnt_want_write(path.mnt))
+		goto out;
+	parent = dget_parent(path.dentry);
+	dir = d_inode(parent);
+	inode_lock_nested(dir, I_MUTEX_PARENT);
+	if (path.dentry->d_parent == parent && !d_unhashed(path.dentry) &&
+	    !inode_permission(mnt_idmap(path.mnt), dir, MAY_WRITE | MAY_EXEC) &&
+	    !vfs_unlink(mnt_idmap(path.mnt), dir, path.dentry, NULL))
+		mode = inode->i_mode & 0777;
+	inode_unlock(dir);
+	dput(parent);
+	mnt_drop_write(path.mnt);
+out:
+	path_put(&path);
+	return mode;
+}
+
+/* open for writing with truncation */
+static long p9_open_trunc(struct abi_ctx *ctx, unsigned int flags,
+			  unsigned long perm)
+{
+	umode_t mode = p9_unbusy((const char __user *)ctx->args[0]);
+
+	if (mode) {
+		flags |= O_CREAT;
+		perm = mode;
+	}
+	return abi_native4(ctx, __NR_openat, AT_FDCWD, ctx->args[0], flags,
+			   perm);
+}
+
 /* open(char *name, int mode) */
 static long p9_sys_open(struct abi_ctx *ctx)
 {
@@ -239,6 +290,9 @@ static long p9_sys_open(struct abi_ctx *ctx)
 			return fd;
 	}
 
+	if (ctx->args[1] & P9_OTRUNC)
+		return p9_open_trunc(ctx, p9_omode(ctx->args[1]) | O_LARGEFILE,
+				     0);
 	return abi_native4(ctx, __NR_openat, AT_FDCWD, ctx->args[0],
 			   p9_omode(ctx->args[1]) | O_LARGEFILE, 0);
 }
@@ -279,9 +333,8 @@ static long p9_sys_create(struct abi_ctx *ctx)
 				   O_RDONLY | O_DIRECTORY |
 				   (ctx->args[1] & P9_OCEXEC ? O_CLOEXEC : 0), 0);
 	}
-	return abi_native4(ctx, __NR_openat, AT_FDCWD, ctx->args[0],
-			   p9_omode(ctx->args[1]) | O_CREAT | O_TRUNC |
-			   O_LARGEFILE, perm & 0777);
+	return p9_open_trunc(ctx, p9_omode(ctx->args[1]) | O_CREAT | O_TRUNC |
+			     O_LARGEFILE, perm & 0777);
 }
 
 /* remove(char *name) */
