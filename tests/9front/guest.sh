@@ -289,6 +289,18 @@ echo local `{md5sum </usr/glenda/big}
 # through a pipe: exportfs writes the client's fd 1 at the offsets the
 # server's 9P client gives, which would overwrite a log file
 rcpu -h 'tcp!127.0.0.1!17019' -c 'echo hello from rcpu; cat /dev/user; echo; ls /mnt/term/usr/glenda/tl.rc' | cat
+# rimport: the server's exportfs, mounted here; rexport: ours, mounted
+# there for the remote command (whose output goes to /dev/null)
+mkdir -p /usr/glenda/rtree /n/imp /n/exp
+echo tree text > /usr/glenda/rtree/f
+rm -f /usr/glenda/rexp.out
+rimport 'tcp!127.0.0.1!17019' /usr/glenda/rtree /n/imp
+echo rimport `{cat /n/imp/f}
+echo written here > /n/imp/g
+echo rimport back `{cat /usr/glenda/rtree/g}
+unmount /n/imp
+rexport -m /n/exp /usr/glenda/rtree 'tcp!127.0.0.1!17019' rc -c 'cat /n/exp/f /n/exp/g > /usr/glenda/rexp.out'
+echo rexport `{cat /usr/glenda/rexp.out}
 TLEOF
 		cat > $G/tl2.rc <<'TLEOF'
 auth/factotum -n
@@ -304,7 +316,9 @@ TLEOF
 		ok=1
 		for want in '^encalgs .*aes_128_gcm_aead' '^secure hello' '^got ping' \
 			    'EncIn: ' '^hello from rcpu' '^glenda$' \
-			    '^/mnt/term/usr/glenda/tl.rc'; do
+			    '^/mnt/term/usr/glenda/tl.rc' '^rimport tree text' \
+			    '^rimport back written here' \
+			    '^rexport tree text written here'; do
 			grep -aq -- "$want" /tmp/tl.log || { echo "MISSING: tls $want"; ok=0; }
 		done
 		down=$(grep -a '^down ' /tmp/tl.log | cut -d' ' -f2)
@@ -314,7 +328,7 @@ TLEOF
 		grep -aq 'EncIn: aes_128_cbc' /tmp/tl2.log ||
 			{ echo "MISSING: tls aes_128_cbc"; ok=0; }
 		if [ $ok = 1 ]; then
-			echo "# tls: tlssrv/tlsclient (default and AES-CBC), 200 KB intact; rcpu"
+			echo "# tls: tlssrv/tlsclient (default and AES-CBC), 200 KB intact; rcpu, rimport, rexport"
 		else
 			fail=1; echo "--- tls log"; cat /tmp/tl.log /tmp/tl2.log
 		fi
