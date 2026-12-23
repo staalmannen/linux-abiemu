@@ -57,19 +57,19 @@ static u32 p9_mode(umode_t m)
 static size_t p9_convD2M(const struct kstat *k, const char *name, u8 *buf,
 			 size_t room)
 {
-	char uid[32], gid[32];
+	char uid[P9_USERMAX], gid[P9_USERMAX];
 	u32 mode = p9_mode(k->mode);
 	size_t n;
 	u8 *p;
 
 	/* our own files carry the Plan 9 user name (getuser() relies on it) */
 	if (uid_eq(k->uid, current_fsuid()))
-		strscpy(uid, p9_user_name(), sizeof(uid));
+		p9_user(uid);
 	else
 		snprintf(uid, sizeof(uid), "%u",
 			 from_kuid_munged(current_user_ns(), k->uid));
 	if (gid_eq(k->gid, current_fsgid()))
-		strscpy(gid, p9_user_name(), sizeof(gid));
+		p9_user(gid);
 	else
 		snprintf(gid, sizeof(gid), "%u",
 			 from_kgid_munged(current_user_ns(), k->gid));
@@ -132,7 +132,20 @@ static long p9_put_stat(const struct path *path, void __user *ubuf, size_t n)
 long p9_sys_stat(struct abi_ctx *ctx)
 {
 	struct path path;
+	struct file *file;
+	unsigned int fd;
 	long ret;
+
+	/* /fd/N (#d) is the channel of N, as for open (sys.c) */
+	if (p9_fd_name((const char __user *)ctx->args[0], &fd)) {
+		file = fget_raw(fd);
+		if (!file)
+			return -ENOENT;
+		ret = p9_put_stat(&file->f_path, (void __user *)ctx->args[1],
+				  ctx->args[2]);
+		fput(file);
+		return ret;
+	}
 
 	ret = user_path_at(AT_FDCWD, (const char __user *)ctx->args[0],
 			   LOOKUP_FOLLOW, &path);
@@ -331,8 +344,9 @@ static int p9_apply_wstat(const struct path *path, const struct p9_wstat *w)
 	}
 	if (w->gid[0]) {
 		unsigned int gid;
+		char me[P9_USERMAX];
 
-		if (!strcmp(w->gid, p9_user_name()))
+		if (!strcmp(w->gid, p9_user(me)))
 			gid = from_kgid_munged(current_user_ns(), current_fsgid());
 		else if (kstrtouint(w->gid, 10, &gid))
 			return -EPERM;

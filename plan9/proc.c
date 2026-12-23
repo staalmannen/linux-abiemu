@@ -60,7 +60,7 @@ static const struct {
 	umode_t		mode;
 	bool		lines;		/* one line per read() */
 } procfiles[Qmax] = {
-	[Qargs]		= { "args",	0444 },
+	[Qargs]		= { "args",	0644 },
 	[Qctl]		= { "ctl",	0222 },
 	[Qfd]		= { "fd",	0444, true },
 	[Qnote]		= { "note",	0222 },
@@ -93,7 +93,7 @@ static const char *task_user(struct task_struct *t, char *buf, size_t n)
 	uid_t uid = from_kuid_munged(current_user_ns(), task_uid(t));
 
 	if (uid == from_kuid_munged(current_user_ns(), current_uid()))
-		return p9_user_name();
+		return p9_task_user(t, buf);
 	snprintf(buf, n, "%u", uid);
 	return buf;
 }
@@ -145,7 +145,7 @@ static int quote(char *buf, size_t n, const char *s)
 
 static int gen_status(struct task_struct *t, char *buf, size_t n)
 {
-	char text[TASK_COMM_LEN], ubuf[16], *c;
+	char text[TASK_COMM_LEN], ubuf[P9_USERMAX], *c;
 	struct task_struct *th;
 	u64 ut = 0, st = 0, real, cut, cst, mem = 0;
 	struct mm_struct *mm;
@@ -185,13 +185,64 @@ static int gen_status(struct task_struct *t, char *buf, size_t n)
 		mem, 10 - nice / 2, 10 - nice / 2);
 }
 
+/*
+ * Text written to args replaces what reading it gives, as on Plan 9
+ * (rcpu and rconnect label themselves this way).  By tgid; an entry
+ * left by a dead process whose pid was reused is ignored.
+ */
+struct p9args {
+	struct rcu_head	rcu;
+	u64		start;
+	char		text[];
+};
+static DEFINE_XARRAY(p9_args);
+
+static int args_set(struct task_struct *t, const char *text)
+{
+	size_t len = strlen(text) + 1;
+	struct p9args *a = kmalloc(sizeof(*a) + len, GFP_KERNEL), *old;
+
+	if (!a)
+		return -ENOMEM;
+	a->start = t->group_leader->start_boottime;
+	memcpy(a->text, text, len);
+	old = xa_store(&p9_args, task_tgid_nr(t), a, GFP_KERNEL);
+	if (xa_is_err(old)) {
+		kfree(a);
+		return xa_err(old);
+	}
+	if (old)
+		kfree_rcu(old, rcu);
+	return 0;
+}
+
+static void args_exit(void)
+{
+	struct p9args *a;
+	unsigned long i;
+
+	xa_for_each(&p9_args, i, a)
+		kfree(a);
+	xa_destroy(&p9_args);
+}
+
 static int gen_args(struct task_struct *t, char *buf, size_t n)
 {
-	struct mm_struct *mm = get_task_mm(t);
+	struct mm_struct *mm;
+	struct p9args *sa;
 	unsigned long len;
 	char *raw, *a, *end;
 	int got, i = 0;
 
+	rcu_read_lock();
+	sa = xa_load(&p9_args, task_tgid_nr(t));
+	if (sa && sa->start == t->group_leader->start_boottime) {
+		i = scnprintf(buf, n, "%s", sa->text);
+		rcu_read_unlock();
+		return i;
+	}
+	rcu_read_unlock();
+	mm = get_task_mm(t);
 	if (!mm)
 		return 0;
 	len = min_t(unsigned long, mm->arg_end - mm->arg_start, PAGE_SIZE - 1);
@@ -503,7 +554,46 @@ static int note_sig(const char *note)
 	for (i = 0; i < ARRAY_SIZE(map); i++)
 		if (!strcmp(map[i].n, note))
 			return map[i].sig;
-	return SIGTERM;
+	return 0;	/* queued with its text, sent as P9_SIGNOTE */
+}
+
+/* a note for one process */
+static int note_proc(struct pid *pid, const char *msg)
+{
+	struct task_struct *t;
+	int sig = note_sig(msg), err;
+
+	if (sig)
+		return kill_pid(pid, sig, 1);
+	t = get_pid_task(pid, PIDTYPE_TGID);
+	if (!t)
+		return -ESRCH;
+	err = p9_note_post(t, msg);
+	put_task_struct(t);
+	return err ?: kill_pid(pid, P9_SIGNOTE, 1);
+}
+
+/* a note for every process of the group */
+static int note_group(struct pid *pg, const char *msg)
+{
+	struct task_struct *t, *ts[64];
+	int sig = note_sig(msg), n = 0, i;
+
+	if (!sig) {
+		/* the text first, for each (the lists are RCU safe) */
+		rcu_read_lock();
+		do_each_pid_task(pg, PIDTYPE_PGID, t) {
+			if (n < ARRAY_SIZE(ts))
+				ts[n++] = get_task_struct(t);
+		} while_each_pid_task(pg, PIDTYPE_PGID, t);
+		rcu_read_unlock();
+		for (i = 0; i < n; i++) {
+			p9_note_post(ts[i], msg);
+			put_task_struct(ts[i]);
+		}
+		sig = P9_SIGNOTE;
+	}
+	return kill_pgrp(pg, sig, 1);
 }
 
 /*
@@ -640,8 +730,17 @@ static ssize_t proc_file_write(struct file *file, const char __user *ubuf,
 	msg[n] = 0;
 	strim(msg);
 	switch (PROC_Q(inode)) {
+	case Qargs:
+		t = get_pid_task(pid, PIDTYPE_TGID);
+		if (!t)
+			return -ESRCH;
+		err = -EPERM;
+		if (uid_eq(task_uid(t), current_uid()) || capable(CAP_KILL))
+			err = args_set(t, msg);
+		put_task_struct(t);
+		break;
 	case Qnote:
-		err = kill_pid(pid, note_sig(msg), 1);
+		err = note_proc(pid, msg);
 		break;
 	case Qnotepg:
 		t = get_pid_task(pid, PIDTYPE_TGID);
@@ -649,7 +748,7 @@ static ssize_t proc_file_write(struct file *file, const char __user *ubuf,
 			return -ESRCH;
 		pg = get_pid(task_pgrp(t));
 		put_task_struct(t);
-		err = kill_pgrp(pg, note_sig(msg), 1);
+		err = note_group(pg, msg);
 		put_pid(pg);
 		break;
 	case Qctl:
@@ -920,6 +1019,7 @@ void p9_proc_exit(void)
 {
 	unregister_filesystem(&proc_fs_type);
 	xa_destroy(&p9_mlock_pending);
+	args_exit();
 	if (linux_proc)
 		kern_unmount(linux_proc);
 }

@@ -148,7 +148,9 @@ program's handler, or kills it as before.
   group is kept per process (by tgid) across fork and exec, and `RFREND`
   makes a new one. Without groups, two copies of exportfs, whose slave
   procs wait on the address of their `Proc` (the same in both), handed
-  requests to each other's slaves.
+  requests to each other's slaves. A waiter's entry is on its kernel
+  stack, so the proc that meets it takes the value before it lets go
+  of the lock.
 * `int` and `long` are 32 bit on Plan 9 amd64, so the upper half of their
   stack slots is garbage: a table of argument types per call says which
   ones to extend.
@@ -158,7 +160,12 @@ program's handler, or kills it as before.
   each name in it is a "magic link" like `/proc/N/fd/N`, which jumps
   (`nd_jump_link`, found through a kprobe) to the first member that has
   the name, so every operation after the lookup is the member's own. A
-  union stacked on a union copies its members. Members remember the
+  member's entry that is a symbolic link (`/bin/echo ->
+  ../amd64/bin/echo`) is followed here, relative to the member: leading
+  `..`s climb from it, and an absolute target is looked up from the
+  process's root. `bind` of a directory on itself (`bind /rc /rc`, which
+  `/lib/namespace` does when `$rootdir` is empty) does nothing, as on
+  Plan 9. A union stacked on a union copies its members. Members remember the
   mount namespace they were taken in and their names: in a namespace
   copied by `rfork(RFNAMEG)` they are found again by name, because the
   original namespace's mounts (`/dev/draw` under `/dev`) go away with it.
@@ -178,7 +185,10 @@ program's handler, or kills it as before.
   an `OTRUNC` open, which Plan 9 servers refuse. An `Rread` with more
   data than its `Tread` asked for (rio's `wctl` always sends 72 bytes)
   is cut to the count, as Plan 9's mount driver does; Linux's 9P client
-  would drop the whole connection.
+  would drop the whole connection. When the last session ends and no
+  process holds the channel any more, the multiplexer hangs up (its
+  reader gets a `SIGKILL` it allows), as Plan 9 closes an unused mount
+  channel: `rcpu`'s client waits for exactly that.
 * `fauth(fd, aname)` opens a session of its own on the multiplexer and
   sends `Tauth` from the kernel; the descriptor it returns is an
   anonymous file whose reads and writes are `Tread` and `Twrite` on the
@@ -198,7 +208,23 @@ program's handler, or kills it as before.
   been dropped.
 * Notes are signals. `notify` installs one handler for the signals that
   correspond to notes; the handler gets a Plan 9 `Ureg` and the note
-  string.
+  string. Notes without a signal of their own (exportfs's `flush`) are
+  queued with their text, by tgid, at most five as in Plan 9, and sent
+  as `SIGRTMIN+8`; the handler is given the next queued text. Handlers
+  are installed without `SA_RESTART`: a note interrupts a system call,
+  which then fails with `interrupted` instead of being restarted, so a
+  flushed exportfs slave gets out of its read.
+* `pread`/`pwrite` on a pipe, socket or terminal ignore the offset, as on
+  Plan 9 (Linux would fail with `ESPIPE`): exportfs writes the client's
+  `/fd/1` at the offsets the remote mount gives.
+* `/fd/N` is recognised by its directory, not its spelling: exportfs
+  serving `/` asks for `./fd/10`. `stat` of it is the `fstat` of N.
+* `/dev/caphash` and `/dev/capuse`: factotum writes the HMAC-SHA1 of each
+  capability `from@to@key` it hands out to `caphash` (root only);
+  writing the capability to `capuse` checks and consumes the hash, and
+  makes `to` the Plan 9 user of the writing process and its later
+  children (`/dev/user`, file owners, `ps`). The Linux uid is unchanged.
+  `/proc/N/args` can be written, as on Plan 9.
 
 * `/srv` (`p9srv`) is one file system for the whole machine. Writing a
   descriptor number into `/srv/name` keeps a reference to that file; the
@@ -228,6 +254,19 @@ program's handler, or kills it as before.
 * `/dev/consctl` `rawon` switches the terminal to raw mode, or, for the
   keyboard device of `abi_p9draw`, tells it to stop line editing.
 * `/fd/N` opens are a `dup`.
+
+`/net/tls` (`p9net/tls.c`) is Plan 9's TLS record layer (`devtls`):
+`clone` gives a conversation whose `ctl` takes `fd`, `version`,
+`secret`, `changecipher`, `opened`, `alert` and `hangup`; libsec does
+the handshake in user space through `hand`, and `data` carries
+application data. Records are sealed with the kernel crypto API:
+`hmac(md5|sha1|sha256)` with `cbc(aes)` for the CBC suites, and
+`rfc7539(chacha20,poly1305)` and `gcm(aes)` as AEADs (nonce as in TLS
+1.2's ChaCha20 suite and in RFC 5288). `encalgs` lists only what the
+kernel provides; the module parameter `tlsciphers` narrows it (the tests
+use it to force AES-CBC). `data` has `read_iter`, `write_iter` and
+`poll`, so that the multiplexer can mount it (`rcpu`'s
+`mount -nc /fd/0 /mnt/term`).
 
 `/net` (`abi_p9net`) and `/dev/draw` (`abi_p9draw`) are file systems
 mounted inside the Plan 9 tree. `/net/cs` translates `proto!host!service`

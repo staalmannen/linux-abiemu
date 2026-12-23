@@ -15,6 +15,13 @@
  *	cputime		6 times in ms
  *	osversion	"2000"
  *	consctl		rawon/rawoff, see consctl_raw()
+ *	caphash		factotum writes the SHA1 HMAC of each capability
+ *	capuse		"from@to@key" there switches the writer to user "to"
+ *
+ * The Plan 9 user is the module parameter "user" until a process
+ * changes it through capuse (auth_chuid, as tlssrv -a and rcpu's server
+ * do); the new name is the process's own and is inherited over fork.
+ * It is only the Plan 9 name: the Linux uid stays the same.
  */
 #include <linux/kernel.h>
 #include <linux/module.h>
@@ -34,6 +41,10 @@
 #include <linux/mman.h>
 #include <linux/termios.h>
 #include <asm/ioctls.h>
+#include <linux/xarray.h>
+#include <linux/rcupdate.h>
+#include <crypto/sha1.h>
+#include <crypto/utils.h>
 
 #include "plan9.h"
 
@@ -41,17 +52,210 @@ static char *user = "glenda";
 module_param(user, charp, 0644);
 MODULE_PARM_DESC(user, "the Plan 9 user name in /dev/user and /dev/hostowner");
 
-const char *p9_user_name(void)
+/*
+ * Users set through capuse, by tgid.  An entry belongs to the process
+ * that started at @start; one left behind by a dead process whose pid
+ * was reused is ignored (and replaced at the next fork or capuse).
+ */
+struct p9user {
+	struct rcu_head	rcu;
+	u64		start;
+	char		name[P9_USERMAX];
+};
+static DEFINE_XARRAY(p9_users);
+
+static u64 proc_start(struct task_struct *t)
 {
-	return user;
+	return t->group_leader->start_boottime;
 }
 
+const char *p9_task_user(struct task_struct *t, char *buf)
+{
+	struct p9user *u;
+
+	rcu_read_lock();
+	u = xa_load(&p9_users, task_tgid_nr(t));
+	if (u && u->start == proc_start(t))
+		strscpy(buf, u->name, P9_USERMAX);
+	else
+		strscpy(buf, user, P9_USERMAX);
+	rcu_read_unlock();
+	return buf;
+}
+
+const char *p9_user(char *buf)
+{
+	return p9_task_user(current, buf);
+}
+
+static int p9_user_store(struct task_struct *t, const char *name)
+{
+	struct p9user *u = kzalloc(sizeof(*u), GFP_ATOMIC), *old;
+
+	if (!u)
+		return -ENOMEM;
+	u->start = proc_start(t);
+	strscpy(u->name, name, sizeof(u->name));
+	old = xa_store(&p9_users, task_tgid_nr(t), u, GFP_ATOMIC);
+	if (xa_is_err(old)) {
+		kfree(u);
+		return xa_err(old);
+	}
+	if (old)
+		kfree_rcu(old, rcu);
+	return 0;
+}
+
+/* a new process inherits its parent's user (called from fork_task) */
+void p9_user_fork(struct task_struct *child)
+{
+	struct p9user *u;
+	char name[P9_USERMAX];
+	bool set = false;
+
+	if (child->tgid == current->tgid)
+		return;
+	rcu_read_lock();
+	u = xa_load(&p9_users, task_tgid_nr(current));
+	if (u && u->start == proc_start(current)) {
+		strscpy(name, u->name, sizeof(name));
+		set = true;
+	}
+	rcu_read_unlock();
+	if (set)
+		p9_user_store(child, name);
+	else {
+		u = xa_erase(&p9_users, task_tgid_nr(child));
+		if (u)
+			kfree_rcu(u, rcu);
+	}
+}
+
+/*
+ * caphash: the hashes factotum has handed out, used at most once.
+ * Plan 9 keeps them until used; we keep the newest Maxcaps.
+ */
+#define MAXCAPS	128
+static u8 caps[MAXCAPS][SHA1_DIGEST_SIZE];
+static unsigned int ncaps, capnext;
+static DEFINE_SPINLOCK(caplock);
+
+/* only the host owner (root here) may hand out capabilities */
+static int caphash_fopen(struct inode *ino, struct file *f)
+{
+	return capable(CAP_SYS_ADMIN) ? 0 : -EPERM;
+}
+
+static ssize_t caphash_write(struct file *f, const char __user *buf,
+			     size_t n, loff_t *pos)
+{
+	u8 h[SHA1_DIGEST_SIZE];
+
+	if (n < sizeof(h))
+		return -EINVAL;
+	if (copy_from_user(h, buf, sizeof(h)))
+		return -EFAULT;
+	spin_lock(&caplock);
+	memcpy(caps[capnext], h, sizeof(h));
+	capnext = (capnext + 1) % MAXCAPS;
+	if (ncaps < MAXCAPS)
+		ncaps++;
+	spin_unlock(&caplock);
+	memzero_explicit(h, sizeof(h));
+	return n;
+}
+
+static bool cap_take(const u8 *h)
+{
+	unsigned int i, j;
+	bool found = false;
+
+	spin_lock(&caplock);
+	for (i = 0; i < ncaps; i++) {
+		j = (capnext + MAXCAPS - 1 - i) % MAXCAPS;
+		if (!crypto_memneq(caps[j], h, SHA1_DIGEST_SIZE)) {
+			/* move the oldest one into the hole */
+			unsigned int last = (capnext + MAXCAPS - ncaps) % MAXCAPS;
+
+			memcpy(caps[j], caps[last], SHA1_DIGEST_SIZE);
+			memzero_explicit(caps[last], SHA1_DIGEST_SIZE);
+			ncaps--;
+			found = true;
+			break;
+		}
+	}
+	spin_unlock(&caplock);
+	return found;
+}
+
+static ssize_t capuse_write(struct file *f, const char __user *buf,
+			    size_t n, loff_t *pos)
+{
+	char *cp, *key, *from, *to, me[P9_USERMAX];
+	u8 h[SHA1_DIGEST_SIZE];
+	ssize_t ret;
+
+	if (n >= 1024)
+		return -E2BIG;
+	cp = memdup_user_nul(buf, n);
+	if (IS_ERR(cp))
+		return PTR_ERR(cp);
+	ret = -EINVAL;
+	from = cp;
+	key = strrchr(cp, '@');
+	if (!key) {
+		p9_errsave_set("read or write too short");
+		goto out;
+	}
+	*key++ = 0;
+	hmac_sha1_usingrawkey(key, strlen(key), from, strlen(from), h);
+	to = strchr(from, '@');
+	if (!to) {
+		to = from;
+	} else {
+		*to++ = 0;
+		if (strcmp(from, p9_user(me))) {
+			p9_errsave_set("capability must match user");
+			goto out;
+		}
+	}
+	if (!*to || strlen(to) >= P9_USERMAX || !cap_take(h)) {
+		char err[128];
+
+		snprintf(err, sizeof(err), "invalid capability %s@%s", from, key);
+		p9_errsave_set(err);
+		ret = -EPERM;
+		goto out;
+	}
+	ret = p9_user_store(current, to);
+	if (!ret)
+		ret = n;
+out:
+	memzero_explicit(h, sizeof(h));
+	kfree_sensitive(cp);
+	return ret;
+}
+
+static const struct file_operations caphash_fops = {
+	.owner	= THIS_MODULE,
+	.open	= caphash_fopen,
+	.write	= caphash_write,
+	.llseek	= noop_llseek,
+};
+
+static const struct file_operations capuse_fops = {
+	.owner	= THIS_MODULE,
+	.write	= capuse_write,
+	.llseek	= noop_llseek,
+};
+
 enum { C_BINTIME, C_TIME, C_PID, C_PPID, C_USER, C_HOSTOWNER, C_SYSNAME,
-       C_CPUTIME, C_OSVERSION, C_CONSCTL, NCONS };
+       C_CPUTIME, C_OSVERSION, C_CONSCTL, C_CAPHASH, C_CAPUSE, NCONS };
 
 static const char *const cons_names[NCONS] = {
 	"p9bintime", "p9time", "p9pid", "p9ppid", "p9user", "p9hostowner",
 	"p9sysname", "p9cputime", "p9osversion", "p9consctl",
+	"p9caphash", "p9capuse",
 };
 
 static struct miscdevice cons_dev[NCONS];
@@ -98,6 +302,9 @@ static ssize_t cons_read(struct file *f, char __user *buf, size_t n,
 		len = scnprintf(s, sizeof(s), "%11d ", ppid);
 		break;
 	case C_USER:
+		p9_user(s);
+		len = strlen(s);
+		break;
 	case C_HOSTOWNER:
 		len = scnprintf(s, sizeof(s), "%s", user);
 		break;
@@ -245,9 +452,14 @@ int p9_devcons_init(void)
 	for (i = 0; i < NCONS; i++) {
 		cons_dev[i] = (struct miscdevice){
 			.minor = MISC_DYNAMIC_MINOR, .name = cons_names[i],
-			.fops = i == C_CONSCTL ? &consctl_fops : &cons_fops,
-			.mode = i == C_CONSCTL ? 0666 : 0444,
+			.fops = &cons_fops, .mode = 0444,
 		};
+		if (i == C_CONSCTL)
+			cons_dev[i].fops = &consctl_fops, cons_dev[i].mode = 0666;
+		else if (i == C_CAPHASH)
+			cons_dev[i].fops = &caphash_fops, cons_dev[i].mode = 0200;
+		else if (i == C_CAPUSE)
+			cons_dev[i].fops = &capuse_fops, cons_dev[i].mode = 0222;
 		err = misc_register(&cons_dev[i]);
 		if (err) {
 			while (i--)
@@ -262,6 +474,13 @@ void p9_devcons_exit(void)
 {
 	int i;
 
+	struct p9user *u;
+	unsigned long idx;
+
 	for (i = 0; i < NCONS; i++)
 		misc_deregister(&cons_dev[i]);
+	xa_for_each(&p9_users, idx, u)
+		kfree(u);
+	xa_destroy(&p9_users);
+	memzero_explicit(caps, sizeof(caps));
 }

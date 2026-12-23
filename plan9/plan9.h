@@ -64,14 +64,20 @@ void p9_mlock_fork(struct task_struct *child);
 /* errstr.c */
 bool p9_errsave_take(char *buf, size_t n);
 bool p9_errsave_pending(void);
+void p9_errsave_set(const char *s);
 void p9_errsave_init(void);
 void p9_errsave_exit(void);
 bool p9_exitmsg_take(pid_t pid, char *buf);
+/* note.c: notes with no signal of their own travel as P9_SIGNOTE */
+#define P9_SIGNOTE	(SIGRTMIN + 8)
+int p9_note_post(struct task_struct *t, const char *msg);
+void p9_note_exit(void);
 const char *p9_note_name(int lsig, char *buf, unsigned long addr,
 			 unsigned long pc);
 
 /* dir.c */
 long p9_sys_stat(struct abi_ctx *ctx);
+bool p9_fd_name(const char __user *uname, unsigned int *fd);
 long p9_sys_fstat(struct abi_ctx *ctx);
 long p9_sys_wstat(struct abi_ctx *ctx);
 long p9_sys_fwstat(struct abi_ctx *ctx);
@@ -118,7 +124,10 @@ int p9_proc_init(void);
 void p9_proc_exit(void);
 
 /* devcons.c */
-const char *p9_user_name(void);
+#define P9_USERMAX	64
+const char *p9_user(char *buf);	/* buf: P9_USERMAX bytes */
+const char *p9_task_user(struct task_struct *t, char *buf);
+void p9_user_fork(struct task_struct *child);
 long p9_srv_open(const char __user *upath, bool cexec);
 
 /* devcons.c */

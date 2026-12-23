@@ -74,7 +74,7 @@ if [ "$OS" = plan9 ]; then
 			ln -sf console "$ROOT/dev/cons"
 		fi
 	fi
-	for f in bintime time pid ppid user hostowner sysname cputime osversion consctl; do
+	for f in bintime time pid ppid user hostowner sysname cputime osversion consctl caphash capuse; do
 		ln -sf p9$f "$ROOT/dev/$f"
 	done
 	# rc variables: the value, list elements NUL separated, no newline
@@ -86,6 +86,9 @@ if [ "$OS" = plan9 ]; then
 		printf '/' > "$ROOT/env/home"
 	fi
 	printf '%s' "${P9SYSNAME:-$(hostname 2>/dev/null || echo plan9)}" > "$ROOT/env/sysname"
+	# as Plan 9's boot does (/lib/namespace binds /$cputype/bin)
+	printf 'amd64' > "$ROOT/env/cputype"
+	printf 'amd64' > "$ROOT/env/objtype"
 	# as Plan 9's boot does: the local time zone for date(1) and ctime(2)
 	[ -e "$ROOT/env/timezone" ] || [ ! -e "$ROOT/adm/timezone/local" ] ||
 		cp "$ROOT/adm/timezone/local" "$ROOT/env/timezone"

@@ -12,6 +12,8 @@
 #include <linux/signal.h>
 #include <linux/slab.h>
 #include <linux/sched.h>
+#include <linux/xarray.h>
+#include <linux/spinlock.h>
 #include <asm/unistd.h>
 #include <asm/sigcontext.h>
 
@@ -20,13 +22,98 @@
 /* the signals a note handler receives */
 static const int p9_note_sigs[] = {
 	SIGHUP, SIGINT, SIGQUIT, SIGALRM, SIGTERM, SIGPIPE, SIGUSR1, SIGUSR2,
-	SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGTRAP, SIGSYS,
+	SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGTRAP, SIGSYS, P9_SIGNOTE,
 };
+
+/*
+ * Notes with no signal of their own ("flush" from exportfs, say) are
+ * queued here, by tgid, and sent as P9_SIGNOTE; the handler is given
+ * the next queued text.  As in Plan 9, a process holds at most NNOTE
+ * of them.  An entry left by a dead process whose pid was reused is
+ * recognised by its start time and emptied.
+ */
+#define P9_NNOTE	5
+
+struct p9noteq {
+	u64	start;
+	int	n;
+	char	msg[P9_NNOTE][P9_ERRMAX];
+};
+static DEFINE_XARRAY(p9_noteqs);
+static DEFINE_SPINLOCK(p9_noteq_lock);
+
+static u64 proc_start(struct task_struct *t)
+{
+	return t->group_leader->start_boottime;
+}
+
+int p9_note_post(struct task_struct *t, const char *msg)
+{
+	struct p9noteq *q, *nq = kzalloc(sizeof(*nq), GFP_KERNEL);
+	int err = 0;
+
+	spin_lock(&p9_noteq_lock);
+	q = xa_load(&p9_noteqs, task_tgid_nr(t));
+	if (!q) {
+		if (!nq) {
+			spin_unlock(&p9_noteq_lock);
+			return -ENOMEM;
+		}
+		q = nq;
+		nq = NULL;
+		err = xa_err(xa_store(&p9_noteqs, task_tgid_nr(t), q, GFP_ATOMIC));
+		if (err) {
+			spin_unlock(&p9_noteq_lock);
+			kfree(q);
+			return err;
+		}
+		q->start = proc_start(t);
+	}
+	if (q->start != proc_start(t)) {
+		q->start = proc_start(t);
+		q->n = 0;
+	}
+	if (q->n < P9_NNOTE)
+		strscpy(q->msg[q->n++], msg, P9_ERRMAX);
+	else
+		err = -ENOSPC;
+	spin_unlock(&p9_noteq_lock);
+	kfree(nq);
+	return err;
+}
+
+/* the next queued note of the current process, or "note" */
+static const char *p9_note_pop(char *buf)
+{
+	struct p9noteq *q;
+
+	strscpy(buf, "note", P9_ERRMAX);
+	spin_lock(&p9_noteq_lock);
+	q = xa_load(&p9_noteqs, task_tgid_nr(current));
+	if (q && q->start == proc_start(current) && q->n > 0) {
+		strscpy(buf, q->msg[0], P9_ERRMAX);
+		memmove(q->msg[0], q->msg[1], --q->n * P9_ERRMAX);
+	}
+	spin_unlock(&p9_noteq_lock);
+	return buf;
+}
+
+void p9_note_exit(void)
+{
+	struct p9noteq *q;
+	unsigned long i;
+
+	xa_for_each(&p9_noteqs, i, q)
+		kfree(q);
+	xa_destroy(&p9_noteqs);
+}
 
 const char *p9_note_name(int lsig, char *buf, unsigned long addr,
 			 unsigned long pc)
 {
 	switch (lsig) {
+	case P9_SIGNOTE:
+		return p9_note_pop(buf);
 	case SIGHUP:	return "hangup";
 	case SIGINT:	return "interrupt";
 	case SIGQUIT:	return "quit";
@@ -72,7 +159,8 @@ long p9_sys_notify(struct abi_ctx *ctx)
 	struct p9_task *t = p9_task();
 	struct abi_sigact act = {
 		.handler = ctx->args[0] ?: (unsigned long)SIG_DFL,
-		.flags = SA_RESTART,
+		/* a note interrupts a system call, which is not restarted */
+		.flags = 0,
 		.mask = ~0ULL,		/* notes are not nested */
 	};
 

@@ -75,6 +75,8 @@ if want 9front && [ ! -e "$DEST/9front/bin/rc" ]; then
 		cp -a $N/rc $N/adm/timezone $T/ 2>/dev/null || true
 		mv $T/timezone $T/adm/ 2>/dev/null || true
 		cp -a $N/lib/ndb/local $N/lib/fortunes $T/lib/ndb/ 2>/dev/null || true
+		# newns() (auth_chuid: tlssrv -a, rcpu's server) reads it
+		cp -a $N/lib/namespace $T/lib/ 2>/dev/null || true
 		cp -a $N/lib/font/bit/lucm $N/lib/font/bit/vga $T/lib/font/bit/
 		for b in rc ls cat echo date mkdir rm mv cp wc sed awk grep sort \
 			 test du bind mount unmount ramfs sleep seq xd cmp tail \
@@ -94,7 +96,8 @@ if want 9front && [ ! -e "$DEST/9front/bin/rc" ]; then
 		mkdir -p $T/amd64/bin/auth
 		# and the auth server: keyfs, authsrv and their setup tools
 		for b in factotum userpasswd debug none keyfs authsrv \
-			 changeuser wrkey printnetkey status enable disable; do
+			 changeuser wrkey printnetkey status enable disable \
+			 rsagen rsa2x509 pemencode; do
 			[ -e $N/amd64/bin/auth/$b ] && cp $N/amd64/bin/auth/$b $T/amd64/bin/auth/
 		done
 		mkdir -p $T/sys/lib
@@ -103,7 +106,7 @@ if want 9front && [ ! -e "$DEST/9front/bin/rc" ]; then
 	mkdir -p $T/bin $T/env $T/tmp $T/dev $T/net $T/mnt $T/srv $T/proc \
 		 $T/fd $T/n $T/usr/glenda
 	# the mount points the Plan 9 kernel's root device would provide
-	for m in temp wsys term acme plumb exportfs keys factotum web; do
+	for m in temp wsys term acme plumb exportfs keys factotum web cpunote; do
 		mkdir -p $T/mnt/$m
 	done
 	# the plumber's rules: 9front's own, with acme as the editor
@@ -118,7 +121,7 @@ if want 9front && [ ! -e "$DEST/9front/bin/rc" ]; then
 		n=$(basename $f)
 		[ -e $T/bin/$n ] || ln -s ..${f#$T} $T/bin/$n
 	done
-	for d in auth aux; do
+	for d in auth aux ndb; do
 		[ -d $T/amd64/bin/$d ] && { [ -e $T/bin/$d ] || ln -s ../amd64/bin/$d $T/bin/$d; }
 	done
 	rm -rf "$TMP"

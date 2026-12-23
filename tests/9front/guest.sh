@@ -268,7 +268,58 @@ EOF
 	else
 		fail=1; echo "--- auth server log"; cat /tmp/au.log
 	fi
-	killall listen1 authsrv hjfs keyfs factotum 2>/dev/null
+	# TLS (/net/tls): tlssrv and tlsclient with a dp9ik key from the
+	# auth server, first with the default cipher, then AES-CBC only;
+	# then rcpu, whose server switches to the user through /dev/capuse
+	# and mounts the client's name space over the TLS connection.
+	if [ -x $R/bin/tlssrv ] && [ -e $R/rc/bin/rcpu ]; then
+		dd if=/dev/urandom of=$G/big bs=1k count=200 2>/dev/null
+		cat > $G/tl.rc <<'TLEOF'
+auth/factotum -n
+echo 'key proto=dp9ik dom=nativix user=glenda !password=s3cretpw' >/mnt/factotum/ctl
+echo encalgs `{cat /net/tls/encalgs}
+aux/listen1 -q -t 'tcp!*!17020' /bin/tlssrv -A /bin/rc -c 'echo secure hello; line=`{read}; echo got $line; grep Enc /net/tls/*/status' &
+aux/listen1 -q -t 'tcp!*!17022' /bin/tlssrv -A /bin/cat /usr/glenda/big &
+aux/listen1 -q -t 'tcp!*!17019' /rc/bin/service/tcp17019 &
+sleep 1
+tlsclient -a 'tcp!127.0.0.1!17020' /bin/rc -c 'echo ping; cat >[1=3]' >[3=1]
+tlsclient -a 'tcp!127.0.0.1!17022' /bin/rc -c 'cat >[1=3]' >[3]/usr/glenda/down
+echo down `{md5sum </usr/glenda/down}
+echo local `{md5sum </usr/glenda/big}
+# through a pipe: exportfs writes the client's fd 1 at the offsets the
+# server's 9P client gives, which would overwrite a log file
+rcpu -h 'tcp!127.0.0.1!17019' -c 'echo hello from rcpu; cat /dev/user; echo; ls /mnt/term/usr/glenda/tl.rc' | cat
+TLEOF
+		cat > $G/tl2.rc <<'TLEOF'
+auth/factotum -n
+echo 'key proto=dp9ik dom=nativix user=glenda !password=s3cretpw' >/mnt/factotum/ctl
+tlsclient -a 'tcp!127.0.0.1!17020' /bin/rc -c 'echo ping; cat >[1=3]' >[3=1]
+TLEOF
+		timeout -s KILL 90 env MODDIR=/mod sh /t/abiemu-chroot plan9 $R \
+			/bin/rc /usr/glenda/tl.rc > /tmp/tl.log 2>&1
+		echo aes_128_cbc > /sys/module/abi_p9net/parameters/tlsciphers
+		timeout -s KILL 60 env MODDIR=/mod sh /t/abiemu-chroot plan9 $R \
+			/bin/rc /usr/glenda/tl2.rc > /tmp/tl2.log 2>&1
+		echo > /sys/module/abi_p9net/parameters/tlsciphers
+		ok=1
+		for want in '^encalgs .*aes_128_gcm_aead' '^secure hello' '^got ping' \
+			    'EncIn: ' '^hello from rcpu' '^glenda$' \
+			    '^/mnt/term/usr/glenda/tl.rc'; do
+			grep -aq -- "$want" /tmp/tl.log || { echo "MISSING: tls $want"; ok=0; }
+		done
+		down=$(grep -a '^down ' /tmp/tl.log | cut -d' ' -f2)
+		local=$(grep -a '^local ' /tmp/tl.log | cut -d' ' -f2)
+		[ -n "$down" ] && [ "$down" = "$local" ] ||
+			{ echo "MISSING: tls download checksum"; ok=0; }
+		grep -aq 'EncIn: aes_128_cbc' /tmp/tl2.log ||
+			{ echo "MISSING: tls aes_128_cbc"; ok=0; }
+		if [ $ok = 1 ]; then
+			echo "# tls: tlssrv/tlsclient (default and AES-CBC), 200 KB intact; rcpu"
+		else
+			fail=1; echo "--- tls log"; cat /tmp/tl.log /tmp/tl2.log
+		fi
+	fi
+	killall listen1 authsrv hjfs keyfs factotum tlssrv exportfs 2>/dev/null
 fi
 dmesg | grep -E "abiemu: plan9|traps:|BUG|Oops|WARNING"
 [ $fail = 0 ] && echo "RESULT 9front: PASS" || echo "RESULT 9front: FAIL"
