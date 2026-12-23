@@ -297,6 +297,30 @@ static int conv_socket(struct conv *c, int family)
 	return sock_create(family, c->proto->type, c->proto->ipproto, &c->sock);
 }
 
+/*
+ * "bind" and "announce" set the local address; port 0 picks a free one
+ * at once, which the file local then shows.  A socket takes an address
+ * only once, so a second message gets a new socket.
+ */
+static int conv_bind(struct conv *c, char *arg)
+{
+	struct sockaddr_storage ss;
+	int err, len;
+
+	err = parse_addr(arg, &ss, &len);
+	if (err)
+		return err;
+	if (c->sock) {
+		sock_release(c->sock);
+		c->sock = NULL;
+	}
+	err = conv_socket(c, ss.ss_family);
+	if (err)
+		return err;
+	sock_set_reuseaddr(c->sock->sk);
+	return kernel_bind(c->sock, (struct sockaddr *)&ss, len);
+}
+
 static int conv_ctl(struct conv *c, char *cmd)
 {
 	struct sockaddr_storage ss;
@@ -311,6 +335,16 @@ static int conv_ctl(struct conv *c, char *cmd)
 	if (!strcmp(cmd, "hangup")) {
 		conv_hangup(c);
 		return 0;
+	}
+	/*
+	 * tcp: a FIN is sent.  This is no half-close, on Plan 9 either:
+	 * tcpclose() hangs up the read queue as well.
+	 */
+	if (!strcmp(cmd, "close") && !arg && c->proto->type == SOCK_STREAM) {
+		if (!c->sock)
+			return 0;
+		err = kernel_sock_shutdown(c->sock, SHUT_RDWR);
+		return err == -ENOTCONN ? 0 : err;
 	}
 	if (!strcmp(cmd, "connect") && arg) {
 		char *local = NULL, *bang;
@@ -334,21 +368,18 @@ static int conv_ctl(struct conv *c, char *cmd)
 		return err;
 	}
 	if (!strcmp(cmd, "announce") && arg) {
-		err = parse_addr(arg, &ss, &len);
-		if (err)
-			return err;
-		err = conv_socket(c, ss.ss_family);
-		if (err)
-			return err;
-		sock_set_reuseaddr(c->sock->sk);
-		err = kernel_bind(c->sock, (struct sockaddr *)&ss, len);
+		if (c->state != S_IDLE)
+			return -EBUSY;
+		err = conv_bind(c, arg);
 		if (!err && c->proto->type == SOCK_STREAM)
 			err = kernel_listen(c->sock, 16);
 		if (!err)
 			c->state = S_ANNOUNCED;
 		return err;
 	}
-	if (!strcmp(cmd, "bind") || !strcmp(cmd, "keepalive") ||
+	if (!strcmp(cmd, "bind") && arg)
+		return c->state == S_IDLE ? conv_bind(c, arg) : -EBUSY;
+	if (!strcmp(cmd, "keepalive") ||
 	    !strcmp(cmd, "ttl") || !strcmp(cmd, "tos") ||
 	    !strcmp(cmd, "headers"))
 		return 0;	/* accepted and ignored */

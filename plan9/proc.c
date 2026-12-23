@@ -296,12 +296,25 @@ struct fdgen {
 	char	*path;
 };
 
-static void fd_type(struct file *f, char *dc)
-{
-	umode_t m = file_inode(f)->i_mode;
+static const char *fs_dev(const char *fstype);
 
-	*dc = S_ISFIFO(m) ? '|' : S_ISSOCK(m) ? 'I' :
-	      (S_ISCHR(m) || S_ISBLK(m)) ? 'c' : 'M';
+/*
+ * Dir.type, the letter of the device that serves @path; 'M' is a mounted
+ * file server, which is what an ordinary file system is here.  Programs
+ * tell a pipe or a terminal from a file by it.  pipe(2) makes unix
+ * socket pairs.
+ */
+char p9_devchar(const struct path *path)
+{
+	umode_t m = d_inode(path->dentry)->i_mode;
+	const char *dev;
+
+	if (S_ISFIFO(m) || S_ISSOCK(m))
+		return '|';
+	if (S_ISCHR(m) || S_ISBLK(m))
+		return 'c';
+	dev = fs_dev(path->dentry->d_sb->s_type->name);
+	return dev ? dev[1] : 'M';
 }
 
 /* the line of /proc/N/fd and of the dup device's Nctl files */
@@ -309,6 +322,7 @@ int p9_fd_print(struct file *f, unsigned int fd, char *path, char *buf,
 		size_t n)
 {
 	static const char modes[] = "r w rw";
+	const char *pipe;
 	char dc, *p;
 	int acc;
 
@@ -318,10 +332,15 @@ int p9_fd_print(struct file *f, unsigned int fd, char *path, char *buf,
 		acc = 1;
 	else
 		acc = 0;
-	fd_type(f, &dc);
+	dc = p9_devchar(&f->f_path);
+	pipe = p9_pipe_name(&f->f_path, NULL);
 	p = d_path(&f->f_path, path, PATH_MAX);
 	if (IS_ERR(p))
 		p = "?";
+	if (pipe) {
+		snprintf(path, PATH_MAX, "#|/%s", pipe);
+		p = path;
+	}
 	return scnprintf(buf, n,
 		"%3u %.2s %c %4d (%.16llx %u %.2x) %5d %8lld %s\n",
 		fd, &modes[acc * 2], dc, 0,
@@ -377,7 +396,8 @@ static const char *fs_dev(const char *fstype)
 	static const struct { const char *fs, *dev; } map[] = {
 		{ "p9srv", "#s" }, { "p9proc", "#p" }, { "p9net", "#I" },
 		{ "p9draw", "#i" }, { "devtmpfs", "#c" },
-		{ "proc", "#p" }, { "sysfs", "#$" },
+		{ "proc", "#p" }, { "sysfs", "#$" }, { "p9env", "#e" },
+		{ "devpts", "#c" }, { "p9pipe", "#|" },
 		{ "p9shr", "#\xcf\x83" }, { "p9shrctl", "#\xcf\x83" "c" },
 	};
 	int i;
@@ -421,7 +441,8 @@ static int ns_union(const char *mp, const char *qmp, char *buf, size_t n)
 		return -1;
 	for (i = 0; i < cnt; i++) {
 		quote(q1, sizeof(q1), names[i]);
-		len += scnprintf(buf + len, n - len, "bind %s%s %s\n",
+		len += scnprintf(buf + len, n - len, "%s %s%s %s\n",
+				 strcmp(names[i], "#M") ? "bind" : "mount",
 				 kind[i] == 'r' ? "" : kind[i] == 'b' ? "-b " : "-a ",
 				 q1, qmp);
 		kfree(names[i]);

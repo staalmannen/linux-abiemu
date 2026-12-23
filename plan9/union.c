@@ -23,6 +23,10 @@
  * member's name: elsewhere the members are found again by name, and
  * the bound-on directory as whatever is under the union.
  *
+ * mount(2) with MBEFORE or MAFTER makes one too (aux/stub, ramfs -b,
+ * exportfs): the server is mounted on the directory as usual, and the
+ * union over it, with the server's root and what that covers as members.
+ *
  * Jumping needs nd_jump_link(), which only procfs may use; its address
  * is looked up once through a kprobe.  Without it bind -a/-b replace,
  * as before.  Creating a file or directory in a union goes to the first
@@ -52,8 +56,10 @@ struct p9union {
 	struct path	m[P9UNION_MAX];
 	char		*name[P9UNION_MAX];	/* m[i] by name, or NULL */
 	bool		under[P9UNION_MAX];	/* m[i] is the bound-on dir */
+	bool		srv[P9UNION_MAX];	/* m[i] is a server mounted at @where */
 	bool		create[P9UNION_MAX];	/* m[i] was bound with MCREATE */
 	void		*ns[P9UNION_MAX];	/* m[i]'s mount namespace (compared only) */
+	bool		mounted;	/* made by mount(2), not bind(2) */
 	char		*where;		/* the bound-on directory, as named */
 };
 
@@ -93,20 +99,44 @@ static bool is_union_root(const struct path *p)
 	       p->dentry == p->mnt->mnt_root;
 }
 
+/* the root of a server that is a member of @u */
+static bool is_union_srv(struct p9union *u, const struct path *p)
+{
+	int i;
+
+	if (p->dentry != p->mnt->mnt_root)
+		return false;
+	for (i = 0; i < u->n; i++)
+		if (u->srv[i] && u->m[i].mnt->mnt_sb == p->mnt->mnt_sb)
+			return true;
+	return false;
+}
+
 /* member @i as seen from the current namespace (a reference) */
 static void union_member(struct p9union *u, int i, struct path *p)
 {
 	if (u->ns[i] != cur_ns()) {
-		if (u->under[i] && u->where && !kern_path(u->where, LOOKUP_FOLLOW, p)) {
+		if (u->srv[i] && u->where && !kern_path(u->where, LOOKUP_FOLLOW, p)) {
+			/* this namespace's own mount of the same server */
+			do {
+				if (p->dentry == p->mnt->mnt_root &&
+				    p->mnt->mnt_sb == u->m[i].mnt->mnt_sb)
+					return;
+			} while ((is_union_root(p) || is_union_srv(u, p)) &&
+				 follow_up(p));
+			path_put(p);
+		} else if (u->under[i] && u->where &&
+			   !kern_path(u->where, LOOKUP_FOLLOW, p)) {
 			/* the union(s) here: step down to what they cover */
 			bool down = false;
 
-			while (is_union_root(p) && follow_up(p))
+			while ((is_union_root(p) || is_union_srv(u, p)) &&
+			       follow_up(p))
 				down = true;
 			if (down && !is_union_root(p))
 				return;
 			path_put(p);
-		} else if (!u->under[i] && u->name[i] &&
+		} else if (!u->under[i] && !u->srv[i] && u->name[i] &&
 			   !kern_path(u->name[i], LOOKUP_FOLLOW, p)) {
 			return;
 		}
@@ -625,7 +655,13 @@ static void union_names(struct p9union *u)
 	for (i = 0; i < u->n; i++) {
 		if (u->name[i] || u->under[i])
 			continue;		/* copied from another union */
+		if (u->ns[i])
+			continue;
 		u->ns[i] = cur_ns();
+		if (u->srv[i]) {
+			u->name[i] = kstrdup("#M", GFP_KERNEL);
+			continue;
+		}
 		s = d_path(&u->m[i], buf, PATH_MAX);
 		if (IS_ERR(s))
 			continue;
@@ -678,7 +714,9 @@ int p9_union_layers(const char *mp, char **names, char *kind, int max)
  * bind(new, old, MBEFORE or MAFTER): build the union of @old (or of its
  * members, if it already is one) and @new, and return an id for the
  * mount data.  -ENOTDIR means "not two directories: bind as usual",
- * -EOPNOTSUPP that unions are unavailable.
+ * -EOPNOTSUPP that unions are unavailable.  With @unew NULL, the new
+ * directory is the server just mounted on @old, and the old one what
+ * that covers.
  */
 int p9_union_prepare(const char __user *unew, const char __user *uold,
 		     bool before, bool create)
@@ -689,10 +727,19 @@ int p9_union_prepare(const char __user *unew, const char __user *uold,
 
 	if (!jump_link)
 		return -EOPNOTSUPP;
-	err = user_path_at(AT_FDCWD, unew, LOOKUP_FOLLOW, &pn);
+	err = user_path_at(AT_FDCWD, unew ?: uold, LOOKUP_FOLLOW, &pn);
 	if (err)
 		return err;
-	err = user_path_at(AT_FDCWD, uold, LOOKUP_FOLLOW, &po);
+	if (unew) {
+		err = user_path_at(AT_FDCWD, uold, LOOKUP_FOLLOW, &po);
+	} else {
+		po = pn;
+		path_get(&po);
+		if (po.dentry != po.mnt->mnt_root || !follow_up(&po)) {
+			path_put(&po);
+			err = -EINVAL;
+		}
+	}
 	if (err) {
 		path_put(&pn);
 		return err;
@@ -704,7 +751,9 @@ int p9_union_prepare(const char __user *unew, const char __user *uold,
 	u = kzalloc(sizeof(*u), GFP_KERNEL);
 	if (!u)
 		goto out;
+	u->mounted = !unew;
 	if (before) {
+		u->srv[u->n] = !unew;
 		u->create[u->n] = create;
 		u->m[u->n++] = pn;
 	}
@@ -719,6 +768,7 @@ int p9_union_prepare(const char __user *unew, const char __user *uold,
 			if (old->name[i])
 				u->name[u->n] = kstrdup(old->name[i], GFP_KERNEL);
 			u->ns[u->n] = old->ns[i];
+			u->srv[u->n] = old->srv[i];
 			u->create[u->n] = old->create[i];
 			u->under[u->n++] = old->under[i];
 		}
@@ -727,6 +777,7 @@ int p9_union_prepare(const char __user *unew, const char __user *uold,
 		u->m[u->n++] = po;
 	}
 	if (!before) {
+		u->srv[u->n] = !unew;
 		u->create[u->n] = create;
 		u->m[u->n++] = pn;
 	}
@@ -762,6 +813,20 @@ out:
 	path_put(&pn);
 	path_put(&po);
 	return err;
+}
+
+/* is what is mounted on @uold a union that mount(2) made? */
+bool p9_union_mounted(const char __user *uold)
+{
+	struct path p;
+	bool ret;
+
+	if (user_path_at(AT_FDCWD, uold, LOOKUP_FOLLOW, &p))
+		return false;
+	ret = is_union_root(&p) &&
+	      ((struct p9union *)p.dentry->d_sb->s_fs_info)->mounted;
+	path_put(&p);
+	return ret;
 }
 
 /*
@@ -844,7 +909,7 @@ char *p9_union_name(const struct path *p, char *name, char *buf, size_t n)
 			} else {
 				/* a copied namespace: by name only */
 				m = u->under[i] ? u->where : u->name[i];
-				if (!m || !strcmp(m, "/"))
+				if (u->srv[i] || !m || !strcmp(m, "/"))
 					continue;
 			}
 			l = strlen(m);

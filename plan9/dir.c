@@ -21,6 +21,9 @@
 #include <linux/dcache.h>
 #include <linux/uaccess.h>
 #include <linux/cred.h>
+#include <linux/magic.h>
+#include <linux/net.h>
+#include <net/sock.h>
 #include <asm/unistd.h>
 
 #include "plan9.h"
@@ -54,8 +57,8 @@ static u32 p9_mode(umode_t m)
 }
 
 /* Encode one Dir; returns its size, or 0 if it does not fit. */
-static size_t p9_convD2M(const struct kstat *k, const char *name, u8 *buf,
-			 size_t room)
+static size_t p9_convD2M(const struct kstat *k, char type, const char *name,
+			 u8 *buf, size_t room)
 {
 	char uid[P9_USERMAX], gid[P9_USERMAX];
 	u32 mode = p9_mode(k->mode);
@@ -77,7 +80,7 @@ static size_t p9_convD2M(const struct kstat *k, const char *name, u8 *buf,
 	if (n > room)
 		return 0;
 	p = put16(buf, n - 2);
-	p = put16(p, 'M');			/* type: a mounted fs */
+	p = put16(p, type);
 	p = put32(p, k->dev);
 	*p++ = mode >> 24;			/* qid.type */
 	p = put32(p, k->mtime.tv_sec);		/* qid.vers */
@@ -93,6 +96,37 @@ static size_t p9_convD2M(const struct kstat *k, const char *name, u8 *buf,
 	return n;
 }
 
+/*
+ * An end of a pipe made by pipe(2), a unix socket pair here: its name in
+ * Plan 9's pipe device, and the bytes that can be read from it, which is
+ * the length of the file.  NULL for anything else.
+ */
+struct sock *unix_peer_get(struct sock *sk);	/* net/unix, exported */
+long unix_inq_len(struct sock *sk);
+
+const char *p9_pipe_name(const struct path *path, long *len)
+{
+	struct inode *inode = d_inode(path->dentry);
+	const char *name = "data";
+	struct sock *sk, *peer;
+
+	if (!S_ISSOCK(inode->i_mode) || inode->i_sb->s_magic != SOCKFS_MAGIC)
+		return NULL;
+	sk = SOCKET_I(inode)->sk;
+	if (!sk || sk->sk_family != AF_UNIX)
+		return NULL;
+	peer = unix_peer_get(sk);
+	if (peer) {
+		/* socketpair(2) makes the first end first */
+		if (sock_i_ino(peer) < inode->i_ino)
+			name = "data1";
+		sock_put(peer);
+	}
+	if (len)
+		*len = max(0L, unix_inq_len(sk));
+	return name;
+}
+
 static const char *p9_basename(const struct path *path)
 {
 	if (path->dentry == path->mnt->mnt_root && IS_ROOT(path->dentry))
@@ -102,9 +136,10 @@ static const char *p9_basename(const struct path *path)
 
 static long p9_put_stat(const struct path *path, void __user *ubuf, size_t n)
 {
+	const char *pipe;
 	struct kstat k;
+	long len, ret;
 	u8 *buf;
-	long ret;
 
 	ret = vfs_getattr(path, &k, STATX_BASIC_STATS, AT_STATX_SYNC_AS_STAT);
 	if (ret)
@@ -112,8 +147,14 @@ static long p9_put_stat(const struct path *path, void __user *ubuf, size_t n)
 	buf = kmalloc(P9_STATMAX, GFP_KERNEL);
 	if (!buf)
 		return -ENOMEM;
+	pipe = p9_pipe_name(path, &len);
+	if (pipe) {
+		k.size = len;
+		k.mode = S_IFSOCK | 0600;
+	}
 	spin_lock(&path->dentry->d_lock);
-	ret = p9_convD2M(&k, p9_basename(path), buf, P9_STATMAX);
+	ret = p9_convD2M(&k, p9_devchar(path), pipe ?: p9_basename(path), buf,
+			 P9_STATMAX);
 	spin_unlock(&path->dentry->d_lock);
 	if (ret > n) {
 		/* too small: just report the size, like the Plan 9 kernel */
@@ -146,7 +187,7 @@ static size_t p9_fd_entry(struct file *f, unsigned int fd, bool ctl,
 		k.mode = S_IFREG | 0400;
 		k.size = 0;
 	}
-	return p9_convD2M(&k, name, buf, n);
+	return p9_convD2M(&k, 'd', name, buf, n);
 }
 
 /* a stat entry to the caller, as p9_put_stat */
@@ -335,6 +376,7 @@ long p9_dirread(struct abi_ctx *ctx, struct file *file, void __user *ubuf,
 		struct path path;
 		struct kstat k;
 		size_t len;
+		char type;
 
 		off += ALIGN(sizeof(*d) + d->len + 1, 2);
 		/* follow symbolic links; Plan 9 has none */
@@ -345,10 +387,11 @@ long p9_dirread(struct abi_ctx *ctx, struct file *file, void __user *ubuf,
 			continue;
 		err = vfs_getattr(&path, &k, STATX_BASIC_STATS,
 				  AT_STATX_SYNC_AS_STAT);
+		type = p9_devchar(&path);
 		path_put(&path);
 		if (err)
 			continue;
-		len = p9_convD2M(&k, d->name, obuf + out, n - out);
+		len = p9_convD2M(&k, type, d->name, obuf + out, n - out);
 		if (!len)
 			break;		/* cannot happen: budget was reserved */
 		out += len;
