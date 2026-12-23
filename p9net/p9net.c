@@ -17,6 +17,7 @@
  *	/net/tcp/N/local	"addr!port"
  *	/net/tcp/N/remote
  *	/net/tcp/N/status
+ *	/net/tls/...		the TLS record layer (tls.c)
  *
  * which is what dial(2), announce(2) and listen(2) in the Plan 9 C
  * library use.  The layout follows the netfs skeleton from Glendix
@@ -44,6 +45,8 @@
 #include <linux/vmalloc.h>
 #include <net/sock.h>
 #include <net/net_namespace.h>
+
+#include "p9net.h"
 
 #define P9NET_MAGIC	0x19980122	/* the one Glendix used */
 #define MAXCONV		256
@@ -173,9 +176,9 @@ static struct inode *p9net_inode(struct super_block *sb, umode_t mode,
 	return inode;
 }
 
-static struct dentry *p9net_add(struct dentry *parent, const char *name,
-				umode_t mode, const struct file_operations *fops,
-				void *priv)
+struct dentry *p9net_add(struct dentry *parent, const char *name,
+			 umode_t mode, const struct file_operations *fops,
+			 void *priv)
 {
 	struct inode *dir = d_inode(parent), *inode;
 	struct dentry *d;
@@ -965,6 +968,7 @@ static int p9net_fill_super(struct super_block *sb, struct fs_context *fc)
 			if (p->conv[j])
 				conv_mkdir(p->conv[j]);
 	}
+	p9tls_fill(sb->s_root);
 	mutex_unlock(&p9net_lock);
 	return 0;
 }
@@ -981,6 +985,7 @@ static void p9net_kill_sb(struct super_block *sb)
 			if (protos[i].conv[j])
 				protos[i].conv[j]->dir = NULL;
 	}
+	p9tls_kill();
 	mutex_unlock(&p9net_lock);
 	kill_litter_super(sb);
 }
@@ -1009,6 +1014,7 @@ static struct file_system_type p9net_fs_type = {
 
 static int __init p9net_init(void)
 {
+	p9tls_init();
 	return register_filesystem(&p9net_fs_type);
 }
 
@@ -1017,6 +1023,7 @@ static void __exit p9net_exit(void)
 	int i, j;
 
 	unregister_filesystem(&p9net_fs_type);
+	p9tls_exit();
 	for (i = 0; i < ARRAY_SIZE(protos); i++)
 		for (j = 0; j < MAXCONV; j++)
 			kfree(protos[i].conv[j]);

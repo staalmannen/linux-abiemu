@@ -88,6 +88,43 @@ static unsigned int p9_omode(unsigned long mode)
 	return f;
 }
 
+/*
+ * The dup device (#d, bound on /fd): is @uname /fd/N, by any name (as
+ * ./fd/N from exportfs -r /)?  Then *fd = N.
+ */
+bool p9_fd_name(const char __user *uname, unsigned int *fd)
+{
+	struct path dir, fdd;
+	char *name, *slash;
+	bool ret = false;
+	long len;
+
+	name = kmalloc(PATH_MAX, GFP_KERNEL);
+	if (!name)
+		return false;
+	len = strncpy_from_user(name, uname, PATH_MAX);
+	if (len <= 0 || len >= PATH_MAX)
+		goto out;
+	slash = strrchr(name, '/');
+	if (!slash || kstrtouint(slash + 1, 10, fd))
+		goto out;
+	if (!strncmp(name, "/fd/", 4) && slash == name + 3) {
+		ret = true;
+		goto out;
+	}
+	*slash = 0;
+	if (kern_path(name[0] ? name : "/", LOOKUP_FOLLOW, &dir))
+		goto out;
+	if (!kern_path("/fd", LOOKUP_FOLLOW, &fdd)) {
+		ret = path_equal(&dir, &fdd);
+		path_put(&fdd);
+	}
+	path_put(&dir);
+out:
+	kfree(name);
+	return ret;
+}
+
 /* open(char *name, int mode) */
 static long p9_sys_open(struct abi_ctx *ctx)
 {
@@ -101,8 +138,7 @@ static long p9_sys_open(struct abi_ctx *ctx)
 	 */
 	len = strncpy_from_user(name, (const char __user *)ctx->args[0],
 				sizeof(name));
-	if (len > 4 && len < sizeof(name) && !strncmp(name, "/fd/", 4) &&
-	    !kstrtouint(name + 4, 10, &fd))
+	if (p9_fd_name((const char __user *)ctx->args[0], &fd))
 		return abi_native3(ctx, __NR_fcntl, fd,
 				   (ctx->args[1] & P9_OCEXEC) ? F_DUPFD_CLOEXEC :
 								F_DUPFD, 0);
@@ -233,6 +269,20 @@ out:
 	return ret;
 }
 
+/* Plan 9 ignores the offset on streams (pipes, sockets, ttys); Linux
+ * refuses pread and pwrite there with ESPIPE */
+static bool p9_noseek(unsigned int fd, fmode_t need)
+{
+	struct file *f = fget_raw(fd);
+	bool ret;
+
+	if (!f)
+		return false;
+	ret = !(f->f_mode & need);
+	fput(f);
+	return ret;
+}
+
 /* pread(int fd, void *buf, long n, vlong off); off -1: current offset */
 static long p9_sys_pread(struct abi_ctx *ctx)
 {
@@ -249,7 +299,7 @@ static long p9_sys_pread(struct abi_ctx *ctx)
 			 ctx->args[2], (long)ctx->args[3]);
 	if (ret != -ENOSYS)
 		return ret;
-	if ((long)ctx->args[3] == -1)
+	if ((long)ctx->args[3] == -1 || p9_noseek(ctx->args[0], FMODE_PREAD))
 		return abi_native3(ctx, __NR_read, ctx->args[0], ctx->args[1],
 				   ctx->args[2]);
 	return abi_native4(ctx, __NR_pread64, ctx->args[0], ctx->args[1],
@@ -271,7 +321,7 @@ static long p9_write_post(struct abi_ctx *ctx, long ret)
 static long p9_sys_pwrite(struct abi_ctx *ctx)
 {
 	ctx->post = p9_write_post;
-	if ((long)ctx->args[3] == -1)
+	if ((long)ctx->args[3] == -1 || p9_noseek(ctx->args[0], FMODE_PWRITE))
 		return abi_native3(ctx, __NR_write, ctx->args[0], ctx->args[1],
 				   ctx->args[2]);
 	return abi_native4(ctx, __NR_pwrite64, ctx->args[0], ctx->args[1],
@@ -374,10 +424,31 @@ static long p9_sys_fd2path(struct abi_ctx *ctx)
 #define P9_MORDER	3
 #define P9_MBEFORE	1
 
+/* bind /bin /bin is a no-op on Plan 9; a Linux bind mount of a
+ * directory on itself would hide what is mounted there already. */
+static bool p9_same_path(const char __user *a, const char __user *b)
+{
+	struct path pa, pb;
+	bool same = false;
+
+	if (user_path_at(AT_FDCWD, a, LOOKUP_FOLLOW, &pa))
+		return false;
+	if (!user_path_at(AT_FDCWD, b, LOOKUP_FOLLOW, &pb)) {
+		same = path_equal(&pa, &pb);
+		path_put(&pb);
+	}
+	path_put(&pa);
+	return same;
+}
+
 static long p9_sys_bind(struct abi_ctx *ctx)
 {
 	char opts[24], __user *uopts, *ufs, dev[3];
 	int id;
+
+	if (p9_same_path((const char __user *)ctx->args[0],
+			 (const char __user *)ctx->args[1]))
+		return 0;
 
 	/* #|: a new pipe, as the files data and data1 */
 	if (strncpy_from_user(dev, (const char __user *)ctx->args[0], 3) >= 2 &&
@@ -422,7 +493,7 @@ static long p9_mount_post(struct abi_ctx *ctx, long ret)
 
 static long p9_sys_mount(struct abi_ctx *ctx)
 {
-	char *aname = NULL, *opts;
+	char *aname = NULL, *opts, me[P9_USERMAX];
 	char __user *uopts, *usrc, *ufs;
 	int fd;
 
@@ -442,7 +513,7 @@ static long p9_sys_mount(struct abi_ctx *ctx)
 	}
 	opts = kasprintf(GFP_KERNEL,
 			 "trans=fd,rfdno=%d,wfdno=%d,version=9p2000,uname=%s,aname=%s,cache=none,dfltuid=%u,dfltgid=%u",
-			 fd, fd, p9_user_name(), aname ?: "",
+			 fd, fd, p9_user(me), aname ?: "",
 			 from_kuid_munged(current_user_ns(), current_fsuid()),
 			 from_kgid_munged(current_user_ns(), current_fsgid()));
 	kfree(aname);
@@ -483,7 +554,7 @@ static long p9_sys_fversion(struct abi_ctx *ctx)
 /* fauth(int fd, char *aname): Tauth on the channel (mux.c) */
 static long p9_sys_fauth(struct abi_ctx *ctx)
 {
-	char *aname = NULL, err[128] = "";
+	char *aname = NULL, err[128] = "", me[P9_USERMAX];
 	long ret;
 
 	if (ctx->args[1]) {
@@ -491,7 +562,7 @@ static long p9_sys_fauth(struct abi_ctx *ctx)
 		if (IS_ERR(aname))
 			return PTR_ERR(aname);
 	}
-	ret = p9_mux_auth(ctx->args[0], p9_user_name(), aname ?: "", err,
+	ret = p9_mux_auth(ctx->args[0], p9_user(me), aname ?: "", err,
 			  sizeof(err));
 	kfree(aname);
 	if (ret == -EREMOTEIO)
@@ -867,12 +938,18 @@ static long p9_sys_rendezvous(struct abi_ctx *ctx)
 	spin_lock(&p9_rv_lock);
 	hash_for_each_possible(p9_rvs, r, node, tag ^ grp) {
 		if (r->tag == tag && r->grp == grp && !r->done) {
+			/*
+			 * r is on the waiter's stack: once done is set and
+			 * the lock dropped it may return, so take its value
+			 * first.
+			 */
+			ret = r->val;
 			hash_del(&r->node);
 			r->other = val;
 			r->done = true;
 			spin_unlock(&p9_rv_lock);
 			wake_up_all(&p9_rv_wq);
-			return r->val;
+			return ret;
 		}
 	}
 	hash_add(p9_rvs, &me.node, tag ^ grp);

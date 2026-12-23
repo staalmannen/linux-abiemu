@@ -33,18 +33,14 @@ static atomic_t p9_errtab_used = ATOMIC_INIT(0);
 static unsigned int p9_errtab_next;
 static bool p9_errprobe_on;
 
-/* p9_errstr2errno(char *errstr, int len) */
-static int p9_errprobe_pre(struct kprobe *p, struct pt_regs *regs)
+/* keep s (len bytes) as the current task's error string */
+static void p9_errsave_put(const char *s, int len)
 {
-	const char *s = (const char *)regs->di;
-	int len = (int)regs->si;
 	struct p9_errsave *e = NULL;
 	unsigned long flags;
 	pid_t pid = current->pid;
 	int i;
 
-	if (!s || len <= 0 || !current->mm)
-		return 0;
 	len = min(len, P9_ERRMAX - 1);
 
 	spin_lock_irqsave(&p9_errtab_lock, flags);
@@ -68,8 +64,29 @@ static int p9_errprobe_pre(struct kprobe *p, struct pt_regs *regs)
 	memcpy(e->str, s, len);
 	e->str[len] = '\0';
 	spin_unlock_irqrestore(&p9_errtab_lock, flags);
+}
+
+/* p9_errstr2errno(char *errstr, int len) */
+static int p9_errprobe_pre(struct kprobe *p, struct pt_regs *regs)
+{
+	const char *s = (const char *)regs->di;
+	int len = (int)regs->si;
+
+	if (s && len > 0 && current->mm)
+		p9_errsave_put(s, len);
 	return 0;
 }
+
+/*
+ * For the kernel's own Plan 9 devices (abi_p9net's /net/tls): the
+ * error string the current system call should report, if it fails.
+ */
+void p9_errsave_set(const char *s)
+{
+	if (s && *s && current->mm)
+		p9_errsave_put(s, strlen(s));
+}
+EXPORT_SYMBOL_GPL(p9_errsave_set);
 
 static struct kprobe p9_errprobe = {
 	.symbol_name	= "p9_errstr2errno",

@@ -112,6 +112,66 @@ static void union_member(struct p9union *u, int i, struct path *p)
 	path_get(p);
 }
 
+/* @p up one level, not above the process's root (a reference kept) */
+static void union_up(struct path *p)
+{
+	struct path root;
+	struct dentry *parent;
+
+	get_fs_root(current->fs, &root);
+	while (!path_equal(p, &root) && p->dentry == p->mnt->mnt_root &&
+	       follow_up(p))
+		;
+	if (!path_equal(p, &root) && p->dentry != p->mnt->mnt_root) {
+		parent = dget_parent(p->dentry);
+		dput(p->dentry);
+		p->dentry = parent;
+	}
+	path_put(&root);
+}
+
+/*
+ * The symbolic link @name in @dir, followed.  vfs_path_lookup() would
+ * follow it with @dir as root, so ../amd64/bin/echo in /bin could not
+ * leave /bin; and looking it up by its full name would come back here
+ * through the union mounted on @dir.  So leading ..s climb from @dir,
+ * and an absolute target is looked up from the process's root.
+ */
+static int union_follow(const struct path *dir, struct dentry *link,
+			struct path *p)
+{
+	DEFINE_DELAYED_CALL(done);
+	const char *t = vfs_get_link(link, &done);
+	struct path start;
+	int err;
+
+	if (IS_ERR(t))
+		return PTR_ERR(t);
+	if (*t == '/') {
+		err = kern_path(t, LOOKUP_FOLLOW, p);
+	} else {
+		start = *dir;
+		path_get(&start);
+		while (t[0] == '.' && t[1] == '.' && (t[2] == '/' || !t[2])) {
+			union_up(&start);
+			t += t[2] ? 3 : 2;
+			while (*t == '/')
+				t++;
+		}
+		if (*t)
+			err = vfs_path_lookup(start.dentry, start.mnt, t,
+					      LOOKUP_FOLLOW, p);
+		else {
+			*p = start;
+			path_get(p);
+			err = 0;
+		}
+		path_put(&start);
+	}
+	do_delayed_call(&done);
+	return err;
+}
+
 /* the first member that has @name */
 static int union_find(struct p9union *u, const char *name, struct path *p)
 {
@@ -120,7 +180,13 @@ static int union_find(struct p9union *u, const char *name, struct path *p)
 
 	for (i = 0; i < u->n; i++) {
 		union_member(u, i, &m);
-		err = vfs_path_lookup(m.dentry, m.mnt, name, LOOKUP_FOLLOW, p);
+		err = vfs_path_lookup(m.dentry, m.mnt, name, 0, p);
+		if (!err && d_is_symlink(p->dentry)) {
+			struct path l = *p;
+
+			err = union_follow(&m, l.dentry, p);
+			path_put(&l);
+		}
 		path_put(&m);
 		if (!err)
 			return 0;

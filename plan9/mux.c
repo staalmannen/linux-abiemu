@@ -16,7 +16,10 @@
  * (into one shared table) and fids (session number in the top byte).
  * Tversion goes to the server once; later sessions are answered here.
  * A reader thread per channel passes each reply back to the session
- * that asked.  The mux lives until the server hangs up.
+ * that asked.  The mux lives until the server hangs up, or, as with
+ * Plan 9's mount driver, until its last session ends while no process
+ * holds the channel any more (rcpu's server exits, and its connection
+ * must close so that the client sees the hangup).
  *
  * fauth(2) is a session of its own, driven from here: Tauth, then the
  * program's reads and writes of the descriptor it gets back become
@@ -76,6 +79,7 @@ struct mux {
 	struct completion versioned;
 	struct kref	ref;
 	bool		dead;
+	struct task_struct *reader;
 };
 
 struct msess {
@@ -277,6 +281,8 @@ static void mux_release(struct kref *kref)
 	struct mux *mx = container_of(kref, struct mux, ref);
 
 	fput(mx->chan);
+	if (mx->reader)
+		put_task_struct(mx->reader);
 	vfree(mx->tags);
 	kfree(mx);
 	module_put(THIS_MODULE);
@@ -331,6 +337,7 @@ static int mux_reader(void *arg)
 	int n, sid;
 	u16 tag;
 
+	allow_signal(SIGKILL);		/* the hang up of an unused channel */
 	while (buf && (n = read_msg(mx->chan, buf)) > 0) {
 		tag = get_unaligned_le16(buf + 5);
 		if (buf[4] == Rversion && tag == NOTAG) {
@@ -501,6 +508,11 @@ static int mux_writer(void *arg)
 	for (t = 0; t < NOTAG; t++)
 		if (mx->tags[t].used && mx->tags[t].sid == s->sid)
 			mx->tags[t].used = 0;
+	for (t = 1; t <= MUX_SESS && !mx->sess[t]; t++)
+		;
+	/* the last session, and nobody else holds the channel: hang up */
+	if (t > MUX_SESS && !mx->dead && file_count(mx->chan) == 1)
+		send_sig(SIGKILL, mx->reader, 1);
 	spin_unlock(&mx->lock);
 	wake_up(&mx->tagwait);
 	fput(s->k);
@@ -543,7 +555,11 @@ static struct mux *mux_get(struct file *chan)
 	kref_init(&mx->ref);		/* the reader's */
 	kref_get(&mx->ref);		/* the caller's */
 	list_add(&mx->list, &muxes);
-	t = kthread_run(mux_reader, mx, "p9mux");
+	t = kthread_create(mux_reader, mx, "p9mux");
+	if (!IS_ERR(t)) {
+		mx->reader = get_task_struct(t);
+		wake_up_process(t);
+	}
 	if (IS_ERR(t)) {
 		list_del(&mx->list);
 		mutex_unlock(&muxes_lock);

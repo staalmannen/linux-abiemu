@@ -62,6 +62,23 @@ make KDIR=/path/to/linux    # or a kernel build tree
 sudo make modules_install
 ```
 
+### DKMS and Arch Linux
+
+`dkms.conf` lets DKMS rebuild the modules for every installed kernel and
+after each kernel upgrade (x86-64, Linux 6.12 or later).
+`packaging/arch/PKGBUILD` is a `-git` package for the AUR that
+installs the sources to `/usr/src/linux-abiemu-<version>` for DKMS,
+`abiemu-chroot` to `/usr/bin`, and the root-fetching scripts to
+`/usr/share/linux-abiemu/scripts`:
+
+```
+cd packaging/arch && makepkg -si
+```
+
+Install the headers of each kernel you use (`linux-headers`,
+`linux-lts-headers`, ...). Without a build tree next to it,
+`abiemu-chroot` loads the installed modules with `modprobe`.
+
 ## Running a foreign system in a chroot
 
 ```
@@ -155,8 +172,21 @@ Clients find it through `/net/cs`, which reads `/lib/ndb/local` for
 from it, so file servers that ask for authentication can be mounted:
 `hjfs -A -a 'tcp!*!564' …` on one side, `srv 'tcp!host!564' name /n` on
 the other (`fauth`, `p9any`/`dp9ik`); a wrong password is refused.
-`rcpu`, `cpu` and `rimport` also need Plan 9's TLS device (`#a/tls`),
-which is not there yet.
+
+With the auth server running, TLS works too (`/net/tls`, Plan 9's
+`#a/tls`): `tlssrv`/`tlsclient` with a `dp9ik` key or with a certificate
+(`auth/rsagen`, `auth/rsa2x509`), and `rcpu`:
+
+```
+aux/listen1 -t 'tcp!*!17019' /rc/bin/service/tcp17019 &
+rcpu -h 'tcp!127.0.0.1!17019' -c 'cat /dev/user; ls /mnt/term'
+```
+
+The server becomes the user who logged in (`/dev/capuse`), builds a name
+space from `/lib/namespace` and mounts the client's files on `/mnt/term`
+over the encrypted connection. The ciphers are those of 9front:
+ChaCha20-Poly1305 (the `chacha20poly1305` kernel module), AES-GCM and
+AES-CBC with SHA-1 or SHA-256, all done by the kernel's crypto API.
 
 ![rio with acme, clock and rc](docs/9front-rio.png)
 
@@ -272,7 +302,9 @@ Working (tested):
   factotum, with `auth/userpasswd` as a client and `/srv/factotum`;
   exportfs through `srvfs` and over TCP (`aux/listen1`, `srv`, `mount`);
   an auth server (`wrkey`, `keyfs`, `changeuser`, `authsrv`) and an hjfs
-  mount over TCP authenticated with `dp9ik` (`fauth`).
+  mount over TCP authenticated with `dp9ik` (`fauth`); TLS (`/net/tls`)
+  with `tlssrv` and `tlsclient`, and `rcpu` (`/dev/caphash`,
+  `/dev/capuse`, `newns`, the client's name space on `/mnt/term`).
 
 Not done yet (roughly in order of importance):
 * illumos: doors, `/proc`, event ports, `lwp_sema_*` and `lwp_rwlock`
@@ -286,14 +318,13 @@ Not done yet (roughly in order of importance):
   libraries have none to emulate); real priority boosting for FreeBSD's
   priority mutexes.
 * Plan 9 `#` device paths; `/proc` has no `mem`, `regs`, `segment`,
-  `text` or `wait` (so no debugging with `acid`); notes posted through
-  `/proc` arrive as the nearest Linux signal, so arbitrary note strings are
-  lost; Plan 9 i386 binaries (`int $64`, as in Glendix's samples).
-* Plan 9: the TLS device (`#a/tls`), which `rcpu`, `cpu`, `rimport` and
-  `tlssrv`/`tlsclient` need; `/dev/caphash` and `/dev/capuse`, so a server
-  cannot become the user who authenticated (`auth_chuid`); `/net/cs` reads
-  only `/lib/ndb/local`; mothra (the browser in the default plumbing
-  rules) is not in the test root.
+  `text` or `wait` (so no debugging with `acid`); Plan 9 i386 binaries
+  (`int $64`, as in Glendix's samples).
+* Plan 9: the user set by `/dev/capuse` is only the Plan 9 name (the
+  Linux uid stays the same); `cpu` (the old protocol) and `rimport` are
+  untested; TLS has no SSLv3 and no RC4 or 3DES; `/net/cs` reads only
+  `/lib/ndb/local`; mothra (the browser in the default plumbing rules)
+  is not in the test root.
 * `/dev/draw`: arcs; line end styles.
 * Other architectures, 32-bit binaries.
 

@@ -249,6 +249,7 @@ static void p9_fork_task(struct abi_ctx *parent, struct task_struct *child)
 	if (parent->priv[5])
 		p9_mem_fork_task(child);
 	p9_mlock_fork(child);
+	p9_user_fork(child);
 	p9_rfork_child(parent, child);
 }
 
@@ -446,6 +447,7 @@ static void __exit abi_plan9_exit(void)
 	p9_devcons_exit();
 	p9_exitmsg_flush();
 	p9_rgroup_exit();
+	p9_note_exit();
 }
 
 module_init(abi_plan9_init);
