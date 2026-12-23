@@ -171,7 +171,25 @@ program's handler, or kills it as before.
   original namespace's mounts (`/dev/draw` under `/dev`) go away with it.
   `fd2path` names a file reached through a union by the union's
   directory, as Plan 9 does (rc only reads interactively from something
-  called `/dev/cons`).
+  called `/dev/cons`). Creating a file or directory in a union
+  (`atomic_open`, which Linux also calls for plain opens of names not
+  yet looked up, and `mkdir`) makes it in the first member bound with
+  `MCREATE` (`bind -c`), with `vfs_create`/`vfs_mkdir` there, and adds a
+  magic link for it; without such a member it fails with Plan 9's
+  "mounted directory forbids creation". Removing a name removes it from
+  the member it lives in. A member server's error from a lookup that
+  missed is dropped, as Plan 9 reports such misses itself.
+* `#σ` (`plan9/shr.c`), 9front's global mount points, is two global file
+  systems that `abiemu-chroot` mounts: `p9shrctl` (`#σc`) at
+  `/dev/p9shr`, where `mkdir` makes a share and a file created in it and
+  written a descriptor number mounts that 9P service there (removing the
+  file unmounts it), and `p9shr` (`#σ`) at `/shr`, whose entries are
+  magic links to what each share holds. Linux mounts belong to a mount
+  name space, so a service is mounted nowhere (`vfs_kern_mount`), on its
+  own `p9_mux_session` as `mount` does; a share with several services is
+  a `p9union` of their roots made the same way, newest first, with
+  `MCREATE` on the first one mounted, as devshr does. `#σc` is rewritten
+  to `/dev/p9shr` where `#` names are, and `ns` shows `'#σ'`.
 * `bind '#|' dir` mounts `p9pipe`, whose `data` and `data1` are the two
   ends of a new socket pair. The pipe keeps each end only until its
   first open; later opens share it while some descriptor has it
@@ -273,9 +291,18 @@ program's handler, or kills it as before.
 * `/lib/namespace`: `abiemu-chroot` runs the root's own `auth/newns`
   first. Its device binds (`bind #c /dev`, `bind -a #I /net`, …) name the
   place the device already is, and a bind of a directory onto itself is
-  skipped. Lines for what the chroot does not have (`/srv/boot`, `#σ`,
-  `#l`, factotum) fail, which newns ignores. There is no `#c/drivers`, so
-  a `chdev` line would stop newns.
+  skipped. Lines for what the chroot does not have (`/srv/boot`, `#l`,
+  factotum) fail, which newns ignores.
+* `#c/drivers` (`p9drivers`, `plan9/dev.c`) lists the emulated devices
+  and takes `chdev & devs`, `chdev &~ devs` and `chdev ~`, which newns
+  writes for the `chdev` lines of a name space file. A device taken away
+  can no longer be named with `#` ("mount/attach disallowed", checked
+  where `#` names are rewritten; unmount of a bare `#X` stays allowed),
+  and without `#M` `mount` is refused (`fauth` is not, as on Plan 9).
+  Plan 9 keeps the mask in the name space group; here each process has
+  one, kept by tgid with its start time, which `rfork` children inherit,
+  and `chdev` adds to the masks of every process in the writer's mount
+  name space, so rc's `echo` (a process of its own) can sandbox the shell.
   `ctl` takes `kill`, `stop`, `start`, and the two messages factotum
   sends to protect its keys. `private` makes the process not dumpable:
   `ptrace` and `/proc/N/mem` then need `CAP_SYS_PTRACE`, there is no core
@@ -512,7 +539,8 @@ illumos' `/proc` is binary, so it is a filesystem of its own,
 an illumos root. The structures (`psinfo_t` 416 bytes, `pstatus_t` 1680,
 `lwpsinfo_t` 128, `lwpstatus_t` 1296, `prmap_t` 104) are written out with
 `static_assert`s on their sizes and key offsets, taken from the illumos
-sysroot headers. Files are generated when opened. `as` reads and writes
+sysroot headers. Files are generated when opened, and again on each
+read from offset 0 (debuggers `pread` one open `status`). `as` reads and writes
 the address space with `access_process_vm` at offsets that are addresses.
 `path/` and `fd/` entries, `cwd` and `root` are symlinks to the paths
 (so `fd/N` of a socket or pipe cannot be opened, unlike illumos). LWP ids
@@ -521,8 +549,27 @@ others. Registers in `lwpstatus` come from the thread's saved user
 registers, in the `ucontext` order. There is one superblock, so `stat`
 can report `st_fstype` `"proc"` for it, which libproc checks.
 
-Not done: `ctl`/`lwpctl` (stop, run, trace, the agent LWP), `usage`,
-`xmap`, `auxv`, `sigact`, `object/`, `pr_ttydev`.
+`ctl` and `lwp/N/lwpctl` (`illumos/prctl.c`) take illumos' control
+messages. A stopped LWP is blocked in the kernel in `il_stop()` until
+`PCRUN` (or `SIGKILL`), so its user registers are at rest in
+`task_pt_regs()` for `lwpstatus` and `PCSREG`. It gets there at a traced
+system call entry (from `illumos_decode()`, before the arguments are
+read, which are read again afterwards: a debugger may change them or,
+through `%rax`, the call), at a traced exit (from `illumos_set_result()`,
+with the result set), or for `PCSTOP`/`PCDSTOP` through task work added
+with `TWA_SIGNAL`, which runs on the way back to user mode, also from a
+timer interrupt in a loop without system calls, and interrupts a
+sleeping call, which is restarted after the stop. A process is stopped
+when all its LWPs are. The state is kept per process by tgid with its
+start time, and freed with its last reference (open `ctl` files,
+stopped LWPs, queued work). The last `ctl` closed clears the tracing
+sets and kills the process (`PR_KLC`) or sets it running (`PR_RLC`).
+`PCSHOLD` is applied by the LWP itself when it goes on.
+
+Not done: stops on signals and faults (the sets are only recorded),
+`PRSTEP`, `PCWATCH`, `PCAGENT`, `PCSFPREG`, `PCSSIG`, `PCUNKILL`
+(accepted, no effect), `PR_FORK`; `usage`, `xmap`, `auxv`, `sigact`,
+`object/`, `pr_ttydev`.
 
 ## Adding a personality
 

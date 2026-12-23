@@ -17,6 +17,7 @@
  *	consctl		rawon/rawoff, see consctl_raw()
  *	caphash		factotum writes the SHA1 HMAC of each capability
  *	capuse		"from@to@key" there switches the writer to user "to"
+ *	drivers		the devices; "chdev" takes some away (dev.c)
  *
  * The Plan 9 user is the module parameter "user" until a process
  * changes it through capuse (auth_chuid, as tlssrv -a and rcpu's server
@@ -249,13 +250,46 @@ static const struct file_operations capuse_fops = {
 	.llseek	= noop_llseek,
 };
 
+/* drivers: the devices, and chdev (dev.c) */
+static ssize_t drivers_read(struct file *f, char __user *buf, size_t n,
+			    loff_t *pos)
+{
+	char s[512];
+	int len = p9_drivers_read(s, sizeof(s));
+
+	return simple_read_from_buffer(buf, n, pos, s, len);
+}
+
+static ssize_t drivers_write(struct file *f, const char __user *buf,
+			     size_t n, loff_t *pos)
+{
+	char *msg;
+	int err;
+
+	if (n > 256)
+		return -EINVAL;
+	msg = memdup_user_nul(buf, n);
+	if (IS_ERR(msg))
+		return PTR_ERR(msg);
+	err = p9_drivers_write(msg);
+	kfree(msg);
+	return err ? err : n;
+}
+
+static const struct file_operations drivers_fops = {
+	.owner	= THIS_MODULE,
+	.read	= drivers_read,
+	.write	= drivers_write,
+	.llseek	= default_llseek,
+};
+
 enum { C_BINTIME, C_TIME, C_PID, C_PPID, C_USER, C_HOSTOWNER, C_SYSNAME,
-       C_CPUTIME, C_OSVERSION, C_CONSCTL, C_CAPHASH, C_CAPUSE, NCONS };
+       C_CPUTIME, C_OSVERSION, C_CONSCTL, C_CAPHASH, C_CAPUSE, C_DRIVERS, NCONS };
 
 static const char *const cons_names[NCONS] = {
 	"p9bintime", "p9time", "p9pid", "p9ppid", "p9user", "p9hostowner",
 	"p9sysname", "p9cputime", "p9osversion", "p9consctl",
-	"p9caphash", "p9capuse",
+	"p9caphash", "p9capuse", "p9drivers",
 };
 
 static struct miscdevice cons_dev[NCONS];
@@ -460,6 +494,8 @@ int p9_devcons_init(void)
 			cons_dev[i].fops = &caphash_fops, cons_dev[i].mode = 0200;
 		else if (i == C_CAPUSE)
 			cons_dev[i].fops = &capuse_fops, cons_dev[i].mode = 0222;
+		else if (i == C_DRIVERS)
+			cons_dev[i].fops = &drivers_fops, cons_dev[i].mode = 0666;
 		err = misc_register(&cons_dev[i]);
 		if (err) {
 			while (i--)

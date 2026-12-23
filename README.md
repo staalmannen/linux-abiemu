@@ -308,8 +308,11 @@ Working (tested):
   privilege, others the basic set). A binary `/proc` (`ilproc`, mounted
   by `abiemu-chroot`): `psinfo`, `status`, `cred`, `map`, `as`,
   `lpsinfo`/`lstatus`, `lwp/N/lwpsinfo`/`lwpstatus`, `path/` and `fd/`
-  links, `cwd`, `root`, `self`; libproc's `Pgrab` (read-only),
-  `proc_arg_psinfo` and `proc_get_cred` work on it.
+  links, `cwd`, `root`, `self`, and `ctl`/`lwp/N/lwpctl` to stop and
+  trace (stop, run, system call entry and exit stops, setting registers
+  and held signals, run- and kill-on-last-close); libproc's `Pgrab`
+  (also stopping the process) and `Prelease`, `proc_arg_psinfo` and
+  `proc_get_cred` work on it.
 * Plan 9: the a.out loader and `_tos`, all file system calls with
   Plan 9 `Dir` records, 32 bit `int`/`long` arguments, `rfork` (name
   spaces, fd groups, and `RFMEM` with shared data and private stacks, as
@@ -318,7 +321,9 @@ Working (tested):
   `#|` pipes), `mount` of 9P servers (via the Linux 9P client,
   `trans=fd`, one channel mounted any number of times), the `#c` files, `/dev/consctl` (`rawon`/`rawoff`), `/fd/N` and `/fd/Nctl`,
   kernel device names (`#c`, `#d`, `#e`, `#p`, `#s`, `#I`, `#a`, `#¤`,
-  `#/`, as in `/lib/namespace` and `syslog`'s `#c/cons`),
+  `#σ`, `#/`, as in `/lib/namespace` and `syslog`'s `#c/cons`), `#c/drivers`
+  with `chdev` (9front's sandboxing), `#σ` global mount points (shares
+  of 9P services that every session sees, as nusb uses),
   `/srv` (posting channels, as `ramfs -S` and acme do), `/proc` (`status`,
   `args`, `note`, `notepg`, `ctl` with `private` and `noswap`, `fd`,
   `ns`: enough for `ps`, `kill` and `ns`), `/net`, `/dev/draw` with windows (screens, stacking,
@@ -326,7 +331,8 @@ Working (tested):
 * 9front's rio with acme, clock and rc in its windows, driven by mouse
   and keyboard; the plumber, with acme opening plumbed and button 3
   clicked files; file servers' own error strings (`unrecognized wctl
-  command`), and creating files in union directories (`bind -c`);
+  command`), and creating and removing files in union directories
+  (`bind -c`, with Plan 9's error without it);
   factotum, with `auth/userpasswd` as a client and `/srv/factotum`;
   exportfs through `srvfs` and over TCP (`aux/listen1`, `srv`, `mount`);
   an auth server (`wrkey`, `keyfs`, `changeuser`, `authsrv`) and an hjfs
@@ -343,8 +349,9 @@ Working (tested):
 * `/proc/N/wait`, as `aux/listen1 -p` and APE's `wait4(WNOHANG)` use it.
 
 Not done yet (roughly in order of importance):
-* illumos: `/proc` control (`ctl`, `lwpctl`: stopping, tracing, so no
-  `truss` or writable `Pgrab`), `usage`, `xmap`, `auxv`, `object/`; door
+* illumos: `/proc` stops on signals and faults (`PCSTRACE`, `PCSFAULT` are
+  recorded only), single steps, watchpoints, the agent LWP, floating
+  point registers through `ctl`; `usage`, `xmap`, `auxv`, `object/`; door
   unreferenced notifications (`DOOR_UNREF`),
   setting privileges (accepted, no effect), event ports, `lwp_sema_*` and `lwp_rwlock`
   (process-shared semaphores and rwlocks), `lwp_suspend` of a running
@@ -356,7 +363,7 @@ Not done yet (roughly in order of importance):
 * BSD `SO_NOSIGPIPE`; NetBSD and OpenBSD robust mutexes (their thread
   libraries have none to emulate); real priority boosting for FreeBSD's
   priority mutexes.
-* Plan 9 kernel devices without a Linux counterpart here (`#σ`, `#¶`,
+* Plan 9 kernel devices without a Linux counterpart here (`#¶`,
   `#l`, `#S`, `#r`, …) give "file does not exist"; a spec after the
   letter (`#S0`) is ignored; `/proc/N/wait` can only be read by process N
   itself; `fpregs` shows `MXCSRMASK` as 0 (Linux does not keep it); Plan 9

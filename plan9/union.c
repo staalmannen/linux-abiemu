@@ -29,7 +29,9 @@
  *
  * Jumping needs nd_jump_link(), which only procfs may use; its address
  * is looked up once through a kprobe.  Without it bind -a/-b replace,
- * as before.  Creating files in a union (MCREATE) is not supported.
+ * as before.  Creating a file or directory in a union goes to the first
+ * member bound with MCREATE (bind -c), as in Plan 9, and fails without
+ * one; removing a name removes it from the member it lives in.
  */
 #include <linux/kernel.h>
 #include <linux/module.h>
@@ -55,6 +57,7 @@ struct p9union {
 	char		*name[P9UNION_MAX];	/* m[i] by name, or NULL */
 	bool		under[P9UNION_MAX];	/* m[i] is the bound-on dir */
 	bool		srv[P9UNION_MAX];	/* m[i] is a server mounted at @where */
+	bool		create[P9UNION_MAX];	/* m[i] was bound with MCREATE */
 	void		*ns[P9UNION_MAX];	/* m[i]'s mount namespace (compared only) */
 	bool		mounted;	/* made by mount(2), not bind(2) */
 	char		*where;		/* the bound-on directory, as named */
@@ -248,6 +251,11 @@ static struct dentry *union_lookup(struct inode *dir, struct dentry *d,
 		if (!inode)
 			return ERR_PTR(-ENOMEM);
 		inode->i_op = &union_link_iops;
+	} else if (p9_errsave_pending()) {
+		/* a member server's "not found" is not the answer (errstr.c) */
+		char buf[P9_ERRMAX];
+
+		p9_errsave_take(buf, sizeof(buf));
 	}
 	return d_splice_alias(inode, d);
 }
@@ -384,8 +392,157 @@ static const struct dentry_operations union_dops = {
 	.d_delete	= always_delete_dentry,
 };
 
+/*
+ * Creating: in the first member with MCREATE.  The new name in the union
+ * is a magic link like the others; open goes on through it.
+ */
+static int union_create_dir(struct inode *dir, struct path *m)
+{
+	struct p9union *u = dir->i_sb->s_fs_info;
+	int i;
+
+	for (i = 0; i < u->n; i++)
+		if (u->create[i]) {
+			union_member(u, i, m);
+			return 0;
+		}
+	p9_errsave_set("mounted directory forbids creation");	/* Plan 9's words */
+	return -EACCES;
+}
+
+static void union_new_link(struct inode *dir, struct dentry *d)
+{
+	struct inode *inode = union_inode(dir->i_sb, S_IFLNK | 0777);
+
+	if (inode) {
+		inode->i_op = &union_link_iops;
+		d_instantiate(d, inode);
+	}
+}
+
+/* make @d's name in the member @m: a file, or a directory if @dir */
+static int union_make(struct path *m, struct dentry *d, umode_t mode, bool isdir)
+{
+	struct inode *mdir = d_inode(m->dentry);
+	struct mnt_idmap *idmap = mnt_idmap(m->mnt);
+	struct dentry *nd, *r;
+	int err;
+
+	err = mnt_want_write(m->mnt);
+	if (err)
+		return err;
+	inode_lock_nested(mdir, I_MUTEX_PARENT);
+	nd = lookup_one(idmap, &d->d_name, m->dentry);
+	if (IS_ERR(nd)) {
+		err = PTR_ERR(nd);
+	} else if (d_is_positive(nd)) {
+		err = -EEXIST;
+		dput(nd);
+	} else if (isdir) {
+		r = vfs_mkdir(idmap, mdir, nd, mode);	/* consumes nd */
+		err = IS_ERR(r) ? PTR_ERR(r) : 0;
+		if (!IS_ERR(r))
+			dput(r);
+	} else {
+		err = vfs_create(idmap, mdir, nd, mode, true);
+		dput(nd);
+	}
+	inode_unlock(mdir);
+	mnt_drop_write(m->mnt);
+	return err;
+}
+
+static int union_atomic_open(struct inode *dir, struct dentry *d,
+			     struct file *file, unsigned int flags, umode_t mode)
+{
+	struct dentry *res = NULL;
+	struct path m;
+	int err;
+
+	/* called for every open of a name not looked up yet, not only O_CREAT */
+	if (d_in_lookup(d)) {
+		res = union_lookup(dir, d, 0);
+		if (IS_ERR(res))
+			return PTR_ERR(res);
+		if (res)
+			d = res;
+	}
+	if (!(flags & O_CREAT) || d_really_is_positive(d))
+		return finish_no_open(file, res);
+	dput(res);			/* negative: d itself is still ours */
+	err = union_create_dir(dir, &m);
+	if (err)
+		return err;
+	err = union_make(&m, d, mode, false);
+	path_put(&m);
+	if (err == -EEXIST && !(flags & O_EXCL))
+		err = 0;		/* made meanwhile: open it */
+	if (err)
+		return err;
+	union_new_link(dir, d);
+	if (d_really_is_negative(d))
+		return -ENOMEM;
+	/* not FMODE_CREATED: open follows the link into the member */
+	return finish_no_open(file, NULL);
+}
+
+static struct dentry *union_mkdir(struct mnt_idmap *idmap, struct inode *dir,
+				  struct dentry *d, umode_t mode)
+{
+	struct path m;
+	int err;
+
+	err = union_create_dir(dir, &m);
+	if (err)
+		return ERR_PTR(err);
+	err = union_make(&m, d, mode, true);
+	path_put(&m);
+	if (err)
+		return ERR_PTR(err);
+	union_new_link(dir, d);
+	return d_really_is_negative(d) ? ERR_PTR(-ENOMEM) : NULL;
+}
+
+/* removing a name: from the member it was found in, file or directory */
+static int union_unlink(struct inode *dir, struct dentry *d)
+{
+	struct path p;
+	struct dentry *parent;
+	struct inode *pdir;
+	struct mnt_idmap *idmap;
+	int err;
+
+	err = union_find(dir->i_sb->s_fs_info, d->d_name.name, &p);
+	if (err)
+		return err;
+	idmap = mnt_idmap(p.mnt);
+	parent = dget_parent(p.dentry);
+	pdir = d_inode(parent);
+	err = mnt_want_write(p.mnt);
+	if (err)
+		goto out;
+	inode_lock_nested(pdir, I_MUTEX_PARENT);
+	if (p.dentry->d_parent != parent || d_unhashed(p.dentry))
+		err = -ENOENT;		/* moved or gone meanwhile */
+	else if (d_is_dir(p.dentry))
+		err = vfs_rmdir(idmap, pdir, p.dentry);
+	else
+		err = vfs_unlink(idmap, pdir, p.dentry, NULL);
+	inode_unlock(pdir);
+	mnt_drop_write(p.mnt);
+	if (!err)
+		clear_nlink(d_inode(d));
+out:
+	dput(parent);
+	path_put(&p);
+	return err;
+}
+
 static const struct inode_operations union_dir_iops = {
 	.lookup		= union_lookup,
+	.atomic_open	= union_atomic_open,
+	.mkdir		= union_mkdir,
+	.unlink		= union_unlink,
 };
 
 static const struct inode_operations union_link_iops = {
@@ -562,7 +719,7 @@ int p9_union_layers(const char *mp, char **names, char *kind, int max)
  * that covers.
  */
 int p9_union_prepare(const char __user *unew, const char __user *uold,
-		     bool before)
+		     bool before, bool create)
 {
 	struct path pn, po;
 	struct p9union *u;
@@ -597,6 +754,7 @@ int p9_union_prepare(const char __user *unew, const char __user *uold,
 	u->mounted = !unew;
 	if (before) {
 		u->srv[u->n] = !unew;
+		u->create[u->n] = create;
 		u->m[u->n++] = pn;
 	}
 	if (po.dentry->d_sb->s_type == &union_fs_type &&
@@ -611,6 +769,7 @@ int p9_union_prepare(const char __user *unew, const char __user *uold,
 				u->name[u->n] = kstrdup(old->name[i], GFP_KERNEL);
 			u->ns[u->n] = old->ns[i];
 			u->srv[u->n] = old->srv[i];
+			u->create[u->n] = old->create[i];
 			u->under[u->n++] = old->under[i];
 		}
 		path_put(&po);
@@ -619,6 +778,7 @@ int p9_union_prepare(const char __user *unew, const char __user *uold,
 	}
 	if (!before) {
 		u->srv[u->n] = !unew;
+		u->create[u->n] = create;
 		u->m[u->n++] = pn;
 	}
 	INIT_LIST_HEAD(&u->list);
@@ -667,6 +827,57 @@ bool p9_union_mounted(const char __user *uold)
 	      ((struct p9union *)p.dentry->d_sb->s_fs_info)->mounted;
 	path_put(&p);
 	return ret;
+}
+
+/*
+ * A union of @n directories given as paths, newest first, mounted
+ * nowhere (for #σ, shr.c): the members are used as they are, from any
+ * name space.
+ */
+struct vfsmount *p9_union_kern(const struct path *m, const bool *create, int n)
+{
+	struct vfsmount *mnt;
+	struct p9union *u, *left;
+	char opts[24];
+	int i, id;
+
+	if (!jump_link)
+		return ERR_PTR(-EOPNOTSUPP);
+	u = kzalloc(sizeof(*u), GFP_KERNEL);
+	if (!u)
+		return ERR_PTR(-ENOMEM);
+	for (i = 0; i < n && i < P9UNION_MAX; i++) {
+		u->m[i] = m[i];
+		u->create[i] = create[i];
+		path_get(&u->m[i]);
+	}
+	u->n = i;
+	mutex_lock(&pending_lock);
+	id = idr_alloc(&pending, u, 1, 0, GFP_KERNEL);
+	mutex_unlock(&pending_lock);
+	if (id < 0) {
+		union_free(u);
+		return ERR_PTR(id);
+	}
+	snprintf(opts, sizeof(opts), "id=%d", id);
+	mnt = vfs_kern_mount(&union_fs_type, 0, "p9union", opts);
+	if (IS_ERR(mnt)) {
+		mutex_lock(&pending_lock);
+		left = idr_remove(&pending, id);	/* if not taken */
+		mutex_unlock(&pending_lock);
+		union_free(left);
+	}
+	return mnt;
+}
+
+/* nd_jump_link(), for magic links elsewhere (shr.c); takes @p's reference */
+int p9_jump_link(const struct path *p)
+{
+	if (!jump_link) {
+		path_put((struct path *)p);
+		return -EOPNOTSUPP;
+	}
+	return jump_link(p);
 }
 
 /*

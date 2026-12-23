@@ -580,6 +580,7 @@ static long p9_sys_fd2path(struct abi_ctx *ctx)
  */
 #define P9_MORDER	3
 #define P9_MBEFORE	1
+#define P9_MCREATE	4
 
 /* bind /bin /bin is a no-op on Plan 9; a Linux bind mount of a
  * directory on itself would hide what is mounted there already. */
@@ -620,7 +621,8 @@ static long p9_sys_bind(struct abi_ctx *ctx)
 	if (ctx->args[2] & P9_MORDER) {
 		id = p9_union_prepare((const char __user *)ctx->args[0],
 				      (const char __user *)ctx->args[1],
-				      (ctx->args[2] & P9_MORDER) == P9_MBEFORE);
+				      (ctx->args[2] & P9_MORDER) == P9_MBEFORE,
+				      ctx->args[2] & P9_MCREATE);
 		if (id >= 0) {
 			snprintf(opts, sizeof(opts), "id=%d", id);
 			uopts = abi_gap_str(ctx, opts);
@@ -665,7 +667,8 @@ static long p9_mount_union(struct abi_ctx *ctx)
 	if (!mount || !ufs)
 		return 0;		/* it replaces, as it did */
 	id = p9_union_prepare(NULL, (const char __user *)ctx->args[2],
-			      (ctx->args[3] & P9_MORDER) == P9_MBEFORE);
+			      (ctx->args[3] & P9_MORDER) == P9_MBEFORE,
+			      ctx->args[3] & P9_MCREATE);
 	if (id == -ENOTDIR || id == -EOPNOTSUPP)
 		return 0;
 	if (id < 0)
@@ -695,6 +698,8 @@ static long p9_sys_mount(struct abi_ctx *ctx)
 	char __user *uopts, *usrc, *ufs;
 	int fd;
 
+	if (p9_dev_masked("M"))		/* chdev took #M away */
+		return p9_error(ctx, "mount/attach disallowed");
 	/* every mount gets its own session on the channel (mux.c) */
 	fd = p9_mux_session(ctx->args[0], (int)ctx->args[1] >= 0 ?
 			    p9_mux_afid(ctx->args[1]) : ~0u);
@@ -887,6 +892,7 @@ void p9_rfork_child(struct abi_ctx *parent, struct task_struct *child)
 		p9_orphan(child);
 	p9_rgroup_set(child, parent->priv[4] & P9_FORK_REND ? p9_rgroup_new() :
 			     p9_rgroup(current), GFP_ATOMIC);
+	p9_devmask_fork(child);
 }
 
 /* back in the parent */
