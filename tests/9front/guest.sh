@@ -365,6 +365,9 @@ bpset(print)
 cont()
 stk()
 gpr()
+print("MXCSR ", *MXCSR\X, " FCW ", *FCW\x, "\n")
+*MXCSR = 0x1fa0
+print("MXCSR now ", *MXCSR\X, "\n")
 step()
 print("after step ", *PC\a, "\n")
 bpdel(print)
@@ -381,12 +384,13 @@ ACEOF
 	for want in ': system call	_main' ': breakpoint	main\+' \
 		    ': breakpoint	print	' 'print\(fmt=.*print\.c:5' \
 		    'main\(argc=.*date\.c:64' 'AX  *0x[0-9a-f]{16}' 'after step print\+' \
+		    'MXCSR 0x00001f80 FCW 0x037f' 'MXCSR now 0x00001fa0' \
 		    'sleep\(a0=0x186a0\)' 'main\(argv=.*sleep\.c:41'; do
 		grep -aqE -- "$want" /tmp/ac.log || { echo "MISSING: acid $want"; ok=0; }
 	done
 	grep -aq 'does not match' /tmp/ac.log && { echo "MISSING: acid text qid"; ok=0; }
 	if [ $ok = 1 ]; then
-		echo "# acid: new, breakpoints, registers, step, attach"
+		echo "# acid: new, breakpoints, registers (FP too), step, attach"
 	else
 		fail=1; echo "--- acid log"; cat /tmp/ac.log
 	fi

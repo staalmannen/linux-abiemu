@@ -238,7 +238,10 @@ program's handler, or kills it as before.
 * Debugging (`plan9/debug.c`), for acid: a stop is Linux's job control
   stop, so a stopped process's registers are its `pt_regs`; `regs` reads
   and writes them as a Plan 9 Ureg (trap number 3 after a breakpoint, else
-  64, which libmach shows as "breakpoint" and "system call"), `mem` is
+  64, which libmach shows as "breakpoint" and "system call"); `fpregs` is
+  the task's `NT_PRFPREG` regset (`task_user_regset_view`, `regset_get`),
+  as Plan 9's amd64 `FPsave` is the same `fxsave` layout, and a write
+  replaces all 512 bytes, as the regset's `set` only takes that; `mem` is
   `access_process_vm` with the address as the offset (breakpoints are
   written into the text with `FOLL_FORCE`), `text` reads the executable
   and stats as it, for the qid acid compares, and `segment` lists Stack

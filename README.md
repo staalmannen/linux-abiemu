@@ -318,8 +318,8 @@ Working (tested):
   `rimport` and `rexport`; `rcpu -p` (through `aan`) surviving a cut
   connection.
 * Debugging with acid: `new()` stops a program at `main`, breakpoints,
-  `stk()` with source lines, `gpr()`, `step()`, `cont()`, and attaching
-  to a running process (`acid pid`), through `/proc/N/mem`, `regs`,
+  `stk()` with source lines, `gpr()` and `fpr()`, `step()`, `cont()`, and attaching
+  to a running process (`acid pid`), through `/proc/N/mem`, `regs`, `fpregs`,
   `text`, `segment`, `note` and the `ctl` messages `hang`, `stop`,
   `waitstop`, `startstop` and `start`.
 
@@ -334,8 +334,8 @@ Not done yet (roughly in order of importance):
 * BSD `SO_NOSIGPIPE`; NetBSD and OpenBSD robust mutexes (their thread
   libraries have none to emulate); real priority boosting for FreeBSD's
   priority mutexes.
-* Plan 9 `#` device paths; `/proc` has no `wait`, and `fpregs` reads as
-  zeros (acid shows no floating point registers); Plan 9 i386 binaries
+* Plan 9 `#` device paths; `/proc` has no `wait`; `fpregs` shows
+  `MXCSRMASK` as 0 (Linux does not keep it); Plan 9 i386 binaries
   (`int $64`, as in Glendix's samples).
 * Plan 9: the user set by `/dev/capuse` is only the Plan 9 name (the
   Linux uid stays the same); TLS has no SSLv3 and no RC4 or 3DES; `/net/cs` reads only

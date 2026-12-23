@@ -7,7 +7,9 @@
  *	mem	the address space: offset = address, read and write
  *		(breakpoints are written into the text)
  *	regs	the user registers as a Plan 9 amd64 Ureg; kregs the same,
- *		read only; fpregs reads as zeros
+ *		read only
+ *	fpregs	the FPU and SSE state; Plan 9's amd64 FPsave is the fxsave
+ *		layout, which is what Linux's NT_PRFPREG regset gives
  *	text	the executable
  *	segment	Stack, Text, Data and Bss
  *	note	the note that stopped the process ("sys: breakpoint")
@@ -33,6 +35,8 @@
 #include <linux/mutex.h>
 #include <linux/delay.h>
 #include <linux/uaccess.h>
+#include <linux/elf.h>
+#include <linux/regset.h>
 #include <asm/processor-flags.h>
 
 #include "plan9.h"
@@ -385,6 +389,61 @@ struct file *p9_dbg_exe(struct task_struct *t)
 	return exe;
 }
 
+#define FPSAVE	512	/* sizeof(struct fxregs_state), Plan 9's FPsave */
+
+static const struct user_regset *fp_regset(struct task_struct *t)
+{
+	const struct user_regset_view *view = task_user_regset_view(t);
+	unsigned int i;
+
+	for (i = 0; i < view->n; i++)
+		if (view->regsets[i].core_note_type == NT_PRFPREG &&
+		    view->regsets[i].n * view->regsets[i].size == FPSAVE)
+			return &view->regsets[i];
+	return NULL;
+}
+
+static ssize_t fpregs_rw(struct task_struct *t, char __user *ubuf, size_t n,
+			 loff_t *pos, bool write)
+{
+	const struct user_regset *rs = fp_regset(t);
+	char *kbuf;
+	int err;
+
+	if (!rs)
+		return -ENODEV;
+	if (*pos < 0 || *pos >= FPSAVE)
+		return 0;
+	n = min_t(size_t, n, FPSAVE - *pos);
+	if (write && !task_is_stopped(t)) {
+		p9_errsave_set("not stopped");
+		return -EBUSY;
+	}
+	kbuf = kzalloc(FPSAVE, GFP_KERNEL);
+	if (!kbuf)
+		return -ENOMEM;
+	err = regset_get(t, rs, FPSAVE, kbuf);
+	if (err >= 0) {
+		err = 0;
+		if (!write) {
+			if (copy_to_user(ubuf, kbuf + *pos, n))
+				err = -EFAULT;
+		} else if (copy_from_user(kbuf + *pos, ubuf, n)) {
+			err = -EFAULT;
+		} else if (rs->set) {
+			/* only whole writes are taken */
+			err = rs->set(t, rs, 0, FPSAVE, kbuf, NULL);
+		} else {
+			err = -EPERM;
+		}
+	}
+	kfree(kbuf);
+	if (err)
+		return err;
+	*pos += n;
+	return n;
+}
+
 static ssize_t text_read(struct task_struct *t, char __user *ubuf, size_t n,
 			 loff_t *pos)
 {
@@ -448,16 +507,7 @@ ssize_t p9_dbg_rw(struct task_struct *t, int kind, char __user *ubuf,
 	case P9DBG_KREGS:
 		return write ? -EPERM : regs_rw(t, ubuf, n, pos, false);
 	case P9DBG_FPREGS:
-		/* not kept: zeros, and writes are dropped */
-		if (write)
-			return n;
-		if (*pos >= 512)
-			return 0;
-		n = min_t(size_t, n, 512 - *pos);
-		if (clear_user(ubuf, n))
-			return -EFAULT;
-		*pos += n;
-		return n;
+		return fpregs_rw(t, ubuf, n, pos, write);
 	case P9DBG_TEXT:
 		return write ? -EPERM : text_read(t, ubuf, n, pos);
 	}
