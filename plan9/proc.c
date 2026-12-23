@@ -842,7 +842,11 @@ static ssize_t proc_file_write(struct file *file, const char __user *ubuf,
 	if (copy_from_user(msg, ubuf, n))
 		return -EFAULT;
 	msg[n] = 0;
-	strim(msg);
+	/* a note is delivered as written ("go: exit "), but for echo's newline */
+	if (PROC_Q(inode) != Qnote && PROC_Q(inode) != Qnotepg)
+		strim(msg);
+	else if (n && msg[n - 1] == '\n')
+		msg[n - 1] = 0;
 	switch (PROC_Q(inode)) {
 	case Qargs:
 		t = get_pid_task(pid, PIDTYPE_TGID);
