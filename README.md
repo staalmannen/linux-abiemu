@@ -318,7 +318,8 @@ Working (tested):
   `#|` pipes), `mount` of 9P servers (via the Linux 9P client,
   `trans=fd`, one channel mounted any number of times), the `#c` files, `/dev/consctl` (`rawon`/`rawoff`), `/fd/N` and `/fd/Nctl`,
   kernel device names (`#c`, `#d`, `#e`, `#p`, `#s`, `#I`, `#a`, `#¤`,
-  `#/`, as in `/lib/namespace` and `syslog`'s `#c/cons`),
+  `#/`, as in `/lib/namespace` and `syslog`'s `#c/cons`), `#c/drivers`
+  with `chdev` (9front's sandboxing),
   `/srv` (posting channels, as `ramfs -S` and acme do), `/proc` (`status`,
   `args`, `note`, `notepg`, `ctl` with `private` and `noswap`, `fd`,
   `ns`: enough for `ps`, `kill` and `ns`), `/net`, `/dev/draw` with windows (screens, stacking,

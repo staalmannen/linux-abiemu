@@ -274,8 +274,17 @@ program's handler, or kills it as before.
   first. Its device binds (`bind #c /dev`, `bind -a #I /net`, …) name the
   place the device already is, and a bind of a directory onto itself is
   skipped. Lines for what the chroot does not have (`/srv/boot`, `#σ`,
-  `#l`, factotum) fail, which newns ignores. There is no `#c/drivers`, so
-  a `chdev` line would stop newns.
+  `#l`, factotum) fail, which newns ignores.
+* `#c/drivers` (`p9drivers`, `plan9/dev.c`) lists the emulated devices
+  and takes `chdev & devs`, `chdev &~ devs` and `chdev ~`, which newns
+  writes for the `chdev` lines of a name space file. A device taken away
+  can no longer be named with `#` ("mount/attach disallowed", checked
+  where `#` names are rewritten; unmount of a bare `#X` stays allowed),
+  and without `#M` `mount` is refused (`fauth` is not, as on Plan 9).
+  Plan 9 keeps the mask in the name space group; here each process has
+  one, kept by tgid with its start time, which `rfork` children inherit,
+  and `chdev` adds to the masks of every process in the writer's mount
+  name space, so rc's `echo` (a process of its own) can sandbox the shell.
   `ctl` takes `kill`, `stop`, `start`, and the two messages factotum
   sends to protect its keys. `private` makes the process not dumpable:
   `ptrace` and `/proc/N/mem` then need `CAP_SYS_PTRACE`, there is no core

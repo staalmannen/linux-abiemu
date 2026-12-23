@@ -145,6 +145,13 @@ void p9_rfork_child(struct abi_ctx *parent, struct task_struct *child);
 void p9_rgroup_exit(void);
 char *p9_union_name(const struct path *p, char *name, char *buf, size_t n);
 void p9_union_exit(void);
+/* dev.c */
+long p9_devpath(struct abi_ctx *ctx, int i);
+bool p9_dev_masked(const char *dev);
+void p9_devmask_fork(struct task_struct *child);
+void p9_devmask_exit(void);
+int p9_drivers_read(char *buf, size_t n);
+int p9_drivers_write(char *msg);
 int p9_union_layers(const char *mp, char **names, char *kind, int max);
 
 /* proc.c */

@@ -586,6 +586,8 @@ static long p9_sys_mount(struct abi_ctx *ctx)
 	char __user *uopts, *usrc, *ufs;
 	int fd;
 
+	if (p9_dev_masked("M"))		/* chdev took #M away */
+		return p9_error(ctx, "mount/attach disallowed");
 	/* every mount gets its own session on the channel (mux.c) */
 	fd = p9_mux_session(ctx->args[0], (int)ctx->args[1] >= 0 ?
 			    p9_mux_afid(ctx->args[1]) : ~0u);
@@ -770,6 +772,7 @@ void p9_rfork_child(struct abi_ctx *parent, struct task_struct *child)
 		p9_orphan(child);
 	p9_rgroup_set(child, parent->priv[4] & P9_FORK_REND ? p9_rgroup_new() :
 			     p9_rgroup(current), GFP_ATOMIC);
+	p9_devmask_fork(child);
 }
 
 /* rfork(int flags) */

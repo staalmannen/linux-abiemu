@@ -435,6 +435,39 @@ if grep -q '^pwd /usr/glenda home /usr/glenda$' /tmp/ns.log &&
 else
 	fail=1; echo "MISSING: /lib/namespace"; cat /tmp/ns.log
 fi
+# #c/drivers and chdev: a sandbox as 9front makes one, with chdev in a
+# name space file; a later chdev from rc's echo (a process of its own)
+# reaches the shell and its children; a new session is unaffected
+printf 'bind -a #I /net\nchdev cdep|\n' > $G/sb.ns
+cat > $G/sb.rc <<'SEOF'
+echo drivers `{cat '#c/drivers' | awk '{print $1}'}
+ls '#s' >[2=1]
+ls -d '#e' && echo env ok
+bind '#|' /mnt/temp && echo pipe ok
+mount -n /mnt/temp/data /n >[2=1]
+echo chdev '&~' e > '#c/drivers'
+ls -d '#e' >[2=1]
+rc -c 'ls -d ''#e'' >[2=1]' | sed 's/^/child /'
+unmount '#e' /env && echo unmount ok
+SEOF
+cat > $G/so.rc <<'SEOF'
+echo outside `{cat '#c/drivers' | wc -l}
+SEOF
+timeout -s KILL 30 env MODDIR=/mod sh /t/abiemu-chroot plan9 $R \
+	/amd64/bin/auth/newns -n /usr/glenda/sb.ns /bin/rc /usr/glenda/sb.rc > /tmp/sb.log 2>&1
+timeout -s KILL 30 env MODDIR=/mod sh /t/abiemu-chroot plan9 $R \
+	/bin/rc /usr/glenda/so.rc >> /tmp/sb.log 2>&1
+ok=1
+for want in '^drivers #c #d #e #p #\|$' '^ls: #s: mount/attach disallowed$' '^env ok$' \
+	    '^pipe ok$' '/n: mount/attach disallowed$' '^ls: #e: mount/attach disallowed$' \
+	    '^child ls: #e: mount/attach disallowed$' '^unmount ok$' '^outside 13$'; do
+	grep -qE -- "$want" /tmp/sb.log || { echo "MISSING: chdev $want"; ok=0; }
+done
+if [ $ok = 1 ]; then
+	echo "# #c/drivers: chdev from a name space file and from echo; #s, #e and mount refused"
+else
+	fail=1; cat /tmp/sb.log
+fi
 # /proc/N/wait: listen1 -p 2 waits for its children through it once two
 # are running; its length counts children not yet waited for
 cat > $G/w.rc <<'WEOF'
