@@ -355,5 +355,41 @@ TLEOF
 	fi
 	killall listen1 authsrv hjfs keyfs factotum tlssrv exportfs 2>/dev/null
 fi
+# acid: a new process stopped at main, a breakpoint, registers, a step;
+# then attaching to a running process (/proc mem, regs, text, ctl)
+if [ -x $R/bin/acid ] && [ -e $R/sys/lib/acid/port ]; then
+	cat > $G/ac.rc <<'ACEOF'
+echo 'new()
+stk()
+bpset(print)
+cont()
+stk()
+gpr()
+step()
+print("after step ", *PC\a, "\n")
+bpdel(print)
+cont()' | acid /bin/date
+sleep 100 &
+spid=$apid
+sleep 1
+echo 'stk()' | acid $spid
+echo kill >/proc/$spid/ctl
+ACEOF
+	timeout -s KILL 60 env MODDIR=/mod sh /t/abiemu-chroot plan9 $R \
+		/bin/rc /usr/glenda/ac.rc > /tmp/ac.log 2>&1
+	ok=1
+	for want in ': system call	_main' ': breakpoint	main\+' \
+		    ': breakpoint	print	' 'print\(fmt=.*print\.c:5' \
+		    'main\(argc=.*date\.c:64' 'AX  *0x[0-9a-f]{16}' 'after step print\+' \
+		    'sleep\(a0=0x186a0\)' 'main\(argv=.*sleep\.c:41'; do
+		grep -aqE -- "$want" /tmp/ac.log || { echo "MISSING: acid $want"; ok=0; }
+	done
+	grep -aq 'does not match' /tmp/ac.log && { echo "MISSING: acid text qid"; ok=0; }
+	if [ $ok = 1 ]; then
+		echo "# acid: new, breakpoints, registers, step, attach"
+	else
+		fail=1; echo "--- acid log"; cat /tmp/ac.log
+	fi
+fi
 dmesg | grep -E "abiemu: plan9|traps:|BUG|Oops|WARNING"
 [ $fail = 0 ] && echo "RESULT 9front: PASS" || echo "RESULT 9front: FAIL"

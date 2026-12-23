@@ -143,6 +143,12 @@ struct abi_personality {
 	 * this hook the kernel's SIGSEGV handler is always the trampoline.
 	 */
 	int  (*trap)(struct abi_ctx *ctx, struct sigcontext *sc);
+	/*
+	 * Signals (bit lsig - 1) whose kernel handler is the trampoline
+	 * from exec on even when the program has none: sig_deliver() is
+	 * then called with handler 0 and must deal with it.
+	 */
+	u64  catch_sigs;
 
 	struct list_head	list;
 };

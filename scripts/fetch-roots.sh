@@ -102,6 +102,11 @@ if want 9front && [ ! -e "$DEST/9front/bin/rc" ]; then
 		done
 		mkdir -p $T/sys/lib
 		cp -a $N/sys/lib/plumb $T/sys/lib/
+		# acid, the debugger, and its port and amd64 libraries
+		cp $N/amd64/bin/acid $T/amd64/bin/ 2>/dev/null || true
+		mkdir -p $T/sys/lib/acid
+		cp $N/sys/lib/acid/port $N/sys/lib/acid/amd64 $T/sys/lib/acid/ \
+		   2>/dev/null || true
 	fi
 	mkdir -p $T/bin $T/env $T/tmp $T/dev $T/net $T/mnt $T/srv $T/proc \
 		 $T/fd $T/n $T/usr/glenda

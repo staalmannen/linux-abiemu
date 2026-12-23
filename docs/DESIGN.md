@@ -235,6 +235,23 @@ program's handler, or kills it as before.
   descriptor number into `/srv/name` keeps a reference to that file; the
   Plan 9 `open` of a posted entry installs the very same file as a new
   descriptor, which is what `mount` needs.
+* Debugging (`plan9/debug.c`), for acid: a stop is Linux's job control
+  stop, so a stopped process's registers are its `pt_regs`; `regs` reads
+  and writes them as a Plan 9 Ureg (trap number 3 after a breakpoint, else
+  64, which libmach shows as "breakpoint" and "system call"), `mem` is
+  `access_process_vm` with the address as the offset (breakpoints are
+  written into the text with `FOLL_FORCE`), `text` reads the executable
+  and stats as it, for the qid acid compares, and `segment` lists Stack
+  first, as libmach's `stacktop` expects. `ctl`: `hang` stops the process
+  at its next exec, before its first instruction; `stop`, `waitstop` and
+  `startstop` (SIGCONT first) wait until it is stopped, or fail with
+  `process exited`. A process stopped or waited for is traced: an `int3`
+  then stops it with the note `sys: breakpoint` (read from `note`) and
+  the pc back on the `int3`, instead of a note to the program. For that
+  the Plan 9 personality has `SIGTRAP` in `catch_sigs`: core keeps the
+  trampoline as the kernel's handler from exec on, so `sig_deliver` sees
+  it even when the program has no note handler (it then puts the default
+  back and re-executes the `int3`).
 * `/proc` (`p9proc`) is generated from the Linux task list on each open.
   `ns` comes from the target's `mountinfo`, read through a private procfs
   instance the module mounts with `kern_mount`, and is translated to

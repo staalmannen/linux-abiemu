@@ -118,8 +118,9 @@ long abi_sigaction(struct abi_ctx *ctx, int lsig,
 		};
 
 		if (act->handler > (unsigned long)SIG_IGN ||
-		    (lsig == SIGSEGV && ctx->pers->trap &&
-		     act->handler == (unsigned long)SIG_DFL)) {
+		    (act->handler == (unsigned long)SIG_DFL &&
+		     ((lsig == SIGSEGV && ctx->pers->trap) ||
+		      (ctx->pers->catch_sigs & BIT_ULL(lsig - 1))))) {
 			/* (SIGSEGV of a personality with traps: see below) */
 			err = abi_tramp_map();
 			if (err)
@@ -172,25 +173,33 @@ EXPORT_SYMBOL_GPL(abi_sigreturn);
 /*
  * Traps.  A personality with a trap() hook keeps the trampoline as the
  * kernel's SIGSEGV handler, with SIG_DFL in the table if the program
- * has none, from exec on.
+ * has none, from exec on; the same for the signals in catch_sigs.
  */
 void abi_trap_setup(const struct abi_personality *p)
 {
+	u64 sigs = p->catch_sigs;
 	struct k_sigaction *ka;
+	int lsig;
 
-	if (abi_tramp_map() ||
-	    put_user(0, TRAMP_SLOT(handler, SIGSEGV)) ||
-	    put_user(0, TRAMP_SLOT(flags, SIGSEGV)))
+	if (p->trap)
+		sigs |= BIT_ULL(SIGSEGV - 1);
+	if (!sigs || abi_tramp_map())
 		return;
-	spin_lock_irq(&current->sighand->siglock);
-	ka = &current->sighand->action[SIGSEGV - 1];
-	if (ka->sa.sa_handler == SIG_DFL) {
-		ka->sa.sa_handler = (__sighandler_t)ABI_TRAMP_ENTRY;
-		ka->sa.sa_flags = SA_SIGINFO | SA_RESTORER | SA_ONSTACK;
-		ka->sa.sa_restorer = (__sigrestore_t)ABI_TRAMP_RETURN;
-		sigemptyset(&ka->sa.sa_mask);
+	for (lsig = 1; lsig <= 64; lsig++) {
+		if (!(sigs & BIT_ULL(lsig - 1)) ||
+		    put_user(0, TRAMP_SLOT(handler, lsig)) ||
+		    put_user(0, TRAMP_SLOT(flags, lsig)))
+			continue;
+		spin_lock_irq(&current->sighand->siglock);
+		ka = &current->sighand->action[lsig - 1];
+		if (ka->sa.sa_handler == SIG_DFL) {
+			ka->sa.sa_handler = (__sighandler_t)ABI_TRAMP_ENTRY;
+			ka->sa.sa_flags = SA_SIGINFO | SA_RESTORER | SA_ONSTACK;
+			ka->sa.sa_restorer = (__sigrestore_t)ABI_TRAMP_RETURN;
+			sigemptyset(&ka->sa.sa_mask);
+		}
+		spin_unlock_irq(&current->sighand->siglock);
 	}
-	spin_unlock_irq(&current->sighand->siglock);
 }
 
 /*

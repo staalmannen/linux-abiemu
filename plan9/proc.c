@@ -52,7 +52,8 @@
 
 enum {
 	Qdir, Qargs, Qctl, Qfd, Qnote, Qnoteid, Qnotepg, Qns, Qppid, Qstatus,
-	Qmax
+	Qsegment, Qmem, Qregs, Qkregs, Qfpregs, Qtext,
+	Qmax	/* at most 16: the inode number has 4 bits for it */
 };
 
 static const struct {
@@ -63,13 +64,32 @@ static const struct {
 	[Qargs]		= { "args",	0644 },
 	[Qctl]		= { "ctl",	0222 },
 	[Qfd]		= { "fd",	0444, true },
-	[Qnote]		= { "note",	0222 },
+	[Qnote]		= { "note",	0666 },
 	[Qnoteid]	= { "noteid",	0444 },
 	[Qnotepg]	= { "notepg",	0222 },
 	[Qns]		= { "ns",	0444, true },
 	[Qppid]		= { "ppid",	0444 },
 	[Qstatus]	= { "status",	0444 },
+	[Qsegment]	= { "segment",	0444 },
+	[Qmem]		= { "mem",	0600 },
+	[Qregs]		= { "regs",	0600 },
+	[Qkregs]	= { "kregs",	0400 },
+	[Qfpregs]	= { "fpregs",	0600 },
+	[Qtext]		= { "text",	0400 },
 };
+
+/* the debugger's files (debug.c), read and written at an offset */
+static int dbg_kind(int q)
+{
+	switch (q) {
+	case Qmem:	return P9DBG_MEM;
+	case Qregs:	return P9DBG_REGS;
+	case Qkregs:	return P9DBG_KREGS;
+	case Qfpregs:	return P9DBG_FPREGS;
+	case Qtext:	return P9DBG_TEXT;
+	}
+	return -1;
+}
 
 /* inode->i_private: the process; the file is in i_generation */
 #define PROC_PID(i)	((struct pid *)(i)->i_private)
@@ -489,6 +509,8 @@ static int proc_file_open(struct inode *inode, struct file *file)
 	case Qargs:	len = gen_args(t, pb->buf, P9PROC_BUF); break;
 	case Qfd:	len = gen_fd(t, pb->buf, P9PROC_BUF); break;
 	case Qns:	len = gen_ns(t, pb->buf, P9PROC_BUF); break;
+	case Qsegment:	len = p9_dbg_segment(t, pb->buf, P9PROC_BUF); break;
+	case Qnote:	len = p9_dbg_note(t, pb->buf, P9PROC_BUF); break;
 	case Qnoteid:
 		len = scnprintf(pb->buf, P9PROC_BUF, "%11d ",
 				pid_vnr(task_pgrp(t)));
@@ -752,12 +774,11 @@ static ssize_t proc_file_write(struct file *file, const char __user *ubuf,
 		put_pid(pg);
 		break;
 	case Qctl:
+		err = p9_dbg_ctl(pid, msg);
+		if (err != -ENOENT)
+			break;
 		if (!strcmp(msg, "kill"))
 			sig = SIGKILL;
-		else if (!strcmp(msg, "stop"))
-			sig = SIGSTOP;
-		else if (!strcmp(msg, "start"))
-			sig = SIGCONT;
 		else if (!strcmp(msg, "private"))
 			return p9_ctl_private(pid) ?: n;
 		else if (!strcmp(msg, "noswap"))
@@ -771,6 +792,78 @@ static ssize_t proc_file_write(struct file *file, const char __user *ubuf,
 	}
 	return err ? err : n;
 }
+
+static int proc_dbg_open(struct inode *inode, struct file *file)
+{
+	struct task_struct *t = proc_task(inode);
+	int err;
+
+	if (!t)
+		return -ESRCH;
+	err = p9_dbg_may_access(t);
+	put_task_struct(t);
+	return err;
+}
+
+static ssize_t proc_dbg_rw(struct file *file, char __user *ubuf, size_t n,
+			   loff_t *ppos, bool write)
+{
+	struct inode *inode = file_inode(file);
+	struct task_struct *t = proc_task(inode);
+	ssize_t r;
+
+	if (!t) {
+		p9_errsave_set("process exited");
+		return -ESRCH;
+	}
+	r = p9_dbg_rw(t, dbg_kind(PROC_Q(inode)), ubuf, n, ppos, write);
+	put_task_struct(t);
+	return r;
+}
+
+static ssize_t proc_dbg_read(struct file *file, char __user *ubuf, size_t n,
+			     loff_t *ppos)
+{
+	return proc_dbg_rw(file, ubuf, n, ppos, false);
+}
+
+static ssize_t proc_dbg_write(struct file *file, const char __user *ubuf,
+			      size_t n, loff_t *ppos)
+{
+	return proc_dbg_rw(file, (char __user *)ubuf, n, ppos, true);
+}
+
+/* text: the executable's attributes, for the qid acid compares */
+static int proc_text_getattr(struct mnt_idmap *idmap, const struct path *path,
+			     struct kstat *stat, u32 mask, unsigned int flags)
+{
+	struct inode *inode = d_inode(path->dentry);
+	struct task_struct *t = proc_task(inode);
+	struct file *exe = t ? p9_dbg_exe(t) : NULL;
+	int err;
+
+	if (t)
+		put_task_struct(t);
+	if (!exe) {
+		generic_fillattr(idmap, mask, inode, stat);
+		return 0;
+	}
+	err = vfs_getattr(&exe->f_path, stat, mask, flags);
+	fput(exe);
+	return err;
+}
+
+static const struct inode_operations proc_text_iops = {
+	.getattr	= proc_text_getattr,
+};
+
+static const struct file_operations proc_dbg_fops = {
+	.owner		= THIS_MODULE,
+	.open		= proc_dbg_open,
+	.read		= proc_dbg_read,
+	.write		= proc_dbg_write,
+	.llseek		= default_llseek,
+};
 
 static const struct file_operations proc_file_fops = {
 	.owner		= THIS_MODULE,
@@ -810,7 +903,10 @@ static struct inode *proc_inode(struct super_block *sb, struct pid *pid,
 		set_nlink(inode, 2);
 	} else {
 		inode->i_mode = S_IFREG | procfiles[q].mode;
-		inode->i_fop = &proc_file_fops;
+		inode->i_fop = dbg_kind(q) >= 0 ? &proc_dbg_fops :
+						  &proc_file_fops;
+		if (q == Qtext)
+			inode->i_op = &proc_text_iops;
 	}
 	return inode;
 }

@@ -387,6 +387,7 @@ static void p9_exec_setup(struct pt_regs *regs)
 	put_user(pid, (u32 __user *)(P9_TOS + P9_TOS_PID));
 	regs->ax = P9_TOS;
 	regs->bx = regs->cx = regs->dx = regs->si = regs->di = regs->bp = 0;
+	p9_dbg_exec();		/* "hang": stop before the first instruction */
 }
 
 static struct abi_personality plan9_personality = {
@@ -402,6 +403,7 @@ static struct abi_personality plan9_personality = {
 	.load_binary	= p9_load_binary,
 	.exec_setup	= p9_exec_setup,
 	.sig_deliver	= p9_sig_deliver,
+	.catch_sigs	= BIT_ULL(SIGTRAP - 1),	/* breakpoints, see debug.c */
 };
 
 static int __init abi_plan9_init(void)
@@ -448,6 +450,7 @@ static void __exit abi_plan9_exit(void)
 	p9_exitmsg_flush();
 	p9_rgroup_exit();
 	p9_note_exit();
+	p9_dbg_exit();
 }
 
 module_init(abi_plan9_init);

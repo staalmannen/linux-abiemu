@@ -123,6 +123,7 @@ const char *p9_note_name(int lsig, char *buf, unsigned long addr,
 	case SIGPIPE:	return "sys: write on closed pipe";
 	case SIGUSR1:	return "usr1";
 	case SIGUSR2:	return "usr2";
+	case SIGTRAP:	return "sys: breakpoint";
 	case SIGSEGV:
 	case SIGBUS:
 		snprintf(buf, P9_ERRMAX, "sys: trap: fault read addr=%#lx pc=%#lx",
@@ -175,12 +176,6 @@ long p9_sys_notify(struct abi_ctx *ctx)
 	return abi_sigaction(ctx, p9_note_sigs[t->notify_idx], &act, false);
 }
 
-struct p9_ureg {
-	u64	ax, bx, cx, dx, si, di, bp, r8, r9, r10, r11, r12, r13, r14, r15;
-	u16	ds, es, fs, gs;
-	u64	type, error, pc, cs, flags, sp, ss;
-};
-
 int p9_sig_deliver(struct abi_ctx *ctx, int lsig, unsigned long handler,
 		   unsigned long lframe)
 {
@@ -192,7 +187,11 @@ int p9_sig_deliver(struct abi_ctx *ctx, int lsig, unsigned long handler,
 	unsigned long sp, nureg, msg, args[3];
 	struct sigcontext *sc;
 	int err = -EFAULT;
+	long ret;
 
+	/* a breakpoint: for the debugger, or with no handler the default */
+	if (lsig == SIGTRAP && p9_dbg_trap(ctx, handler, lframe, &ret))
+		return ret;
 	if (!t)
 		return -ENOMEM;
 	lf = kmalloc(sizeof(*lf), GFP_KERNEL);

@@ -68,6 +68,27 @@ void p9_errsave_set(const char *s);
 void p9_errsave_init(void);
 void p9_errsave_exit(void);
 bool p9_exitmsg_take(pid_t pid, char *buf);
+/* the Plan 9 amd64 Ureg */
+struct p9_ureg {
+	u64	ax, bx, cx, dx, si, di, bp, r8, r9, r10, r11, r12, r13, r14, r15;
+	u16	ds, es, fs, gs;
+	u64	type, error, pc, cs, flags, sp, ss;
+};
+
+/* debug.c: /proc for debuggers */
+enum { P9DBG_MEM, P9DBG_REGS, P9DBG_KREGS, P9DBG_FPREGS, P9DBG_TEXT };
+int p9_dbg_ctl(struct pid *pid, const char *msg);
+void p9_dbg_exec(void);
+int p9_dbg_trap(struct abi_ctx *ctx, unsigned long handler,
+		unsigned long lframe, long *ret);
+int p9_dbg_note(struct task_struct *t, char *buf, size_t n);
+int p9_dbg_may_access(struct task_struct *t);
+struct file *p9_dbg_exe(struct task_struct *t);
+int p9_dbg_segment(struct task_struct *t, char *buf, size_t n);
+ssize_t p9_dbg_rw(struct task_struct *t, int kind, char __user *ubuf,
+		  size_t n, loff_t *pos, bool write);
+void p9_dbg_exit(void);
+
 /* note.c: notes with no signal of their own travel as P9_SIGNOTE */
 #define P9_SIGNOTE	(SIGRTMIN + 8)
 int p9_note_post(struct task_struct *t, const char *msg);
