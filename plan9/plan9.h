@@ -99,6 +99,10 @@ const char *p9_note_name(int lsig, char *buf, unsigned long addr,
 /* dir.c */
 long p9_sys_stat(struct abi_ctx *ctx);
 bool p9_fd_name(const char __user *uname, unsigned int *fd);
+bool p9_fdctl_name(const char __user *uname, unsigned int *fd);
+bool p9_is_fd_dir(const struct path *path);
+int p9_fd_print(struct file *f, unsigned int fd, char *path, char *buf,
+		size_t n);
 long p9_sys_fstat(struct abi_ctx *ctx);
 long p9_sys_wstat(struct abi_ctx *ctx);
 long p9_sys_fwstat(struct abi_ctx *ctx);

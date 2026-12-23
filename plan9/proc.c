@@ -304,9 +304,10 @@ static void fd_type(struct file *f, char *dc)
 	      (S_ISCHR(m) || S_ISBLK(m)) ? 'c' : 'M';
 }
 
-static int fd_line(const void *v, struct file *f, unsigned int fd)
+/* the line of /proc/N/fd and of the dup device's Nctl files */
+int p9_fd_print(struct file *f, unsigned int fd, char *path, char *buf,
+		size_t n)
 {
-	struct fdgen *g = (struct fdgen *)v;
 	static const char modes[] = "r w rw";
 	char dc, *p;
 	int acc;
@@ -318,15 +319,22 @@ static int fd_line(const void *v, struct file *f, unsigned int fd)
 	else
 		acc = 0;
 	fd_type(f, &dc);
-	p = d_path(&f->f_path, g->path, PATH_MAX);
+	p = d_path(&f->f_path, path, PATH_MAX);
 	if (IS_ERR(p))
 		p = "?";
-	g->i += scnprintf(g->buf + g->i, g->n - g->i,
+	return scnprintf(buf, n,
 		"%3u %.2s %c %4d (%.16llx %u %.2x) %5d %8lld %s\n",
 		fd, &modes[acc * 2], dc, 0,
 		(unsigned long long)file_inode(f)->i_ino, 0,
 		S_ISDIR(file_inode(f)->i_mode) ? 0x80 : 0, 0,
 		(long long)f->f_pos, p);
+}
+
+static int fd_line(const void *v, struct file *f, unsigned int fd)
+{
+	struct fdgen *g = (struct fdgen *)v;
+
+	g->i += p9_fd_print(f, fd, g->path, g->buf + g->i, g->n - g->i);
 	return g->i >= g->n - 1;	/* stop when full */
 }
 

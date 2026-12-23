@@ -75,7 +75,12 @@ if [ "$OS" = plan9 ]; then
 		if (: </dev/tty) 2>/dev/null; then
 			ln -sf tty "$ROOT/dev/cons"
 		else
-			ln -sf console "$ROOT/dev/cons"
+			# a node of its own: a Plan 9 bind over /dev/cons
+			# lands on the symlink's target, and #c/cons is
+			# /dev/console, which must stay the console
+			[ -c "$ROOT/dev/p9console" ] ||
+				mknod -m 600 "$ROOT/dev/p9console" c 5 1
+			ln -sf p9console "$ROOT/dev/cons"
 		fi
 	fi
 	for f in bintime time pid ppid user hostowner sysname cputime osversion consctl caphash capuse; do

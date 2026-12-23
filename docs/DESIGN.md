@@ -285,7 +285,21 @@ program's handler, or kills it as before.
   `noswap` fails and factotum says it cannot turn off swapping.
 * `/dev/consctl` `rawon` switches the terminal to raw mode, or, for the
   keyboard device of `abi_p9draw`, tells it to stop line editing.
-* `/fd/N` opens are a `dup`.
+* `/fd/N` opens are a `dup`. `/fd/Nctl` (and `#d/Nctl`) is a read-only
+  file holding N's line from `/proc/self/fd`; `/fd` lists both, as devdup
+  does.
+* Kernel device names: path arguments (argument type `n` in
+  `p9_argtypes`) starting with `#` are rewritten before the call, from the
+  table in `plan9/main.c`, to where the chroot has that device: `#c` →
+  `/dev`, `#d` → `/fd`, `#e` → `/env`, `#p` → `/proc`, `#s` → `/srv`,
+  `#I` and `#a` → `/net`, `#¤` → `/dev`, `#/` → `/`. The new name goes in
+  the stack gap. `#c/cons` is the machine console (`/dev/console`), not
+  `/dev/cons`, which is the session's terminal: `syslog` falls back to it.
+  Without a terminal `/dev/cons` links to a console node of its own,
+  `/dev/p9console`: Linux mounts follow a symlink, so rcpu's
+  `bind /mnt/term/dev/cons /dev/cons` would otherwise land on
+  `/dev/console`, and an aan server's log lines went into its connection.
+* Opens never take a controlling terminal (`O_NOCTTY`): Plan 9 has none.
 
 `/net/tls` (`p9net/tls.c`) is Plan 9's TLS record layer (`devtls`):
 `clone` gives a conversation whose `ctl` takes `fd`, `version`,

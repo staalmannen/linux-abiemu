@@ -395,6 +395,30 @@ ACEOF
 		fail=1; echo "--- acid log"; cat /tmp/ac.log
 	fi
 fi
+# #X device paths: rewritten to where each device is in the root;
+# the binds of /lib/namespace; #d lists N and Nctl
+cat > $G/dv.rc <<'DEOF'
+echo cpid `{cat '#c/pid'}
+echo hello > '#e/devtest'
+echo env `{cat /env/devtest}
+echo ip `{ls '#I' | grep -c tcp}
+echo tls `{ls '#a' | grep -c tls}
+ls -d '#p/'$pid '#s' >/dev/null && echo procsrv ok
+bind '#c' /dev && bind -a '#¤' /dev && bind -c '#e' /env &&
+	bind -a '#I' /net && echo binds ok
+echo dup `{ls '#d' | grep -c 0ctl}
+cat '#d/0ctl' </usr/glenda/dv.rc
+DEOF
+timeout -s KILL 30 env MODDIR=/mod sh /t/abiemu-chroot plan9 $R \
+	/bin/rc /usr/glenda/dv.rc > /tmp/dv.log 2>&1
+if grep -q '^cpid [0-9][0-9]*$' /tmp/dv.log && grep -q '^env hello$' /tmp/dv.log &&
+   grep -q '^ip 1$' /tmp/dv.log && grep -q '^tls 1$' /tmp/dv.log &&
+   grep -q '^procsrv ok$' /tmp/dv.log && grep -q '^binds ok$' /tmp/dv.log &&
+   grep -q '^dup 1$' /tmp/dv.log && grep -q ' 0 r .*/usr/glenda/dv.rc$' /tmp/dv.log; then
+	echo "# #X paths: #c #e #I #a #p #s #d #¤, namespace binds, /fd/Nctl"
+else
+	fail=1; echo "MISSING: #X device paths"; cat /tmp/dv.log
+fi
 # /proc/N/wait: listen1 -p 2 waits for its children through it once two
 # are running; its length counts children not yet waited for
 cat > $G/w.rc <<'WEOF'

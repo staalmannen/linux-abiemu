@@ -91,7 +91,7 @@ sudo scripts/abiemu-chroot plan9 /srv/roots/9front     # rc
 `abiemu-chroot` loads the modules, mounts `devtmpfs` and a `tmpfs` on
 `/tmp` inside the tree and chroots. For Plan 9 it also mounts `/net`,
 `/dev/draw`, `/srv`, `/proc` and a `/env`, and links `/dev/mouse`, `/dev/cursor`,
-`/dev/cons`, `/dev/consctl` and the `#c` files (`/dev/bintime`, `/dev/pid`,
+`/dev/cons` (the terminal, or without one its own console node `/dev/p9console`), `/dev/consctl` and the `#c` files (`/dev/bintime`, `/dev/pid`,
 `/dev/user`, …), and sets `/env/timezone`. Each Plan 9 session runs in a
 mount name space of its own (`unshare -m`), as a Plan 9 login does: what
 it mounts goes away with it, and sessions share servers through `/srv`.
@@ -312,7 +312,9 @@ Working (tested):
   in Plan 9), `exec`, `exits` and `await`, notes, `alarm`, `rendezvous`,
   semaphores, `bind` (including union directories with `-a`/`-b`, and
   `#|` pipes), `mount` of 9P servers (via the Linux 9P client,
-  `trans=fd`, one channel mounted any number of times), the `#c` files, `/dev/consctl` (`rawon`/`rawoff`), `/fd/N`,
+  `trans=fd`, one channel mounted any number of times), the `#c` files, `/dev/consctl` (`rawon`/`rawoff`), `/fd/N` and `/fd/Nctl`,
+  kernel device names (`#c`, `#d`, `#e`, `#p`, `#s`, `#I`, `#a`, `#¤`,
+  `#/`, as in `/lib/namespace` and `syslog`'s `#c/cons`),
   `/srv` (posting channels, as `ramfs -S` and acme do), `/proc` (`status`,
   `args`, `note`, `notepg`, `ctl` with `private` and `noswap`, `fd`,
   `ns`: enough for `ps`, `kill` and `ns`), `/net`, `/dev/draw` with windows (screens, stacking,
@@ -350,7 +352,9 @@ Not done yet (roughly in order of importance):
 * BSD `SO_NOSIGPIPE`; NetBSD and OpenBSD robust mutexes (their thread
   libraries have none to emulate); real priority boosting for FreeBSD's
   priority mutexes.
-* Plan 9 `#` device paths; `/proc/N/wait` can only be read by process N
+* Plan 9 kernel devices without a Linux counterpart here (`#σ`, `#¶`,
+  `#l`, `#S`, `#r`, …) give "file does not exist"; a spec after the
+  letter (`#S0`) is ignored; `/proc/N/wait` can only be read by process N
   itself; `fpregs` shows `MXCSRMASK` as 0 (Linux does not keep it); Plan 9
   i386 binaries
   (`int $64`, as in Glendix's samples).

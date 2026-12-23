@@ -159,31 +159,103 @@ static void p9_exitmsg_flush(void)
  * their stack slot is garbage.  p: pointer, v: vlong, i: int/long
  * (sign extended), u: uint/ulong (zero extended).
  */
+/* i: int, u: uint, v: vlong, p: pointer, n: file name (#X device paths) */
 static const char *const p9_argtypes[] = {
-	[PLAN9_SYS__errstr] = "p",	[PLAN9_SYS_bind] = "ppi",
-	[PLAN9_SYS_chdir] = "p",	[PLAN9_SYS_close] = "i",
+	[PLAN9_SYS__errstr] = "p",	[PLAN9_SYS_bind] = "nni",
+	[PLAN9_SYS_chdir] = "n",	[PLAN9_SYS_close] = "i",
 	[PLAN9_SYS_dup] = "ii",		[PLAN9_SYS_alarm] = "u",
-	[PLAN9_SYS_exec] = "pp",	[PLAN9_SYS_exits] = "p",
+	[PLAN9_SYS_exec] = "np",	[PLAN9_SYS_exits] = "p",
 	[PLAN9_SYS_fauth] = "ip",	[PLAN9_SYS__fstat] = "ip",
-	[PLAN9_SYS_segbrk] = "pp",	[PLAN9_SYS_open] = "pi",
+	[PLAN9_SYS_segbrk] = "pp",	[PLAN9_SYS_open] = "ni",
 	[PLAN9_SYS__read] = "ipi",	[PLAN9_SYS_oseek] = "iii",
-	[PLAN9_SYS_sleep] = "i",	[PLAN9_SYS__stat] = "pp",
+	[PLAN9_SYS_sleep] = "i",	[PLAN9_SYS__stat] = "np",
 	[PLAN9_SYS_rfork] = "i",	[PLAN9_SYS__write] = "ipi",
-	[PLAN9_SYS_pipe] = "p",		[PLAN9_SYS_create] = "piu",
+	[PLAN9_SYS_pipe] = "p",		[PLAN9_SYS_create] = "niu",
 	[PLAN9_SYS_fd2path] = "ipi",	[PLAN9_SYS_brk_] = "p",
-	[PLAN9_SYS_remove] = "p",	[PLAN9_SYS_notify] = "p",
+	[PLAN9_SYS_remove] = "n",	[PLAN9_SYS_notify] = "p",
 	[PLAN9_SYS_noted] = "i",	[PLAN9_SYS_segattach] = "ippu",
 	[PLAN9_SYS_segdetach] = "p",	[PLAN9_SYS_segfree] = "pu",
 	[PLAN9_SYS_segflush] = "pu",	[PLAN9_SYS_rendezvous] = "pp",
-	[PLAN9_SYS_unmount] = "pp",	[PLAN9_SYS__wait] = "p",
+	[PLAN9_SYS_unmount] = "nn",	[PLAN9_SYS__wait] = "p",
 	[PLAN9_SYS_semacquire] = "pi",	[PLAN9_SYS_semrelease] = "pi",
 	[PLAN9_SYS_seek] = "pivi",	[PLAN9_SYS_fversion] = "iipi",
-	[PLAN9_SYS_errstr] = "pu",	[PLAN9_SYS_stat] = "ppi",
-	[PLAN9_SYS_fstat] = "ipi",	[PLAN9_SYS_wstat] = "ppi",
-	[PLAN9_SYS_fwstat] = "ipi",	[PLAN9_SYS_mount] = "iipip",
+	[PLAN9_SYS_errstr] = "pu",	[PLAN9_SYS_stat] = "npi",
+	[PLAN9_SYS_fstat] = "ipi",	[PLAN9_SYS_wstat] = "npi",
+	[PLAN9_SYS_fwstat] = "ipi",	[PLAN9_SYS_mount] = "iinip",
 	[PLAN9_SYS_await] = "pi",	[PLAN9_SYS_pread] = "ipiv",
 	[PLAN9_SYS_pwrite] = "ipiv",	[PLAN9_SYS_tsemacquire] = "pu",
 };
+
+/*
+ * Kernel device names: #X[spec][/path] names device X directly, as
+ * /lib/namespace binds them (bind #c /dev).  Here each device lives at
+ * a place in the root (abiemu-chroot puts them there), so the name is
+ * rewritten to that place.  #| and #M are left to bind and mount.
+ *
+ * #c/cons is the machine's console, which is not /dev/cons: in a rio
+ * window or a terminal session /dev/cons is that window, and syslog
+ * writes to #c/cons to reach the console instead.  It is the Linux
+ * console here.
+ */
+static const struct {
+	const char	*dev;		/* the rune, UTF-8 */
+	const char	*dir;
+} p9_devs[] = {
+	{ "c", "/dev" },	/* cons, time, pid, user, ... */
+	{ "d", "/fd" },		/* dup */
+	{ "e", "/env" },
+	{ "p", "/proc" },
+	{ "s", "/srv" },
+	{ "I", "/net" },	/* ip */
+	{ "a", "/net" },	/* tls */
+	{ "i", "/dev" },	/* draw */
+	{ "m", "/dev" },	/* mouse, cursor */
+	{ "\xc2\xa4", "/dev" },	/* ¤: caphash, capuse */
+	{ "/", "/" },		/* root */
+};
+
+static void p9_devpath(struct abi_ctx *ctx, int i)
+{
+	char *name, *p, *out;
+	char __user *g;
+	unsigned int k, n;
+
+	if (!ctx->args[i])
+		return;
+	if (get_user(k, (const u8 __user *)ctx->args[i]) || k != '#')
+		return;
+	name = strndup_user((const char __user *)ctx->args[i], PATH_MAX);
+	if (IS_ERR(name))
+		return;
+	/* the device rune */
+	p = name + 1;
+	n = (*p & 0xe0) == 0xc0 ? 2 : (*p & 0xf0) == 0xe0 ? 3 :
+	    (*p & 0xf8) == 0xf0 ? 4 : 1;
+	for (k = 0; k < ARRAY_SIZE(p9_devs); k++)
+		if (strlen(p9_devs[k].dev) == n && !strncmp(p, p9_devs[k].dev, n))
+			break;
+	if (k == ARRAY_SIZE(p9_devs) || !*p) {
+		kfree(name);
+		return;
+	}
+	/* skip the spec (#I0, #s$spec): the rest starts at the slash */
+	p += n;
+	while (*p && *p != '/')
+		p++;
+	if (!strcmp(p9_devs[k].dir, "/"))
+		out = kstrdup(*p ? p : "/", GFP_KERNEL);
+	else if (p9_devs[k].dev[0] == 'c' && !strcmp(p, "/cons"))
+		out = kstrdup("/dev/console", GFP_KERNEL);
+	else
+		out = kasprintf(GFP_KERNEL, "%s%s", p9_devs[k].dir, p);
+	kfree(name);
+	if (!out)
+		return;
+	g = abi_gap_str(ctx, out);
+	kfree(out);
+	if (g)
+		ctx->args[i] = (unsigned long)g;
+}
 
 static int p9_decode(struct abi_ctx *ctx)
 {
@@ -206,6 +278,8 @@ static int p9_decode(struct abi_ctx *ctx)
 			ctx->args[i] = (long)(s32)ctx->args[i];
 		else if (types[i] == 'u')
 			ctx->args[i] = (u32)ctx->args[i];
+		else if (types[i] == 'n')
+			p9_devpath(ctx, i);
 	}
 	return 0;
 }

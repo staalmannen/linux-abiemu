@@ -6,6 +6,7 @@
 #include <linux/fs.h>
 #include <linux/file.h>
 #include <linux/fdtable.h>
+#include <linux/anon_inodes.h>
 #include <linux/pid_namespace.h>
 #include <linux/namei.h>
 #include <linux/stat.h>
@@ -70,14 +71,19 @@ static long p9_sys_old_errstr(struct abi_ctx *ctx)
 /*
  * Files
  */
+/*
+ * Plan 9 has no controlling terminals: a daemon opening the console
+ * (syslog opens #c/cons) must not get it as one, and then the hangups
+ * and job control signals of that terminal, hence O_NOCTTY.
+ */
 static unsigned int p9_omode(unsigned long mode)
 {
-	unsigned int f;
+	unsigned int f = O_NOCTTY;
 
 	switch (mode & 3) {
-	case P9_OWRITE:	f = O_WRONLY; break;
-	case P9_ORDWR:	f = O_RDWR; break;
-	default:	f = O_RDONLY; break;
+	case P9_OWRITE:	f |= O_WRONLY; break;
+	case P9_ORDWR:	f |= O_RDWR; break;
+	default:	f |= O_RDONLY; break;
 	}
 	if (mode & P9_OTRUNC)
 		f |= O_TRUNC;
@@ -88,13 +94,27 @@ static unsigned int p9_omode(unsigned long mode)
 	return f;
 }
 
-/*
- * The dup device (#d, bound on /fd): is @uname /fd/N, by any name (as
- * ./fd/N from exportfs -r /)?  Then *fd = N.
- */
-bool p9_fd_name(const char __user *uname, unsigned int *fd)
+/* is @path the dup device's directory, /fd? */
+bool p9_is_fd_dir(const struct path *path)
 {
-	struct path dir, fdd;
+	struct path fdd;
+	bool ret = false;
+
+	if (!kern_path("/fd", LOOKUP_FOLLOW, &fdd)) {
+		ret = path_equal(path, &fdd);
+		path_put(&fdd);
+	}
+	return ret;
+}
+
+/*
+ * The dup device (#d, bound on /fd): is @uname /fd/N (or /fd/Nctl if
+ * @ctl), by any name (as ./fd/N from exportfs -r /)?  Then *fd = N.
+ */
+static bool p9_fd_name_ctl(const char __user *uname, unsigned int *fd,
+			   bool ctl)
+{
+	struct path dir;
 	char *name, *slash;
 	bool ret = false;
 	long len;
@@ -105,8 +125,13 @@ bool p9_fd_name(const char __user *uname, unsigned int *fd)
 	len = strncpy_from_user(name, uname, PATH_MAX);
 	if (len <= 0 || len >= PATH_MAX)
 		goto out;
+	if (ctl) {
+		if (len < 4 || strcmp(name + len - 3, "ctl"))
+			goto out;
+		name[len - 3] = 0;
+	}
 	slash = strrchr(name, '/');
-	if (!slash || kstrtouint(slash + 1, 10, fd))
+	if (!slash || !slash[1] || kstrtouint(slash + 1, 10, fd))
 		goto out;
 	if (!strncmp(name, "/fd/", 4) && slash == name + 3) {
 		ret = true;
@@ -115,13 +140,67 @@ bool p9_fd_name(const char __user *uname, unsigned int *fd)
 	*slash = 0;
 	if (kern_path(name[0] ? name : "/", LOOKUP_FOLLOW, &dir))
 		goto out;
-	if (!kern_path("/fd", LOOKUP_FOLLOW, &fdd)) {
-		ret = path_equal(&dir, &fdd);
-		path_put(&fdd);
-	}
+	ret = p9_is_fd_dir(&dir);
 	path_put(&dir);
 out:
 	kfree(name);
+	return ret;
+}
+
+bool p9_fd_name(const char __user *uname, unsigned int *fd)
+{
+	return p9_fd_name_ctl(uname, fd, false);
+}
+
+bool p9_fdctl_name(const char __user *uname, unsigned int *fd)
+{
+	return p9_fd_name_ctl(uname, fd, true);
+}
+
+/* /fd/Nctl: a read-only file holding N's line, as in /proc/n/fd */
+static ssize_t p9_fdctl_read(struct file *f, char __user *u, size_t n,
+			     loff_t *pos)
+{
+	const char *s = f->private_data;
+
+	return simple_read_from_buffer(u, n, pos, s, strlen(s));
+}
+
+static int p9_fdctl_release(struct inode *inode, struct file *f)
+{
+	kfree(f->private_data);
+	return 0;
+}
+
+static const struct file_operations p9_fdctl_fops = {
+	.read		= p9_fdctl_read,
+	.release	= p9_fdctl_release,
+	.llseek		= default_llseek,
+};
+
+static long p9_fdctl_open(unsigned int fd, bool cexec)
+{
+	struct file *f = fget_raw(fd);
+	char *path, *line;
+	long ret;
+
+	if (!f)
+		return -ENOENT;
+	path = kmalloc(PATH_MAX, GFP_KERNEL);
+	line = kmalloc(PATH_MAX + 128, GFP_KERNEL);
+	if (!path || !line) {
+		fput(f);
+		kfree(path);
+		kfree(line);
+		return -ENOMEM;
+	}
+	p9_fd_print(f, fd, path, line, PATH_MAX + 128);
+	fput(f);
+	kfree(path);
+	ret = anon_inode_getfd("p9fdctl", &p9_fdctl_fops, line,
+			       O_RDONLY | (cexec ? O_CLOEXEC : 0));
+	if (ret < 0)
+		kfree(line);
 	return ret;
 }
 
@@ -142,6 +221,8 @@ static long p9_sys_open(struct abi_ctx *ctx)
 		return abi_native3(ctx, __NR_fcntl, fd,
 				   (ctx->args[1] & P9_OCEXEC) ? F_DUPFD_CLOEXEC :
 								F_DUPFD, 0);
+	if (p9_fdctl_name((const char __user *)ctx->args[0], &fd))
+		return p9_fdctl_open(fd, ctx->args[1] & P9_OCEXEC);
 
 	/*
 	 * a posted /srv entry opens as the posted channel, the data files

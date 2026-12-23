@@ -128,6 +128,84 @@ static long p9_put_stat(const struct path *path, void __user *ubuf, size_t n)
 	return ret;
 }
 
+/*
+ * The dup device's entries for descriptor @fd: N (the file, named N)
+ * and Nctl (read only, empty), as Plan 9's devdup has them.
+ */
+static size_t p9_fd_entry(struct file *f, unsigned int fd, bool ctl,
+			  u8 *buf, size_t n)
+{
+	struct kstat k;
+	char name[16];
+
+	if (vfs_getattr(&f->f_path, &k, STATX_BASIC_STATS,
+			AT_STATX_SYNC_AS_STAT))
+		return 0;
+	snprintf(name, sizeof(name), ctl ? "%uctl" : "%u", fd);
+	if (ctl) {
+		k.mode = S_IFREG | 0400;
+		k.size = 0;
+	}
+	return p9_convD2M(&k, name, buf, n);
+}
+
+/* a stat entry to the caller, as p9_put_stat */
+static long p9_stat_out(const u8 *buf, size_t len, void __user *ubuf, size_t n)
+{
+	if (!len)
+		return -ENOENT;
+	if (len > n) {
+		if (n >= 2)
+			return copy_to_user(ubuf, buf, 2) ? -EFAULT : 2;
+		return -EINVAL;
+	}
+	return copy_to_user(ubuf, buf, len) ? -EFAULT : len;
+}
+
+/* reading /fd: N and Nctl for each open descriptor; f_pos is 2N + ctl */
+static long p9_fd_dirread(struct abi_ctx *ctx, struct file *dir,
+			  void __user *ubuf, size_t n)
+{
+	unsigned int fd = dir->f_pos / 2;
+	int ctl = dir->f_pos & 1;
+	bool full = false;
+	size_t out = 0, len;
+	struct file *f;
+	u8 *obuf;
+	long err = 0;
+
+	n = min_t(size_t, n, 1 << 20);
+	obuf = kvmalloc(n, GFP_KERNEL);
+	if (!obuf)
+		return -ENOMEM;
+	mutex_lock(&dir->f_pos_lock);
+	while ((f = fget_task_next(current, &fd))) {
+		if (fd != dir->f_pos / 2)
+			ctl = 0;
+		for (; ctl <= 1; ctl++) {
+			len = p9_fd_entry(f, fd, ctl, obuf + out, n - out);
+			if (!len) {
+				full = true;
+				break;
+			}
+			out += len;
+			dir->f_pos = 2 * (loff_t)fd + ctl + 1;
+		}
+		fput(f);
+		if (full)
+			break;
+		fd++;
+		ctl = 0;
+	}
+	mutex_unlock(&dir->f_pos_lock);
+	if (out && copy_to_user(ubuf, obuf, out))
+		err = -EFAULT;
+	else if (!out && full)
+		err = p9_error(ctx, "read or write too small");
+	kvfree(obuf);
+	return err ?: out;
+}
+
 /* stat(char *name, uchar *edir, int nedir) */
 long p9_sys_stat(struct abi_ctx *ctx)
 {
@@ -135,6 +213,24 @@ long p9_sys_stat(struct abi_ctx *ctx)
 	struct file *file;
 	unsigned int fd;
 	long ret;
+
+	if (p9_fdctl_name((const char __user *)ctx->args[0], &fd)) {
+		u8 *buf = kmalloc(P9_STATMAX, GFP_KERNEL);
+
+		file = fget_raw(fd);
+		if (!file || !buf) {
+			if (file)
+				fput(file);
+			kfree(buf);
+			return file ? -ENOMEM : -ENOENT;
+		}
+		ret = p9_stat_out(buf, p9_fd_entry(file, fd, true, buf,
+						    P9_STATMAX),
+				  (void __user *)ctx->args[1], ctx->args[2]);
+		fput(file);
+		kfree(buf);
+		return ret;
+	}
 
 	/* /fd/N (#d) is the channel of N, as for open (sys.c) */
 	if (p9_fd_name((const char __user *)ctx->args[0], &fd)) {
@@ -216,6 +312,8 @@ long p9_dirread(struct abi_ctx *ctx, struct file *file, void __user *ubuf,
 	u8 *obuf;
 	long err;
 
+	if (p9_is_fd_dir(&file->f_path))
+		return p9_fd_dirread(ctx, file, ubuf, n);
 	n = min_t(size_t, n, 1 << 20);
 	db.size = n;
 	db.budget = n;
