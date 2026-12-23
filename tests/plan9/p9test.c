@@ -231,6 +231,36 @@ int main(int argc, char **argv)
 	p9sys(SYS(sleep), 500L);
 	check(notes == 1 && streq(lastnote, "alarm"), "alarm note delivered");
 
+	/* as written: Go looks for "go: exit " and an exit message */
+	pid = p9sys(SYS(rfork), RFPROC | RFFDG);
+	if (pid == 0) {
+		notes = 0;
+		p9sys(SYS(sleep), 3000L);
+		p9sys(SYS(exits), notes == 1 && streq(lastnote, "go: exit ") ?
+		      0 : "wrong note");
+	}
+	p9sys(SYS(sleep), 200L);
+	{
+		char path[40] = "/p9proc/", num[12];
+		int i = 8, j = 0;
+		long v = pid;
+
+		do
+			num[j++] = '0' + v % 10;
+		while (v /= 10);
+		while (j > 0)
+			path[i++] = num[--j];
+		for (j = 0; "/note"[j]; j++)
+			path[i++] = "/note"[j];
+		path[i] = 0;
+		fd = p9sys(SYS(open), path, OWRITE);
+	}
+	check(p9sys(SYS(pwrite), fd, "go: exit ", 9L, -1L) == 9, "write a note");
+	p9sys(SYS(close), fd);
+	n = p9sys(SYS(await), buf, sizeof(buf) - 1);
+	check(n > 0 && contains((char *)buf, n, "''"),
+	      "a note is delivered with its spaces");
+
 	/* time */
 	{
 		vlong t1 = p9sys(SYS(_nsec)), t2;
