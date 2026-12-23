@@ -4,6 +4,7 @@ echo 1 > /proc/sys/debug/exception-trace
 ip link set lo up 2>/dev/null || ifconfig lo 127.0.0.1 up
 insmod abiemu.ko trace=1 && insmod abi_plan9.ko || exit 1
 insmod abi_p9net.ko && mkdir -p /net && mount -t p9net none /net
+mkdir -p /p9proc && mount -t p9proc none /p9proc
 insmod abi_p9draw.ko && mkdir -p /dev/draw && mount -t p9draw none /dev/draw
 ln -sf p9mouse /dev/mouse; ln -sf p9cursor /dev/cursor
 ls /dev/fb0 >/dev/null 2>&1 && echo "# frame buffer: $(cat /sys/class/graphics/fb0/virtual_size) $(cat /sys/class/graphics/fb0/bits_per_pixel) bpp"

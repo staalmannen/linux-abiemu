@@ -121,6 +121,23 @@ static int rename_to(const char *path, const char *nn)
 	return p9sys(SYS(wstat), path, d, (long)sz) == sz;
 }
 
+/* open /proc/pid/note, to write */
+static int open_note(long pid)
+{
+	char path[40] = "/p9proc/", num[12];
+	int i = 8, j = 0;
+
+	do
+		num[j++] = '0' + pid % 10;
+	while (pid /= 10);
+	while (j > 0)
+		path[i++] = num[--j];
+	for (j = 0; "/note"[j]; j++)
+		path[i++] = "/note"[j];
+	path[i] = 0;
+	return p9sys(SYS(open), path, OWRITE);
+}
+
 int main(int argc, char **argv)
 {
 	static uchar buf[8192];
@@ -221,7 +238,7 @@ int main(int argc, char **argv)
 	}
 	n = p9sys(SYS(await), buf, sizeof(buf) - 1);
 	buf[n > 0 ? n : 0] = 0;
-	check(n > 0 && contains((char *)buf, n, "'child failed politely'"),
+	check(n > 0 && contains((char *)buf, n, ": child failed politely'"),
 	      "await returns the exits() message");
 
 	/* exec */
@@ -233,13 +250,49 @@ int main(int argc, char **argv)
 		p9sys(SYS(exits), "exec failed");
 	}
 	n = p9sys(SYS(await), buf, sizeof(buf) - 1);
-	check(n > 0 && contains((char *)buf, n, "'from exec'"), "exec of an a.out");
+	check(n > 0 && contains((char *)buf, n, ": from exec'"), "exec of an a.out");
 
 	/* notes */
 	check(p9sys(SYS(notify), notetramp) == 0, "notify");
 	p9sys(SYS(alarm), 50L);
 	p9sys(SYS(sleep), 500L);
 	check(notes == 1 && streq(lastnote, "alarm"), "alarm note delivered");
+
+	/* as written: Go looks for "go: exit " and an exit message */
+	pid = p9sys(SYS(rfork), RFPROC | RFFDG);
+	if (pid == 0) {
+		notes = 0;
+		p9sys(SYS(sleep), 3000L);
+		p9sys(SYS(exits), notes == 1 && streq(lastnote, "go: exit ") ?
+		      0 : "wrong note");
+	}
+	p9sys(SYS(sleep), 200L);
+	fd = open_note(pid);
+	check(p9sys(SYS(pwrite), fd, "go: exit ", 9L, -1L) == 9, "write a note");
+	p9sys(SYS(close), fd);
+	p9sys(SYS(sleep), 200L);
+	check(open_note(pid) < 0, "no /proc entry once it has exited");
+	n = p9sys(SYS(await), buf, sizeof(buf) - 1);
+	check(n > 0 && contains((char *)buf, n, "''"),
+	      "a note is delivered with its spaces");
+
+	/* the words for a fault, and who died of it */
+	pid = p9sys(SYS(rfork), RFPROC | RFFDG);
+	if (pid == 0) {
+		p9sys(SYS(notify), 0L);
+		*(volatile int *)8 = 1;
+	}
+	n = p9sys(SYS(await), buf, sizeof(buf) - 1);
+	check(n > 0 && contains((char *)buf, n, ": sys: trap: fault"),
+	      "exit message of a fault");
+	pid = p9sys(SYS(rfork), RFPROC | RFFDG);
+	if (pid == 0) {
+		p9sys(SYS(notify), 0L);
+		__asm__ volatile("divl %0" : : "r"(0) : "eax", "edx");
+	}
+	n = p9sys(SYS(await), buf, sizeof(buf) - 1);
+	check(n > 0 && contains((char *)buf, n, ": sys: trap: divide error"),
+	      "exit message of a division by 0");
 
 	/* time */
 	{

@@ -130,7 +130,12 @@ program's handler, or kills it as before.
   unbuffered write; a write of nonzero length that returns 0 with a saved
   string is turned back into that error.
 * `exits` messages are kept in a table until the parent's `await` picks
-  them up, because Linux only passes an exit code.
+  them up, because Linux only passes an exit code. They read
+  `prog pid: message`, as Plan 9's do. A process that dies of a signal
+  without a note handler leaves only the signal's number, so its message
+  begins with `process pid:` and has no address.
+* `/proc` leaves out a process that has exited and not been waited for;
+  Plan 9 keeps only its message.
 * `rfork` maps to `clone`/`unshare` (`RFNAMEG` = `CLONE_NEWNS`,
   shared fd table unless `RFFDG`). A note group is a process group:
   `RFNOTEG` calls `setpgid` inside the kernel, for a new process from the
