@@ -14,9 +14,10 @@
  * and self.  The layouts are the amd64 ones (checked against the
  * illumos headers by the static_asserts below).  LWP ids are the
  * module's: 1 for the main thread, the Linux thread id for the others.
- * Not here: ctl and lwpctl (stopping and tracing), usage, xmap, auxv,
- * sigact, object/, fd/N opening sockets and pipes (they are links to
- * the file's path, as path/N is).
+ * ctl and lwp/N/lwpctl stop and trace (prctl.c).  The status files are
+ * made again on each read from offset 0, as debuggers pread them.
+ * Not here: usage, xmap, auxv, sigact, object/, fd/N opening sockets and
+ * pipes (they are links to the file's path, as path/N is).
  */
 #include <linux/fs.h>
 #include <linux/fs_context.h>
@@ -159,10 +160,11 @@ enum {
 	N_ROOT, N_SELF, N_PID,
 	/* files of a process */
 	N_PSINFO, N_STATUS, N_CRED, N_MAP, N_RMAP, N_LPSINFO, N_LSTATUS,
-	N_AS, N_CWD, N_ROOTLINK, N_PATHDIR, N_FDDIR, N_LWPDIR,
+	N_AS, N_CWD, N_ROOTLINK, N_PATHDIR, N_FDDIR, N_LWPDIR, N_CTL,
 	N_NPIDFILES,
 	/* below path/, fd/, lwp/ */
 	N_PATHENT = N_NPIDFILES, N_FDENT, N_LWP, N_LWPSINFO, N_LWPSTATUS,
+	N_LWPCTL,
 };
 
 static const struct {
@@ -182,6 +184,7 @@ static const struct {
 	[N_PATHDIR]	= { "path",	S_IFDIR | 0555 },
 	[N_FDDIR]	= { "fd",	S_IFDIR | 0500 },
 	[N_LWPDIR]	= { "lwp",	S_IFDIR | 0555 },
+	[N_CTL]		= { "ctl",	S_IFREG | 0200 },
 };
 
 /* what an inode is about */
@@ -194,6 +197,7 @@ struct ilnode {
 
 #define ILN(inode)	((struct ilnode *)(inode)->i_private)
 
+static const struct file_operations ctl_fops;
 static const struct inode_operations root_iops, pid_iops, pathdir_iops,
 				     fddir_iops, lwpdir_iops, lwp_iops, link_iops;
 static const struct file_operations root_fops, pid_fops, pathdir_fops,
@@ -295,6 +299,11 @@ static struct inode *node_inode(struct super_block *sb, int kind,
 	case N_AS:
 		inode->i_mode = pidfiles[kind].mode;
 		inode->i_fop = &as_fops;
+		break;
+	case N_CTL:
+	case N_LWPCTL:
+		inode->i_mode = S_IFREG | 0200;
+		inode->i_fop = &ctl_fops;
 		break;
 	default:
 		inode->i_mode = pidfiles[kind].mode;
@@ -480,6 +489,26 @@ static void regs_to_greg(struct task_struct *t, u64 *g)
 	g[IR_GSBASE] = t->thread.gsbase;
 }
 
+/* PCSREG: the general registers of a stopped LWP (not cs, ss, fs/gs) */
+static void greg_to_regs(struct task_struct *t, const u64 *g, bool entry)
+{
+	struct pt_regs *r = task_pt_regs(t);
+
+	r->r15 = g[IR_R15]; r->r14 = g[IR_R14]; r->r13 = g[IR_R13];
+	r->r12 = g[IR_R12]; r->r11 = g[IR_R11]; r->r10 = g[IR_R10];
+	r->r9 = g[IR_R9]; r->r8 = g[IR_R8]; r->di = g[IR_RDI];
+	r->si = g[IR_RSI]; r->bp = g[IR_RBP]; r->bx = g[IR_RBX];
+	r->dx = g[IR_RDX]; r->cx = g[IR_RCX];
+	if (entry)
+		r->orig_ax = g[IR_RAX];		/* the call about to be made */
+	else
+		r->ax = g[IR_RAX];
+	r->ip = g[IR_RIP];
+	r->sp = g[IR_RSP];
+	/* the flags a program may change: CF..OF, TF stays the kernel's */
+	r->flags = (r->flags & ~0xcd5UL) | (g[IR_RFL] & 0xcd5UL);
+}
+
 /* lock_task_sighand(), which modules cannot call */
 static struct sighand_struct *sighand_lock(struct task_struct *t,
 					   unsigned long *flags)
@@ -503,6 +532,7 @@ static struct sighand_struct *sighand_lock(struct task_struct *t,
 static void fill_lwpstatus(struct task_struct *t, struct il_lwpstatus *l)
 {
 	struct sighand_struct *sh;
+	struct ilctl *c;
 	unsigned long flags;
 	u64 ut, st;
 	int num;
@@ -523,6 +553,18 @@ static void fill_lwpstatus(struct task_struct *t, struct il_lwpstatus *l)
 		illumos_sigset_from_linux(t->blocked.sig[0], l->pr_lwphold);
 		spin_unlock_irqrestore(&sh->siglock, flags);
 	}
+	c = ilctl_find(t);
+	if (c) {
+		int f = 0, why = 0, what = 0;
+
+		ilctl_lwp_state(c, t, &f, &why, &what);
+		if (f) {
+			l->pr_flags = f;
+			l->pr_why = why;
+			l->pr_what = what;
+		}
+		ilctl_put(c);
+	}
 	l->ss_sp = t->sas_ss_sp;
 	l->ss_size = t->sas_ss_size;
 	l->ss_flags = t->sas_ss_sp ? 0 : 2;	/* SS_DISABLE */
@@ -532,11 +574,29 @@ static void fill_lwpstatus(struct task_struct *t, struct il_lwpstatus *l)
 	ts_ns(&l->pr_utime, ut);
 	ts_ns(&l->pr_stime, st);
 	regs_to_greg(t, l->pr_reg);
+	if (l->pr_why == IL_PR_SYSENTRY || l->pr_why == IL_PR_SYSEXIT) {
+		struct pt_regs *r = task_pt_regs(t);
+
+		l->pr_syscall = l->pr_what;
+		l->pr_nsysarg = 6;
+		l->pr_sysarg[0] = r->di; l->pr_sysarg[1] = r->si;
+		l->pr_sysarg[2] = r->dx; l->pr_sysarg[3] = r->r10;
+		l->pr_sysarg[4] = r->r8; l->pr_sysarg[5] = r->r9;
+		if (l->pr_why == IL_PR_SYSENTRY) {
+			l->pr_reg[IR_RAX] = r->orig_ax;
+		} else {
+			l->pr_rval1 = r->ax;
+			l->pr_rval2 = r->dx;
+			l->pr_errno = (r->flags & X86_EFLAGS_CF) ? r->ax : 0;
+		}
+	}
 }
 
 static void fill_pstatus(struct task_struct *t, struct il_pstatus *p)
 {
+	struct task_struct *lwp;
 	struct sighand_struct *sh;
+	struct ilctl *c;
 	struct mm_struct *mm;
 	unsigned long flags;
 	u64 ut, st;
@@ -576,7 +636,20 @@ static void fill_pstatus(struct task_struct *t, struct il_pstatus *p)
 	ts_ns(&p->pr_cutime, t->signal->cutime);
 	ts_ns(&p->pr_cstime, t->signal->cstime);
 	p->pr_dmodel = PR_MODEL_LP64;
-	fill_lwpstatus(t->group_leader, &p->pr_lwp);
+	c = ilctl_find(t);
+	lwp = c ? ilctl_stopped_lwp(c) : NULL;	/* the representative LWP */
+	fill_lwpstatus(lwp ? lwp : t->group_leader, &p->pr_lwp);
+	if (lwp)
+		put_task_struct(lwp);
+	p->pr_flags = p->pr_lwp.pr_flags;
+	if (c) {
+		p->pr_flags |= c->flags;
+		memcpy(p->pr_sigtrace, c->sigtrace, sizeof(p->pr_sigtrace));
+		memcpy(p->pr_flttrace, c->flttrace, sizeof(p->pr_flttrace));
+		memcpy(p->pr_sysentry, c->sysentry, sizeof(p->pr_sysentry));
+		memcpy(p->pr_sysexit, c->sysexit, sizeof(p->pr_sysexit));
+		ilctl_put(c);
+	}
 }
 
 static ssize_t gen_cred(struct task_struct *t, void **out)
@@ -731,23 +804,18 @@ static ssize_t gen_list(struct task_struct *t, bool status, void **out)
 struct genbuf {
 	size_t	len;
 	void	*data;
+	struct mutex	lock;		/* the buffer is made again on reads */
 };
 
-static int file_open(struct inode *inode, struct file *file)
+/* the contents of file @n, made now */
+static ssize_t gen_file(struct ilnode *n, void **out)
 {
-	struct ilnode *n = ILN(inode);
 	struct task_struct *t = n->kind >= N_LWP ? node_thread(n) : node_task(n);
-	struct genbuf *g;
 	ssize_t len = 0;
 	void *data = NULL;
 
 	if (!t)
 		return -ENOENT;
-	g = kzalloc(sizeof(*g), GFP_KERNEL);
-	if (!g) {
-		put_task_struct(t);
-		return -ENOMEM;
-	}
 	switch (n->kind) {
 	case N_PSINFO:
 		data = kzalloc(sizeof(struct il_psinfo), GFP_KERNEL);
@@ -788,11 +856,26 @@ static int file_open(struct inode *inode, struct file *file)
 	put_task_struct(t);
 	if (len < 0 || (len && !data)) {
 		kvfree(data);
-		kfree(g);
 		return len < 0 ? len : -ENOMEM;
 	}
+	*out = data;
+	return len;
+}
+
+static int file_open(struct inode *inode, struct file *file)
+{
+	struct genbuf *g = kzalloc(sizeof(*g), GFP_KERNEL);
+	ssize_t len;
+
+	if (!g)
+		return -ENOMEM;
+	len = gen_file(ILN(inode), &g->data);
+	if (len < 0) {
+		kfree(g);
+		return len;
+	}
 	g->len = len;
-	g->data = data;
+	mutex_init(&g->lock);
 	file->private_data = g;
 	return 0;
 }
@@ -812,8 +895,26 @@ static ssize_t file_read(struct file *file, char __user *u, size_t n,
 			 loff_t *pos)
 {
 	struct genbuf *g = file->private_data;
+	struct ilnode *in = ILN(file_inode(file));
+	void *data = NULL;
+	ssize_t len;
 
-	return simple_read_from_buffer(u, n, pos, g->data, g->len);
+	/* the states change: debuggers pread them at 0 again and again */
+	mutex_lock(&g->lock);
+	if (*pos == 0 && in->kind != N_CRED && in->kind != N_MAP &&
+	    in->kind != N_RMAP) {
+		len = gen_file(in, &data);
+		if (len < 0) {
+			mutex_unlock(&g->lock);
+			return len;
+		}
+		kvfree(g->data);
+		g->data = data;
+		g->len = len;
+	}
+	len = simple_read_from_buffer(u, n, pos, g->data, g->len);
+	mutex_unlock(&g->lock);
+	return len;
 }
 
 static const struct file_operations file_fops = {
@@ -821,6 +922,262 @@ static const struct file_operations file_fops = {
 	.release	= file_release,
 	.read		= file_read,
 	.llseek		= default_llseek,
+};
+
+/*
+ * ctl and lwpctl: messages of a long code and its operand (prctl.c does
+ * the stopping).  On the process file, the operations on one LWP go to
+ * the representative one: a stopped LWP, else the main thread.
+ */
+enum {
+	PCSTOP = 1, PCDSTOP, PCWSTOP, PCTWSTOP, PCRUN, PCCSIG, PCCFAULT,
+	PCSSIG, PCKILL, PCUNKILL, PCSHOLD, PCSTRACE, PCSFAULT, PCSENTRY,
+	PCSEXIT, PCSET, PCUNSET, PCSREG, PCSFPREG, PCNICE = 21,
+};
+
+/* may the caller control @t? (ptrace_may_access is not exported) */
+static bool ctl_may_access(struct task_struct *t)
+{
+	struct mm_struct *mm;
+	bool ok;
+
+	if (capable(CAP_SYS_PTRACE))
+		return true;
+	if (!uid_eq(task_uid(t), current_uid()))
+		return false;
+	mm = get_task_mm(t);
+	if (!mm)
+		return true;
+	ok = get_dumpable(mm) == SUID_DUMP_USER;
+	mmput(mm);
+	return ok;
+}
+
+struct ctlfile {
+	struct ilctl	*c;
+	struct pid	*pid;
+	struct pid	*tid;		/* lwpctl: the LWP */
+};
+
+static int ctl_open(struct inode *inode, struct file *file)
+{
+	struct ilnode *n = ILN(inode);
+	struct task_struct *t = node_task(n);
+	struct ctlfile *cf;
+
+	if (!t)
+		return -ENOENT;
+	if (!ctl_may_access(t)) {
+		put_task_struct(t);
+		return -EACCES;
+	}
+	cf = kzalloc(sizeof(*cf), GFP_KERNEL);
+	if (cf)
+		cf->c = ilctl_get(t);
+	put_task_struct(t);
+	if (!cf || !cf->c) {
+		kfree(cf);
+		return -ENOMEM;
+	}
+	cf->pid = get_pid(n->pid);
+	if (n->kind == N_LWPCTL)
+		cf->tid = get_pid(n->tid);
+	spin_lock_irq(&cf->c->lock);
+	cf->c->nwriters++;
+	spin_unlock_irq(&cf->c->lock);
+	file->private_data = cf;
+	return 0;
+}
+
+static int ctl_release(struct inode *inode, struct file *file)
+{
+	struct ctlfile *cf = file->private_data;
+	bool last;
+
+	spin_lock_irq(&cf->c->lock);
+	last = --cf->c->nwriters == 0;
+	spin_unlock_irq(&cf->c->lock);
+	if (last)
+		ilctl_last_close(cf->c);
+	ilctl_put(cf->c);
+	put_pid(cf->pid);
+	put_pid(cf->tid);
+	kfree(cf);
+	return 0;
+}
+
+/* the size of the operand of @code, or -1 if not done here */
+static int ctl_argsize(long code)
+{
+	switch (code) {
+	case PCSTOP: case PCDSTOP: case PCWSTOP: case PCCSIG: case PCCFAULT:
+		return 0;
+	case PCTWSTOP: case PCRUN: case PCKILL: case PCUNKILL: case PCSET:
+	case PCUNSET: case PCNICE:
+		return 8;
+	case PCSHOLD: case PCSTRACE: case PCSFAULT:
+		return 16;
+	case PCSENTRY: case PCSEXIT:
+		return 64;
+	case PCSREG:
+		return 28 * 8;
+	}
+	return -1;
+}
+
+/* the LWP an operation is about: lwpctl's, or the representative one */
+static struct task_struct *ctl_lwp(struct ctlfile *cf)
+{
+	struct task_struct *t;
+
+	if (cf->tid)
+		return get_pid_task(cf->tid, PIDTYPE_PID);
+	t = ilctl_stopped_lwp(cf->c);
+	return t ? t : get_pid_task(cf->pid, PIDTYPE_PID);
+}
+
+static int ctl_op(struct ctlfile *cf, long code, const void *arg)
+{
+	struct ilctl *c = cf->c;
+	struct task_struct *only = NULL, *t;
+	long a = ctl_argsize(code) == 8 ? *(const long *)arg : 0;
+	int err = 0, f = 0, why = 0, what = 0;
+
+	if (cf->tid) {
+		only = get_pid_task(cf->tid, PIDTYPE_PID);
+		if (!only)
+			return -ENOENT;
+	}
+	switch (code) {
+	case PCSTOP:
+	case PCDSTOP:
+	case PCWSTOP:
+	case PCTWSTOP:
+		if (code == PCSTOP || code == PCDSTOP)
+			err = ilctl_dstop(c, only);
+		if (err || code == PCDSTOP)
+			break;
+		/* waiting for oneself would never end */
+		if (only ? only == current : c->tgid == task_tgid_nr(current)) {
+			if (code != PCSTOP)
+				err = -EBUSY;
+			break;
+		}
+		err = ilctl_wstop(c, only, code == PCTWSTOP ? a : 0);
+		break;
+	case PCRUN:
+		t = only ? only : ilctl_stopped_lwp(c);
+		if (!t || !ilctl_is_stopped(c, t))
+			err = -EBUSY;
+		else
+			err = ilctl_run(c, only, a);
+		if (t && !only)
+			put_task_struct(t);
+		break;
+	case PCCSIG:
+	case PCCFAULT:
+		break;			/* nothing stops on signals or faults */
+	case PCKILL:
+		if (!a || !illumos_sig_to_linux(a)) {
+			err = -EINVAL;
+			break;
+		}
+		if (only)
+			err = send_sig(illumos_sig_to_linux(a), only, 1);
+		else
+			err = kill_pid(cf->pid, illumos_sig_to_linux(a), 1);
+		break;
+	case PCUNKILL:
+		break;			/* not done: accepted */
+	case PCSET:
+	case PCUNSET:
+		a &= IL_PR_FORK | IL_PR_RLC | IL_PR_KLC | IL_PR_ASYNC;
+		spin_lock_irq(&c->lock);
+		if (code == PCSET)
+			c->flags |= a;
+		else
+			c->flags &= ~a;
+		spin_unlock_irq(&c->lock);
+		break;
+	case PCNICE:
+		t = ctl_lwp(cf);
+		if (t) {
+			set_user_nice(t, clamp_t(long, task_nice(t) + a,
+						 MIN_NICE, MAX_NICE));
+			put_task_struct(t);
+		}
+		break;
+	case PCSHOLD:
+		t = ctl_lwp(cf);
+		err = t ? ilctl_set_hold(c, t, arg) : -ENOENT;
+		if (t)
+			put_task_struct(t);
+		break;
+	case PCSTRACE:
+	case PCSFAULT:
+	case PCSENTRY:
+	case PCSEXIT:
+		spin_lock_irq(&c->lock);
+		memcpy(code == PCSTRACE ? c->sigtrace : code == PCSFAULT ?
+		       c->flttrace : code == PCSENTRY ? c->sysentry : c->sysexit,
+		       arg, ctl_argsize(code));
+		spin_unlock_irq(&c->lock);
+		break;
+	case PCSREG:
+		t = ctl_lwp(cf);
+		if (!t) {
+			err = -ENOENT;
+			break;
+		}
+		ilctl_lwp_state(c, t, &f, &why, &what);
+		if (!(f & IL_PR_STOPPED))
+			err = -EBUSY;
+		else
+			greg_to_regs(t, arg, why == IL_PR_SYSENTRY);
+		put_task_struct(t);
+		break;
+	default:
+		err = -EINVAL;
+	}
+	if (only)
+		put_task_struct(only);
+	return err;
+}
+
+static ssize_t ctl_write(struct file *file, const char __user *u, size_t n,
+			 loff_t *pos)
+{
+	struct ctlfile *cf = file->private_data;
+	size_t off = 0;
+	void *buf;
+	int err = 0, sz;
+	long code;
+
+	if (n > PAGE_SIZE)
+		return -E2BIG;
+	buf = memdup_user(u, n);
+	if (IS_ERR(buf))
+		return PTR_ERR(buf);
+	while (!err && off + sizeof(long) <= n) {
+		code = *(long *)(buf + off);
+		off += sizeof(long);
+		sz = ctl_argsize(code);
+		if (sz < 0 || off + sz > n) {
+			err = -EINVAL;
+			break;
+		}
+		err = ctl_op(cf, code, buf + off);
+		off += sz;
+	}
+	kfree(buf);
+	return err ? err : n;
+}
+
+static const struct file_operations ctl_fops = {
+	.open		= ctl_open,
+	.release	= ctl_release,
+	.write		= ctl_write,
+	.llseek		= noop_llseek,
 };
 
 /* as: the address space, at offsets that are addresses */
@@ -1262,12 +1619,14 @@ static struct dentry *lwp_lookup(struct inode *dir, struct dentry *d,
 		return node_splice(dir, d, N_LWPSINFO, n->pid, n->tid, 0);
 	if (!strcmp(d->d_name.name, "lwpstatus"))
 		return node_splice(dir, d, N_LWPSTATUS, n->pid, n->tid, 0);
+	if (!strcmp(d->d_name.name, "lwpctl"))
+		return node_splice(dir, d, N_LWPCTL, n->pid, n->tid, 0);
 	return ERR_PTR(-ENOENT);
 }
 
 static int lwp_iterate(struct file *file, struct dir_context *ctx)
 {
-	static const char *const names[] = { "lwpsinfo", "lwpstatus" };
+	static const char *const names[] = { "lwpsinfo", "lwpstatus", "lwpctl" };
 	struct inode *dir = file_inode(file);
 
 	if (!dir_emit_dots(file, ctx))

@@ -58,6 +58,18 @@ static const unsigned short illumos_errno[] = {
 
 static int illumos_decode(struct abi_ctx *ctx)
 {
+	if (ilctl_syscall_entry(ctx)) {
+		/* stopped at the entry: a debugger may have changed them */
+		struct pt_regs *r = ctx->regs;
+
+		ctx->sv_nr = r->orig_ax;
+		ctx->sv_di = r->di;
+		ctx->sv_si = r->si;
+		ctx->sv_dx = r->dx;
+		ctx->sv_r10 = r->r10;
+		ctx->sv_r8 = r->r8;
+		ctx->sv_r9 = r->r9;
+	}
 	abi_decode_sysv(ctx);
 	if (ctx->nr == 0) {		/* indirect: syscall(nr, ...) */
 		unsigned long a6 = 0;
@@ -87,6 +99,7 @@ static void illumos_set_result(struct abi_ctx *ctx, long ret)
 		regs->flags &= ~X86_EFLAGS_CF;
 	}
 	regs->r11 = regs->flags;
+	ilctl_syscall_exit(ctx);	/* a traced exit stops here */
 }
 
 /* forksys(): the child sees rval1 = parent pid, rval2 = 1 */
@@ -302,6 +315,7 @@ static void __exit abi_illumos_exit(void)
 	abi_unregister_personality(&illumos_personality);
 	illumos_proc_exit();
 	illumos_door_exit();
+	ilctl_exit();
 }
 
 module_init(abi_illumos_init);

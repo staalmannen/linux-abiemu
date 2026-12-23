@@ -521,7 +521,8 @@ illumos' `/proc` is binary, so it is a filesystem of its own,
 an illumos root. The structures (`psinfo_t` 416 bytes, `pstatus_t` 1680,
 `lwpsinfo_t` 128, `lwpstatus_t` 1296, `prmap_t` 104) are written out with
 `static_assert`s on their sizes and key offsets, taken from the illumos
-sysroot headers. Files are generated when opened. `as` reads and writes
+sysroot headers. Files are generated when opened, and again on each
+read from offset 0 (debuggers `pread` one open `status`). `as` reads and writes
 the address space with `access_process_vm` at offsets that are addresses.
 `path/` and `fd/` entries, `cwd` and `root` are symlinks to the paths
 (so `fd/N` of a socket or pipe cannot be opened, unlike illumos). LWP ids
@@ -530,8 +531,27 @@ others. Registers in `lwpstatus` come from the thread's saved user
 registers, in the `ucontext` order. There is one superblock, so `stat`
 can report `st_fstype` `"proc"` for it, which libproc checks.
 
-Not done: `ctl`/`lwpctl` (stop, run, trace, the agent LWP), `usage`,
-`xmap`, `auxv`, `sigact`, `object/`, `pr_ttydev`.
+`ctl` and `lwp/N/lwpctl` (`illumos/prctl.c`) take illumos' control
+messages. A stopped LWP is blocked in the kernel in `il_stop()` until
+`PCRUN` (or `SIGKILL`), so its user registers are at rest in
+`task_pt_regs()` for `lwpstatus` and `PCSREG`. It gets there at a traced
+system call entry (from `illumos_decode()`, before the arguments are
+read, which are read again afterwards: a debugger may change them or,
+through `%rax`, the call), at a traced exit (from `illumos_set_result()`,
+with the result set), or for `PCSTOP`/`PCDSTOP` through task work added
+with `TWA_SIGNAL`, which runs on the way back to user mode, also from a
+timer interrupt in a loop without system calls, and interrupts a
+sleeping call, which is restarted after the stop. A process is stopped
+when all its LWPs are. The state is kept per process by tgid with its
+start time, and freed with its last reference (open `ctl` files,
+stopped LWPs, queued work). The last `ctl` closed clears the tracing
+sets and kills the process (`PR_KLC`) or sets it running (`PR_RLC`).
+`PCSHOLD` is applied by the LWP itself when it goes on.
+
+Not done: stops on signals and faults (the sets are only recorded),
+`PRSTEP`, `PCWATCH`, `PCAGENT`, `PCSFPREG`, `PCSSIG`, `PCUNKILL`
+(accepted, no effect), `PR_FORK`; `usage`, `xmap`, `auxv`, `sigact`,
+`object/`, `pr_ttydev`.
 
 ## Adding a personality
 

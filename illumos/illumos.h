@@ -4,6 +4,9 @@
 
 #include <abiemu/abiemu.h>
 #include <linux/uaccess.h>
+#include <linux/kref.h>
+#include <linux/xarray.h>
+#include <linux/wait.h>
 #include "syscall_nr.h"
 
 #ifndef ELFOSABI_SOLARIS
@@ -14,6 +17,59 @@
 
 extern const struct abi_sysent illumos_sysent[];
 extern const unsigned int illumos_nsysent;
+
+/* prctl.c: /proc ctl, stopping and tracing */
+#define IL_PR_STOPPED	0x01
+#define IL_PR_ISTOP	0x02
+#define IL_PR_DSTOP	0x04
+#define IL_PR_FORK	0x00100000
+#define IL_PR_RLC	0x00200000
+#define IL_PR_KLC	0x00400000
+#define IL_PR_ASYNC	0x00800000
+#define IL_PR_REQUESTED	1
+#define IL_PR_SYSENTRY	3
+#define IL_PR_SYSEXIT	4
+#define IL_PRSTOP	0x10
+
+struct ilthr {
+	bool	stopped;		/* blocked in il_stop() */
+	bool	dstop;			/* a directed stop is pending */
+	bool	run;			/* PCRUN: leave the stop */
+	bool	sethold;		/* apply hold when going on */
+	s16	why, what;
+	u32	hold[4];
+};
+
+struct ilctl {
+	struct kref		ref;
+	struct rcu_head		rcu;
+	pid_t			tgid;		/* in the initial pid namespace */
+	u64			start;		/* the process's start time */
+	spinlock_t		lock;
+	wait_queue_head_t	wq;
+	struct xarray		thr;		/* tid -> struct ilthr */
+	u32			flags;		/* PR_FORK, PR_RLC, PR_KLC, PR_ASYNC */
+	u32			sysentry[16], sysexit[16];
+	u32			sigtrace[4], flttrace[4];
+	int			nwriters;	/* ctl files open for writing */
+};
+
+struct ilctl *ilctl_find(struct task_struct *t);
+struct ilctl *ilctl_get(struct task_struct *t);
+void ilctl_put(struct ilctl *c);
+void ilctl_exit(void);
+struct ilthr *ilctl_thr(struct ilctl *c, struct task_struct *t, bool create);
+bool ilctl_syscall_entry(struct abi_ctx *ctx);
+void ilctl_syscall_exit(struct abi_ctx *ctx);
+int ilctl_dstop(struct ilctl *c, struct task_struct *only);
+int ilctl_wstop(struct ilctl *c, struct task_struct *only, long msec);
+int ilctl_run(struct ilctl *c, struct task_struct *only, unsigned long flags);
+void ilctl_lwp_state(struct ilctl *c, struct task_struct *t, int *flags,
+		     int *why, int *what);
+struct task_struct *ilctl_stopped_lwp(struct ilctl *c);
+bool ilctl_is_stopped(struct ilctl *c, struct task_struct *t);
+int ilctl_set_hold(struct ilctl *c, struct task_struct *t, const u32 *hold);
+void ilctl_last_close(struct ilctl *c);
 
 /* signals.c */
 int illumos_sig_to_linux(int sig);

@@ -308,8 +308,11 @@ Working (tested):
   privilege, others the basic set). A binary `/proc` (`ilproc`, mounted
   by `abiemu-chroot`): `psinfo`, `status`, `cred`, `map`, `as`,
   `lpsinfo`/`lstatus`, `lwp/N/lwpsinfo`/`lwpstatus`, `path/` and `fd/`
-  links, `cwd`, `root`, `self`; libproc's `Pgrab` (read-only),
-  `proc_arg_psinfo` and `proc_get_cred` work on it.
+  links, `cwd`, `root`, `self`, and `ctl`/`lwp/N/lwpctl` to stop and
+  trace (stop, run, system call entry and exit stops, setting registers
+  and held signals, run- and kill-on-last-close); libproc's `Pgrab`
+  (also stopping the process) and `Prelease`, `proc_arg_psinfo` and
+  `proc_get_cred` work on it.
 * Plan 9: the a.out loader and `_tos`, all file system calls with
   Plan 9 `Dir` records, 32 bit `int`/`long` arguments, `rfork` (name
   spaces, fd groups, and `RFMEM` with shared data and private stacks, as
@@ -344,8 +347,9 @@ Working (tested):
 * `/proc/N/wait`, as `aux/listen1 -p` and APE's `wait4(WNOHANG)` use it.
 
 Not done yet (roughly in order of importance):
-* illumos: `/proc` control (`ctl`, `lwpctl`: stopping, tracing, so no
-  `truss` or writable `Pgrab`), `usage`, `xmap`, `auxv`, `object/`; door
+* illumos: `/proc` stops on signals and faults (`PCSTRACE`, `PCSFAULT` are
+  recorded only), single steps, watchpoints, the agent LWP, floating
+  point registers through `ctl`; `usage`, `xmap`, `auxv`, `object/`; door
   unreferenced notifications (`DOOR_UNREF`),
   setting privileges (accepted, no effect), event ports, `lwp_sema_*` and `lwp_rwlock`
   (process-shared semaphores and rwlocks), `lwp_suspend` of a running

@@ -9,3 +9,4 @@ pshared-netbsd
 robust-freebsd
 doors-illumos
 procfs-illumos
+procctl-illumos
