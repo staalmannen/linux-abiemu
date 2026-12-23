@@ -104,9 +104,41 @@ static const struct file_operations proc_root_fops, proc_pid_fops,
 
 /* ---- helpers ---- */
 
+/*
+ * A process that has exited is not in Plan 9's /proc, only its message is
+ * kept for wait(); a Linux zombie would look like a live process.
+ */
+static bool proc_gone(struct task_struct *t)
+{
+	return t->exit_state && thread_group_empty(t);
+}
+
+static struct task_struct *proc_pid_task(struct pid *pid)
+{
+	struct task_struct *t = get_pid_task(pid, PIDTYPE_TGID);
+
+	if (t && proc_gone(t)) {
+		put_task_struct(t);
+		t = NULL;
+	}
+	return t;
+}
+
+static bool proc_pid_there(struct pid *pid)
+{
+	struct task_struct *t;
+	bool r;
+
+	rcu_read_lock();
+	t = pid_task(pid, PIDTYPE_TGID);
+	r = t && !proc_gone(t);
+	rcu_read_unlock();
+	return r;
+}
+
 static struct task_struct *proc_task(struct inode *inode)
 {
-	return get_pid_task(PROC_PID(inode), PIDTYPE_TGID);
+	return proc_pid_task(PROC_PID(inode));
 }
 
 static const char *task_user(struct task_struct *t, char *buf, size_t n)
@@ -677,11 +709,13 @@ static int note_proc(struct pid *pid, const char *msg)
 	struct task_struct *t;
 	int sig = note_sig(msg), err;
 
-	if (sig)
-		return kill_pid(pid, sig, 1);
-	t = get_pid_task(pid, PIDTYPE_TGID);
+	t = proc_pid_task(pid);
 	if (!t)
 		return -ESRCH;
+	if (sig) {
+		put_task_struct(t);
+		return kill_pid(pid, sig, 1);
+	}
 	err = p9_note_post(t, msg);
 	put_task_struct(t);
 	return err ?: kill_pid(pid, P9_SIGNOTE, 1);
@@ -842,7 +876,11 @@ static ssize_t proc_file_write(struct file *file, const char __user *ubuf,
 	if (copy_from_user(msg, ubuf, n))
 		return -EFAULT;
 	msg[n] = 0;
-	strim(msg);
+	/* a note is delivered as written ("go: exit "), but for echo's newline */
+	if (PROC_Q(inode) != Qnote && PROC_Q(inode) != Qnotepg)
+		strim(msg);
+	else if (n && msg[n - 1] == '\n')
+		msg[n - 1] = 0;
 	switch (PROC_Q(inode)) {
 	case Qargs:
 		t = get_pid_task(pid, PIDTYPE_TGID);
@@ -1065,7 +1103,7 @@ static struct dentry *proc_root_lookup(struct inode *dir, struct dentry *d,
 	if (kstrtouint(d->d_name.name, 10, &nr))
 		return ERR_PTR(-ENOENT);
 	pid = find_get_pid(nr);
-	t = pid ? get_pid_task(pid, PIDTYPE_TGID) : NULL;
+	t = pid ? proc_pid_task(pid) : NULL;
 	if (!t) {
 		put_pid(pid);
 		return ERR_PTR(-ENOENT);
@@ -1095,7 +1133,7 @@ static int proc_root_iterate(struct file *file, struct dir_context *ctx)
 			break;
 		}
 		nr = pid_nr_ns(pid, ns);
-		if (!pid_task(pid, PIDTYPE_TGID)) {
+		if (!proc_pid_there(pid)) {
 			rcu_read_unlock();
 			continue;
 		}
@@ -1137,7 +1175,7 @@ static int proc_pid_iterate(struct file *file, struct dir_context *ctx)
 	struct inode *dir = file_inode(file);
 	int q;
 
-	if (!pid_has_task(PROC_PID(dir), PIDTYPE_TGID))
+	if (!proc_pid_there(PROC_PID(dir)))
 		return -ENOENT;
 	if (!dir_emit_dots(file, ctx))
 		return 0;
@@ -1160,7 +1198,7 @@ static int proc_revalidate(struct inode *dir, const struct qstr *name,
 		return 0;
 	if (!PROC_PID(inode))
 		return 1;
-	return pid_has_task(PROC_PID(inode), PIDTYPE_TGID);
+	return proc_pid_there(PROC_PID(inode));
 }
 
 static const struct dentry_operations proc_dops = {
