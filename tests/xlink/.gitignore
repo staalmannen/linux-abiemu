@@ -7,3 +7,5 @@ kqueue-freebsd
 pshared-freebsd
 pshared-netbsd
 robust-freebsd
+doors-illumos
+procfs-illumos
