@@ -480,6 +480,7 @@ static long p9_sys_pipe(struct abi_ctx *ctx)
 static long p9_sys_fd2path(struct abi_ctx *ctx)
 {
 	struct file *file = fget_raw(ctx->args[0]);
+	const char *pipe;
 	char *buf, *p;
 	long ret;
 
@@ -490,8 +491,14 @@ static long p9_sys_fd2path(struct abi_ctx *ctx)
 		fput(file);
 		return -ENOMEM;
 	}
-	p = d_path(&file->f_path, buf, PATH_MAX);
-	if (!IS_ERR(p))
+	pipe = p9_pipe_name(&file->f_path, NULL);
+	if (pipe) {
+		snprintf(buf, PATH_MAX, "#|/%s", pipe);
+		p = buf;
+	} else {
+		p = d_path(&file->f_path, buf, PATH_MAX);
+	}
+	if (!pipe && !IS_ERR(p))
 		p = p9_union_name(&file->f_path, p, buf, PATH_MAX);
 	fput(file);
 	if (IS_ERR(p))
