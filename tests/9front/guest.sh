@@ -1,5 +1,6 @@
 # Runs inside the QEMU guest: 9front's rc and tools in a chroot
 R=/roots/9front
+G=$R/usr/glenda
 cp /t/workload.rc $R/usr/glenda/workload.rc
 MODDIR=/mod sh /t/abiemu-chroot plan9 $R /bin/rc /usr/glenda/workload.rc > /tmp/out.txt 2>&1
 cat /tmp/out.txt
@@ -32,7 +33,7 @@ if [ -e /t/uiput ]; then
 	fi
 fi
 # rio: two overlapping windows, and commands typed into the rc one
-if [ -e /t/uiput ] && [ -x $R/bin/rio ]; then
+if [ -e /t/uiput ] && [ -x $R/amd64/bin/rio ]; then
 	killall acme 2>/dev/null; sleep 1
 	(MODDIR=/mod sh /t/abiemu-chroot -g plan9 $R /bin/rio \
 		-i 'window -r 40 40 400 300 clock; window -r 300 200 900 600 rc' >/tmp/rio.log 2>&1 &)
@@ -75,7 +76,7 @@ if [ -e /t/uiput ] && [ -x $R/bin/rio ]; then
 fi
 # the plumber: started before rio, files plumbed to acme from outside
 # and by button 3 inside acme
-if [ -e /t/uiput ] && [ -x $R/bin/plumber ] && [ -x $R/bin/rio ]; then
+if [ -e /t/uiput ] && [ -x $R/amd64/bin/plumber ] && [ -x $R/amd64/bin/rio ]; then
 	sleep 1
 	G=$R/usr/glenda
 	echo /usr/glenda/lib/plumbing > $G/notes
@@ -129,7 +130,7 @@ fi
 # it asks of /proc.  A second factotum with -p (no protection) is the
 # control.  peek -x keeps CAP_SYS_PTRACE away from them, so that only
 # dumpability decides whether peek may open their memory.
-if [ -x $R/bin/auth/factotum ] && [ -e /t/peek ]; then
+if [ -x $R/amd64/bin/auth/factotum ] && [ -e /t/peek ]; then
 	G=$R/usr/glenda
 	printf '%s\n' 'auth/factotum -n -s factotum' \
 		'auth/factotum -n -p -s factotum.open -m /mnt/keys' \
@@ -169,7 +170,7 @@ fi
 
 # exportfs: through a pipe (srvfs) and over TCP (listen1 runs it for
 # each call; srv dials and posts the connection; mount).  No auth server.
-if [ -x $R/bin/exportfs ] && [ -x $R/bin/aux/listen1 ]; then
+if [ -x $R/amd64/bin/exportfs ] && [ -x $R/amd64/bin/aux/listen1 ]; then
 	G=$R/usr/glenda
 	ip link set lo up 2>/dev/null || ifconfig lo 127.0.0.1 up
 	rm -rf $G/share; mkdir -p $G/share
@@ -214,7 +215,7 @@ fi
 # authentication, is then mounted over TCP: fauth and a dp9ik ticket
 # from authsrv must let the right password in and keep a wrong one out.
 # ptyrun answers the programs' questions on a terminal.
-if [ -x $R/bin/auth/authsrv ] && [ -x $R/bin/hjfs ] && [ -e /t/ptyrun ]; then
+if [ -x $R/amd64/bin/auth/authsrv ] && [ -x $R/amd64/bin/hjfs ] && [ -e /t/ptyrun ]; then
 	cp /t/ptyrun /bin/ptyrun; chmod +x /bin/ptyrun
 	mkdir -p /dev/pts
 	grep -q ' /dev/pts ' /proc/mounts ||
@@ -272,7 +273,7 @@ EOF
 	# auth server, first with the default cipher, then AES-CBC only;
 	# then rcpu, whose server switches to the user through /dev/capuse
 	# and mounts the client's name space over the TLS connection.
-	if [ -x $R/bin/tlssrv ] && [ -e $R/rc/bin/rcpu ]; then
+	if [ -x $R/amd64/bin/tlssrv ] && [ -e $R/rc/bin/rcpu ]; then
 		dd if=/dev/urandom of=$G/big bs=1k count=200 2>/dev/null
 		cat > $G/tl.rc <<'TLEOF'
 auth/factotum -n
@@ -357,7 +358,7 @@ TLEOF
 fi
 # acid: a new process stopped at main, a breakpoint, registers, a step;
 # then attaching to a running process (/proc mem, regs, text, ctl)
-if [ -x $R/bin/acid ] && [ -e $R/sys/lib/acid/port ]; then
+if [ -x $R/amd64/bin/acid ] && [ -e $R/sys/lib/acid/port ]; then
 	cat > $G/ac.rc <<'ACEOF'
 echo 'new()
 stk()
@@ -418,6 +419,21 @@ if grep -q '^cpid [0-9][0-9]*$' /tmp/dv.log && grep -q '^env hello$' /tmp/dv.log
 	echo "# #X paths: #c #e #I #a #p #s #d #¤, namespace binds, /fd/Nctl"
 else
 	fail=1; echo "MISSING: #X device paths"; cat /tmp/dv.log
+fi
+# /lib/namespace: sessions start under 9front's auth/newns, which binds
+# /amd64/bin and /rc/bin on /bin and changes to $home; ns shows that
+cat > $G/ns.rc <<'NEOF'
+echo pwd `{pwd} home $home
+ns | grep ' /bin *$'
+NEOF
+timeout -s KILL 30 env MODDIR=/mod sh /t/abiemu-chroot plan9 $R \
+	/bin/rc /usr/glenda/ns.rc > /tmp/ns.log 2>&1
+if grep -q '^pwd /usr/glenda home /usr/glenda$' /tmp/ns.log &&
+   grep -qE '^bind +/amd64/bin /bin *$' /tmp/ns.log &&
+   grep -qE '^bind +-a /rc/bin /bin *$' /tmp/ns.log; then
+	echo "# /lib/namespace: newns bound /bin and went to \$home; ns shows the union"
+else
+	fail=1; echo "MISSING: /lib/namespace"; cat /tmp/ns.log
 fi
 # /proc/N/wait: listen1 -p 2 waits for its children through it once two
 # are running; its length counts children not yet waited for

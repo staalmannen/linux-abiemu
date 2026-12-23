@@ -266,8 +266,16 @@ program's handler, or kills it as before.
   `ns` comes from the target's `mountinfo`, read through a private procfs
   instance the module mounts with `kern_mount`, and is translated to
   `bind`/`mount` lines (`9p` mounts become `mount`, known file systems get
-  their Plan 9 device letter). As in Plan 9, `fd` and `ns` return one line
-  per `read`.
+  their Plan 9 device letter). Bind sources inside the reader's root are
+  named from that root, and a union (`p9union`) is shown as the binds of
+  its members (`bind -a /rc/bin /bin`). As in Plan 9, `fd` and `ns` return
+  one line per `read`.
+* `/lib/namespace`: `abiemu-chroot` runs the root's own `auth/newns`
+  first. Its device binds (`bind #c /dev`, `bind -a #I /net`, …) name the
+  place the device already is, and a bind of a directory onto itself is
+  skipped. Lines for what the chroot does not have (`/srv/boot`, `#σ`,
+  `#l`, factotum) fail, which newns ignores. There is no `#c/drivers`, so
+  a `chdev` line would stop newns.
   `ctl` takes `kill`, `stop`, `start`, and the two messages factotum
   sends to protect its keys. `private` makes the process not dumpable:
   `ptrace` and `/proc/N/mem` then need `CAP_SYS_PTRACE`, there is no core

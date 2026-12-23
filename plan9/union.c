@@ -481,6 +481,43 @@ static void union_names(struct p9union *u)
 }
 
 /*
+ * For /proc/N/ns: the members of the union mounted at @mp (as the caller
+ * sees it), in search order, as bind lines would make them.  kind[i] is
+ * 'b' before the covered directory, 'a' after it, and 'r' for the first
+ * member of a union that covers nothing.  The names are kmalloc'ed.
+ */
+int p9_union_layers(const char *mp, char **names, char *kind, int max)
+{
+	struct p9union *u;
+	struct path p;
+	bool under = false;
+	int i, cnt = 0;
+
+	if (kern_path(mp, LOOKUP_FOLLOW, &p))
+		return -ENOENT;
+	if (!is_union_root(&p)) {
+		path_put(&p);
+		return -EINVAL;
+	}
+	u = p.dentry->d_sb->s_fs_info;
+	for (i = 0; i < u->n; i++)
+		under |= u->under[i];
+	for (i = 0; i < u->n && cnt < max; i++) {
+		if (u->under[i]) {
+			under = false;		/* the rest come after it */
+			continue;
+		}
+		names[cnt] = kstrdup(u->name[i] ?: "?", GFP_KERNEL);
+		if (!names[cnt])
+			break;
+		kind[cnt] = under ? 'b' : (cnt == 0 && i == 0 ? 'r' : 'a');
+		cnt++;
+	}
+	path_put(&p);
+	return cnt;
+}
+
+/*
  * bind(new, old, MBEFORE or MAFTER): build the union of @old (or of its
  * members, if it already is one) and @new, and return an id for the
  * mount data.  -ENOTDIR means "not two directories: bind as usual",

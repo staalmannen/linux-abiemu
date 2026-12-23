@@ -3,10 +3,12 @@
 #
 # Run a command in a foreign root tree under abiemu.
 #
-#   abiemu-chroot [-g] <os> <root> [command [args...]]
+#   abiemu-chroot [-g] [-N] <os> <root> [command [args...]]
 #
 #   -g: Plan 9 owns the screen: /dev/cons reads the keyboard through
 #       Linux input devices (p9cons) instead of being the terminal
+#   -N: Plan 9 without /lib/namespace: the command starts in the plain
+#       chroot instead of under the root's auth/newns
 #
 #   os: freebsd, netbsd, openbsd, illumos or plan9
 #
@@ -15,11 +17,22 @@
 # what the foreign system
 # expects inside the root, and chroots.  Default command: /bin/sh
 # (Plan 9: /bin/rc).
+#
+# A Plan 9 root with /lib/namespace and /$cputype/bin/auth/newns gets its
+# name space from them, as a Plan 9 login does: newns binds /bin, /net,
+# /tmp, ... and changes to $home before it runs the command (default:
+# rc -i).
 set -e
 
-usage() { echo "usage: $0 [-g] freebsd|netbsd|openbsd|illumos|plan9 <root> [cmd...]" >&2; exit 1; }
-GRAPHICS=
-if [ "$1" = -g ]; then GRAPHICS=1; shift; fi
+usage() { echo "usage: $0 [-g] [-N] freebsd|netbsd|openbsd|illumos|plan9 <root> [cmd...]" >&2; exit 1; }
+GRAPHICS= NONS=
+while :; do
+	case $1 in
+	-g) GRAPHICS=1; shift ;;
+	-N) NONS=1; shift ;;
+	*) break ;;
+	esac
+done
 [ $# -ge 2 ] || usage
 OS=$1 ROOT=$(cd "$2" && pwd); shift 2
 TOP=$(cd "$(dirname "$0")/.." && pwd)
@@ -101,7 +114,12 @@ if [ "$OS" = plan9 ]; then
 	# as Plan 9's boot does: the local time zone for date(1) and ctime(2)
 	[ -e "$ROOT/env/timezone" ] || [ ! -e "$ROOT/adm/timezone/local" ] ||
 		cp "$ROOT/adm/timezone/local" "$ROOT/env/timezone"
-	[ $# -gt 0 ] || set -- /bin/rc
+	if [ -z "$NONS" ] && [ -f "$ROOT/lib/namespace" ] &&
+	   [ -x "$ROOT/amd64/bin/auth/newns" ]; then
+		set -- /amd64/bin/auth/newns "$@"
+	else
+		[ $# -gt 0 ] || set -- /bin/rc
+	fi
 	# each session gets its own name space, as a Plan 9 login does:
 	# what it mounts goes when it ends, and servers are shared
 	# through /srv

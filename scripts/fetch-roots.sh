@@ -121,14 +121,19 @@ if want 9front && [ ! -e "$DEST/9front/bin/rc" ]; then
 			> $T/usr/glenda/lib/plumbing
 	fi
 	chmod -R a+x $T/amd64/bin $T/rc/bin
-	for f in $T/amd64/bin/* $T/rc/bin/*; do
-		[ -f "$f" ] || continue
-		n=$(basename $f)
-		[ -e $T/bin/$n ] || ln -s ..${f#$T} $T/bin/$n
-	done
-	for d in auth aux ndb; do
-		[ -d $T/amd64/bin/$d ] && { [ -e $T/bin/$d ] || ln -s ../amd64/bin/$d $T/bin/$d; }
-	done
+	# /bin stays empty, as on Plan 9: abiemu-chroot starts sessions
+	# with auth/newns, which binds /amd64/bin and /rc/bin there as
+	# /lib/namespace says.  Without newns, links stand in for the binds.
+	if [ ! -x $T/amd64/bin/auth/newns ] || [ ! -f $T/lib/namespace ]; then
+		for f in $T/amd64/bin/* $T/rc/bin/*; do
+			[ -f "$f" ] || continue
+			n=$(basename $f)
+			[ -e $T/bin/$n ] || ln -s ..${f#$T} $T/bin/$n
+		done
+		for d in auth aux ndb; do
+			[ -d $T/amd64/bin/$d ] && { [ -e $T/bin/$d ] || ln -s ../amd64/bin/$d $T/bin/$d; }
+		done
+	fi
 	rm -rf "$TMP"
 fi
 if want illumos && [ ! -e "$DEST/illumos/lib/amd64/ld.so.1" ]; then

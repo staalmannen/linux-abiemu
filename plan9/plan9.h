@@ -145,6 +145,7 @@ void p9_rfork_child(struct abi_ctx *parent, struct task_struct *child);
 void p9_rgroup_exit(void);
 char *p9_union_name(const struct path *p, char *name, char *buf, size_t n);
 void p9_union_exit(void);
+int p9_union_layers(const char *mp, char **names, char *kind, int max);
 
 /* proc.c */
 int p9_proc_init(void);

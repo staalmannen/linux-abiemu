@@ -403,11 +403,37 @@ static void unoct(char *s)
 	*d = 0;
 }
 
-/* one mountinfo line to one ns line */
-static int ns_line(char *l, char *buf, size_t n)
+/* where the reader's root is: its device and its path inside that */
+struct nsroot {
+	char	dev[24];
+	char	*pre;		/* "" for a filesystem's own root */
+};
+
+/* a union: one bind line per member, as they were bound */
+static int ns_union(const char *mp, const char *qmp, char *buf, size_t n)
 {
-	char *f[12], *dev, src[256], q1[300], q2[300];
+	char *names[16], kind[16], q1[300];
+	int cnt, i, len = 0;
+
+	cnt = p9_union_layers(mp, names, kind, ARRAY_SIZE(names));
+	if (cnt < 0)
+		return -1;
+	for (i = 0; i < cnt; i++) {
+		quote(q1, sizeof(q1), names[i]);
+		len += scnprintf(buf + len, n - len, "bind %s%s %s\n",
+				 kind[i] == 'r' ? "" : kind[i] == 'b' ? "-b " : "-a ",
+				 q1, qmp);
+		kfree(names[i]);
+	}
+	return len;
+}
+
+/* one mountinfo line to one ns line */
+static int ns_line(char *l, char *buf, size_t n, const struct nsroot *r)
+{
+	char *f[12], *dev, *root, src[256], q1[300], q2[300];
 	int nf = 0, i, dash = -1;
+	size_t pl;
 
 	while (nf < ARRAY_SIZE(f) && (f[nf] = strsep(&l, " ")) != NULL) {
 		if (!strcmp(f[nf], "-"))
@@ -428,8 +454,19 @@ static int ns_line(char *l, char *buf, size_t n)
 		quote(q1, sizeof(q1), f[dash + 2]);
 		return scnprintf(buf, n, "mount -c %s %s\n", q1, q2);
 	}
+	if (!strcmp(f[dash + 1], "p9union")) {
+		i = ns_union(f[4], q2, buf, n);
+		if (i >= 0)
+			return i;
+	}
 	if (strcmp(f[3], "/")) {		/* a bind of a subtree */
-		quote(q1, sizeof(q1), f[3]);
+		/* inside our root: as the reader names it */
+		root = f[3];
+		pl = strlen(r->pre);
+		if (pl && !strcmp(f[2], r->dev) && !strncmp(root, r->pre, pl) &&
+		    (root[pl] == '/' || !root[pl]))
+			root = root[pl] ? root + pl : "/";
+		quote(q1, sizeof(q1), root);
 		return scnprintf(buf, n, "bind %s %s\n", q1, q2);
 	}
 	/* abiemu-chroot mounts the environment as a tmpfs called "env" */
@@ -445,9 +482,26 @@ static int ns_line(char *l, char *buf, size_t n)
 	return scnprintf(buf, n, "bind %s %s\n", q1, q2);
 }
 
+/* the reader's root, in its own filesystem (e.g. /srv/roots/9front) */
+static void ns_root(struct nsroot *r, char *buf)
+{
+	struct path root;
+	char *p;
+
+	r->pre = "";
+	get_fs_root(current->fs, &root);
+	snprintf(r->dev, sizeof(r->dev), "%u:%u", MAJOR(root.mnt->mnt_sb->s_dev),
+		 MINOR(root.mnt->mnt_sb->s_dev));
+	p = dentry_path_raw(root.dentry, buf, PATH_MAX);
+	path_put(&root);
+	if (!IS_ERR(p) && strcmp(p, "/"))
+		r->pre = p;
+}
+
 static int gen_ns(struct task_struct *t, char *buf, size_t n)
 {
 	char name[32], *mi, *l, *next, *path;
+	struct nsroot r;
 	struct file *f;
 	loff_t pos = 0;
 	ssize_t got;
@@ -473,11 +527,12 @@ static int gen_ns(struct task_struct *t, char *buf, size_t n)
 	if (got < 0)
 		got = 0;
 	mi[got] = 0;
+	ns_root(&r, path);
 	for (l = mi; l && *l; l = next) {
 		next = strchr(l, '\n');
 		if (next)
 			*next++ = 0;
-		i += ns_line(l, buf + i, n - i);
+		i += ns_line(l, buf + i, n - i, &r);
 	}
 	if (task_cwd(t, path, mi, P9PROC_BUF) > 0) {
 		strim(mi);

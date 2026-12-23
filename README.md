@@ -95,9 +95,13 @@ sudo scripts/abiemu-chroot plan9 /srv/roots/9front     # rc
 `/dev/user`, …), and sets `/env/timezone`. Each Plan 9 session runs in a
 mount name space of its own (`unshare -m`), as a Plan 9 login does: what
 it mounts goes away with it, and sessions share servers through `/srv`.
-The chroot starts `rc`
-without 9front's `/lib/namespace`, so a 9front tree needs a `/bin` holding
-links into `/amd64/bin` and `/rc/bin`; `fetch-roots.sh` builds one. Plan 9's `ramfs` and other file servers need Linux's 9P client
+A root with `/lib/namespace` and `/amd64/bin/auth/newns` (9front has both)
+gets its name space from them, as a Plan 9 login does: the session starts
+under 9front's own `newns`, which binds `/amd64/bin` and `/rc/bin` on an
+empty `/bin` (and `/net`, `/tmp`, … as the file says), changes to `$home`
+and runs the command (default: `rc -i`). `-N` skips that and starts the
+command in the plain chroot; a root without `newns` needs a `/bin` of its
+own, and `fetch-roots.sh` then builds one of links. Plan 9's `ramfs` and other file servers need Linux's 9P client
 (`modprobe 9p 9pnet_fd`). Graphical programs need a frame buffer
 (`/dev/fb0`) when `abi_p9draw` is loaded; `abiemu-chroot -g` then makes
 `/dev/cons` the keyboard (`p9cons`), so acme can be typed into.
