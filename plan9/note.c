@@ -7,6 +7,8 @@
  * way the Plan 9 kernel does it: RARG and 8(SP) hold a Ureg *, 16(SP)
  * the note string.  It leaves with noted(NCONT) or noted(NDFLT).
  */
+#include <asm/trapnr.h>
+#include <asm/trap_pf.h>
 #include <linux/kernel.h>
 #include <linux/uaccess.h>
 #include <linux/signal.h>
@@ -108,6 +110,40 @@ void p9_note_exit(void)
 	xa_destroy(&p9_noteqs);
 }
 
+/* a fault of the current process, in the words of 9front's trap.c */
+static const char *p9_trap_name(int lsig, char *buf, unsigned long addr,
+				unsigned long pc)
+{
+	const char *what = "page fault";
+
+	switch (current->thread.trap_nr) {
+	case X86_TRAP_PF:
+		snprintf(buf, P9_ERRMAX, "sys: trap: fault %s addr=%#lx pc=%#lx",
+			 current->thread.error_code & X86_PF_WRITE ?
+			 "write" : "read", addr, pc);
+		return buf;
+	case X86_TRAP_MF:
+	case X86_TRAP_XF:
+		snprintf(buf, P9_ERRMAX, "sys: fp: trap pc=%#lx", pc);
+		return buf;
+	case X86_TRAP_DE:	what = "divide error"; break;
+	case X86_TRAP_OF:	what = "overflow"; break;
+	case X86_TRAP_BR:	what = "bounds check"; break;
+	case X86_TRAP_UD:	what = "invalid opcode"; break;
+	case X86_TRAP_NP:	what = "segment not present"; break;
+	case X86_TRAP_SS:	what = "stack exception"; break;
+	case X86_TRAP_GP:	what = "general protection violation"; break;
+	case X86_TRAP_AC:	what = "alignment check"; break;
+	default:
+		if (lsig == SIGFPE)
+			what = "divide error";
+		else if (lsig == SIGILL)
+			what = "invalid opcode";
+	}
+	snprintf(buf, P9_ERRMAX, "sys: trap: %s pc=%#lx", what, pc);
+	return buf;
+}
+
 const char *p9_note_name(int lsig, char *buf, unsigned long addr,
 			 unsigned long pc)
 {
@@ -126,15 +162,14 @@ const char *p9_note_name(int lsig, char *buf, unsigned long addr,
 	case SIGTRAP:	return "sys: breakpoint";
 	case SIGSEGV:
 	case SIGBUS:
-		snprintf(buf, P9_ERRMAX, "sys: trap: fault read addr=%#lx pc=%#lx",
-			 addr, pc);
-		return buf;
 	case SIGFPE:
-		snprintf(buf, P9_ERRMAX, "sys: fp: trap pc=%#lx", pc);
-		return buf;
 	case SIGILL:
-		snprintf(buf, P9_ERRMAX, "sys: trap: illegal instruction pc=%#lx", pc);
-		return buf;
+		if (pc)
+			return p9_trap_name(lsig, buf, addr, pc);
+		/* it had no handler, and only the number is left of it */
+		return lsig == SIGFPE ? "sys: trap: divide error" :
+		       lsig == SIGILL ? "sys: trap: invalid opcode" :
+					"sys: trap: fault";
 	}
 	snprintf(buf, P9_ERRMAX, "sys: signal %d", lsig);
 	return buf;
@@ -260,7 +295,7 @@ long p9_sys_noted(struct abi_ctx *ctx)
 				      sizeof(note)) < 0)
 			strscpy(note, "note", sizeof(note));
 		note[P9_ERRMAX - 1] = 0;
-		p9_exitmsg_put(task_tgid_vnr(current), note);
+		p9_exitmsg_put(note);
 		return abi_native1(ctx, __NR_exit_group, 1);
 	}
 	if (ctx->args[0] != P9_NCONT)

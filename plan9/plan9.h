@@ -54,7 +54,7 @@ extern const unsigned int plan9_nsysent;
 struct p9_task *p9_task(void);
 long p9_error(struct abi_ctx *ctx, const char *msg);
 const char *p9_errno_str(long err, char *buf);
-void p9_exitmsg_put(pid_t pid, const char *msg);
+void p9_exitmsg_put(const char *msg);
 
 /* proc.c: the "private" and "noswap" ctl messages */
 bool p9_mlock_prologue(struct abi_ctx *ctx);

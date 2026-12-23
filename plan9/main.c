@@ -90,7 +90,7 @@ const char *p9_errno_str(long err, char *buf)
 /*
  * Exit messages.  Linux only passes a number to the parent, so the
  * string given to exits() is kept here until the parent's await()
- * collects it.
+ * collects it.  As Plan 9's pexit does, it is kept as "program pid: msg".
  */
 struct p9_exitmsg {
 	struct list_head	list;
@@ -102,14 +102,15 @@ static LIST_HEAD(p9_exitmsgs);
 static DEFINE_SPINLOCK(p9_exitmsg_lock);
 static unsigned int p9_nexitmsg;
 
-void p9_exitmsg_put(pid_t pid, const char *msg)
+void p9_exitmsg_put(const char *msg)
 {
 	struct p9_exitmsg *e = kmalloc(sizeof(*e), GFP_KERNEL), *old = NULL;
 
 	if (!e)
 		return;
-	e->pid = pid;
-	strscpy(e->msg, msg, sizeof(e->msg));
+	e->pid = task_tgid_vnr(current);
+	snprintf(e->msg, sizeof(e->msg), "%s %d: %s",
+		 current->group_leader->comm, e->pid, msg);
 	spin_lock(&p9_exitmsg_lock);
 	list_add_tail(&e->list, &p9_exitmsgs);
 	if (++p9_nexitmsg > 4096) {	/* nobody waited for the oldest */
