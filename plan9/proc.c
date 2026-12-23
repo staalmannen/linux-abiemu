@@ -420,7 +420,8 @@ static int ns_union(const char *mp, const char *qmp, char *buf, size_t n)
 		return -1;
 	for (i = 0; i < cnt; i++) {
 		quote(q1, sizeof(q1), names[i]);
-		len += scnprintf(buf + len, n - len, "bind %s%s %s\n",
+		len += scnprintf(buf + len, n - len, "%s %s%s %s\n",
+				 strcmp(names[i], "#M") ? "bind" : "mount",
 				 kind[i] == 'r' ? "" : kind[i] == 'b' ? "-b " : "-a ",
 				 q1, qmp);
 		kfree(names[i]);

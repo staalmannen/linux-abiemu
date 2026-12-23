@@ -94,14 +94,14 @@ static unsigned int p9_omode(unsigned long mode)
 	return f;
 }
 
-/* is @path the dup device's directory, /fd? */
+/* is @path the dup device's directory, /fd, wherever it is bound? */
 bool p9_is_fd_dir(const struct path *path)
 {
 	struct path fdd;
 	bool ret = false;
 
 	if (!kern_path("/fd", LOOKUP_FOLLOW, &fdd)) {
-		ret = path_equal(path, &fdd);
+		ret = path->dentry == fdd.dentry;
 		path_put(&fdd);
 	}
 	return ret;
@@ -247,6 +247,14 @@ static long p9_sys_open(struct abi_ctx *ctx)
 static long p9_sys_create(struct abi_ctx *ctx)
 {
 	unsigned long perm = ctx->args[2];
+	unsigned int fd;
+
+	/* of a file that exists, create is an open: rc's >/fd/1 */
+	if (!(perm & P9_DMDIR) &&
+	    p9_fd_name((const char __user *)ctx->args[0], &fd))
+		return abi_native3(ctx, __NR_fcntl, fd,
+				   (ctx->args[1] & P9_OCEXEC) ? F_DUPFD_CLOEXEC :
+								F_DUPFD, 0);
 
 	if (perm & P9_DMDIR) {
 		struct dentry *dentry;
@@ -574,9 +582,50 @@ static long p9_sys_bind(struct abi_ctx *ctx)
  * mount(int fd, int afd, char *old, int flag, char *aname): attach the
  * 9P server on fd, using the Linux 9P client.
  */
+typedef long (*p9_native_t)(const struct pt_regs *);
+
+static long p9_umount_call(unsigned long where)
+{
+	p9_native_t umount = p9_ksym("__x64_sys_umount");
+	struct pt_regs r = { .di = where, .si = MNT_DETACH };
+
+	return umount ? umount(&r) : -ENOSYS;
+}
+
+/* MBEFORE, MAFTER: a union over the server and what it was mounted on */
+static long p9_mount_union(struct abi_ctx *ctx)
+{
+	p9_native_t mount = p9_ksym("__x64_sys_mount");
+	char __user *ufs = abi_gap_str(ctx, "p9union"), *uopts;
+	struct pt_regs r = { .di = (unsigned long)ufs, .si = ctx->args[2],
+			     .dx = (unsigned long)ufs };
+	char opts[24];
+	int id;
+
+	if (!mount || !ufs)
+		return 0;		/* it replaces, as it did */
+	id = p9_union_prepare(NULL, (const char __user *)ctx->args[2],
+			      (ctx->args[3] & P9_MORDER) == P9_MBEFORE);
+	if (id == -ENOTDIR || id == -EOPNOTSUPP)
+		return 0;
+	if (id < 0)
+		return id;
+	snprintf(opts, sizeof(opts), "id=%d", id);
+	uopts = abi_gap_str(ctx, opts);
+	if (!uopts)
+		return -EFAULT;
+	r.r8 = (unsigned long)uopts;
+	return mount(&r);
+}
+
 static long p9_mount_post(struct abi_ctx *ctx, long ret)
 {
 	close_fd(ctx->priv[0]);		/* the 9P client has its own reference */
+	if (!ret && (ctx->args[3] & P9_MORDER)) {
+		ret = p9_mount_union(ctx);
+		if (ret)
+			p9_umount_call(ctx->args[2]);
+	}
 	return ret;
 }
 
@@ -623,9 +672,17 @@ static long p9_sys_mount(struct abi_ctx *ctx)
 			   (unsigned long)ufs, 0, (unsigned long)uopts);
 }
 
+/* the union is gone: now the server under it */
+static long p9_unmount_post(struct abi_ctx *ctx, long ret)
+{
+	return ret ?: p9_umount_call(ctx->args[1]);
+}
+
 /* unmount(char *name, char *old) */
 static long p9_sys_unmount(struct abi_ctx *ctx)
 {
+	if (p9_union_mounted((const char __user *)ctx->args[1]))
+		ctx->post = p9_unmount_post;
 	return abi_native2(ctx, __NR_umount2, ctx->args[1], MNT_DETACH);
 }
 

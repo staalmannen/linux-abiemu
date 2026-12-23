@@ -149,6 +149,7 @@ u32 p9_mux_afid(int fd);
 /* union.c */
 int p9_union_prepare(const char __user *unew, const char __user *uold,
 		     bool before);
+bool p9_union_mounted(const char __user *uold);
 int p9_union_init(void);
 void *p9_ksym(const char *name);
 void *p9_ksym_data(const char *name);
