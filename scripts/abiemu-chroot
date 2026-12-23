@@ -11,7 +11,8 @@
 #   os: freebsd, netbsd, openbsd, illumos or plan9
 #
 # Loads the modules (from MODDIR, default: the build tree next to this
-# script, else the installed ones), mounts what the foreign system
+# script if it is one, else the installed ones, e.g. from DKMS), mounts
+# what the foreign system
 # expects inside the root, and chroots.  Default command: /bin/sh
 # (Plan 9: /bin/rc).
 set -e
@@ -22,12 +23,13 @@ if [ "$1" = -g ]; then GRAPHICS=1; shift; fi
 [ $# -ge 2 ] || usage
 OS=$1 ROOT=$(cd "$2" && pwd); shift 2
 TOP=$(cd "$(dirname "$0")/.." && pwd)
-MODDIR=${MODDIR:-$TOP}
+[ -f "$TOP/Kbuild" ] && [ -z "${MODDIR+x}" ] && MODDIR=$TOP
 
 load() {
 	for m in "$@"; do
 		grep -q "^${m} " /proc/modules && continue
-		f=$(find "$MODDIR" -name "$m.ko" 2>/dev/null | head -1)
+		f=
+		[ -n "$MODDIR" ] && f=$(find "$MODDIR" -name "$m.ko" 2>/dev/null | head -1)
 		if [ -n "$f" ]; then insmod "$f"; else modprobe "$m"; fi
 	done
 }
@@ -40,6 +42,8 @@ freebsd|netbsd|openbsd)
 illumos)
 	load abiemu abi_bsd abi_illumos ;;
 plan9)
+	# Linux's 9P client, for mount(2); built in on some kernels
+	modprobe -qa 9p 9pnet_fd 2>/dev/null || true
 	load abiemu abi_plan9 abi_p9net abi_p9draw ;;
 *)
 	usage ;;

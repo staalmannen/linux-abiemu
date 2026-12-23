@@ -62,6 +62,23 @@ make KDIR=/path/to/linux    # or a kernel build tree
 sudo make modules_install
 ```
 
+### DKMS and Arch Linux
+
+`dkms.conf` lets DKMS rebuild the modules for every installed kernel and
+after each kernel upgrade (x86-64, Linux 6.12 or later).
+`packaging/arch/PKGBUILD` is a `-git` package for the AUR that
+installs the sources to `/usr/src/linux-abiemu-<version>` for DKMS,
+`abiemu-chroot` to `/usr/bin`, and the root-fetching scripts to
+`/usr/share/linux-abiemu/scripts`:
+
+```
+cd packaging/arch && makepkg -si
+```
+
+Install the headers of each kernel you use (`linux-headers`,
+`linux-lts-headers`, ...). Without a build tree next to it,
+`abiemu-chroot` loads the installed modules with `modprobe`.
+
 ## Running a foreign system in a chroot
 
 ```
