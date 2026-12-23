@@ -102,6 +102,25 @@ void notehandler(void *ureg, char *note)
 	p9sys(SYS(noted), NCONT);
 }
 
+/* wstat with every field "don't care" except the name */
+static int rename_to(const char *path, const char *nn)
+{
+	static uchar d[64];
+	int k, l = slen(nn), sz = 49 + l;
+
+	for (k = 0; k < sz; k++)
+		d[k] = 0xff;
+	d[0] = (sz - 2) & 0xff;
+	d[1] = (sz - 2) >> 8;
+	d[41] = l;
+	d[42] = 0;
+	for (k = 0; k < l; k++)
+		d[43 + k] = nn[k];
+	for (k = 43 + l; k < sz; k += 2)
+		d[k] = d[k + 1] = 0;	/* empty uid, gid, muid */
+	return p9sys(SYS(wstat), path, d, (long)sz) == sz;
+}
+
 int main(int argc, char **argv)
 {
 	static uchar buf[8192];
@@ -141,27 +160,18 @@ int main(int argc, char **argv)
 	p9sys(SYS(close), fd);
 
 	/* rename through wstat: every field "don't care" except the name */
-	{
-		static uchar d[64];
-		const char *nn = "p9renamed";
-		int k, l = slen(nn), sz = 49 + l;
-
-		for (k = 0; k < sz; k++)
-			d[k] = 0xff;
-		d[0] = (sz - 2) & 0xff;
-		d[1] = (sz - 2) >> 8;
-		d[41] = l;
-		d[42] = 0;
-		for (k = 0; k < l; k++)
-			d[43 + k] = nn[k];
-		for (k = 43 + l; k < sz; k += 2)
-			d[k] = d[k + 1] = 0;	/* empty uid, gid, muid */
-		check(p9sys(SYS(wstat), "/tmp/p9file", d, (long)sz) == sz,
-		      "wstat renames");
-		n = p9sys(SYS(stat), "/tmp/p9renamed", buf, sizeof(buf));
-		dirname_(buf, name);
-		check(n > 0 && streq(name, "p9renamed"), "stat of the new name");
-	}
+	check(rename_to("/tmp/p9file", "p9renamed"), "wstat renames");
+	n = p9sys(SYS(stat), "/tmp/p9renamed", buf, sizeof(buf));
+	dirname_(buf, name);
+	check(n > 0 && streq(name, "p9renamed"), "stat of the new name");
+	/* as in Plan 9, a name that is taken is not replaced */
+	fd = p9sys(SYS(create), "/tmp/p9taken", OWRITE, 0600L);
+	p9sys(SYS(close), fd);
+	check(!rename_to("/tmp/p9renamed", "p9taken") &&
+	      streq(errstr(), "file already exists") &&
+	      p9sys(SYS(stat), "/tmp/p9renamed", buf, sizeof(buf)) > 0,
+	      "wstat to a taken name: file already exists");
+	p9sys(SYS(remove), "/tmp/p9taken");
 
 	fd = p9sys(SYS(create), "/tmp/p9dir", OREAD, DMDIR | 0755);
 	check(fd >= 0, "create a directory");

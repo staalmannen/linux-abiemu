@@ -332,8 +332,8 @@ Working (tested):
 * 9front's rio with acme, clock and rc in its windows, driven by mouse
   and keyboard; the plumber, with acme opening plumbed and button 3
   clicked files; file servers' own error strings (`unrecognized wctl
-  command`), and creating and removing files in union directories
-  (`bind -c`, with Plan 9's error without it);
+  command`), and creating, removing and renaming files in union
+  directories (`bind -c`, with Plan 9's error without it);
   factotum, with `auth/userpasswd` as a client and `/srv/factotum`;
   exportfs through `srvfs` and over TCP (`aux/listen1`, `srv`, `mount`);
   an auth server (`wrkey`, `keyfs`, `changeuser`, `authsrv`) and an hjfs

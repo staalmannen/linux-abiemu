@@ -526,6 +526,34 @@ if [ $ok = 1 ]; then
 else
 	fail=1; cat /tmp/shr.log
 fi
+# renaming in unions (mv, through wstat): in the member that has the
+# file, in a bind union and in a share of one and of two services
+cat > $G/mv.rc <<'SEOF'
+mkdir -p /tmp/ma /tmp/mb /tmp/mc
+echo b > /tmp/mb/fb; echo c > /tmp/mc/fc
+bind -ac /tmp/mb /tmp/ma
+bind -a /tmp/mc /tmp/ma
+mv /tmp/ma/fb /tmp/ma/fb2
+mv /tmp/ma/fc /tmp/ma/fc2
+mkdir /tmp/ma/d && mv /tmp/ma/d /tmp/ma/d2
+echo mb `{ls /tmp/mb} mc `{ls /tmp/mc} read `{cat /tmp/ma/fb2 /tmp/ma/fc2}
+mkdir '#σc/mv'
+ramfs -S mv1; ramfs -S mv2
+echo 3 > '#σc/mv/s1' <>[3]/srv/mv1
+echo x > /shr/mv/one && mv /shr/mv/one /shr/mv/one2
+echo 3 > '#σc/mv/s2' <>[3]/srv/mv2
+echo y > /shr/mv/two && mv /shr/mv/two /shr/mv/two2
+echo shr `{ls /shr/mv}
+rm '#σc/mv/s1' '#σc/mv/s2' '#σc/mv'
+SEOF
+timeout -s KILL 30 env MODDIR=/mod sh /t/abiemu-chroot plan9 $R \
+	/bin/rc /usr/glenda/mv.rc > /tmp/mv.log 2>&1
+if grep -q '^mb /tmp/mb/d2 /tmp/mb/fb2 mc /tmp/mc/fc2 read b c$' /tmp/mv.log &&
+   grep -q '^shr /shr/mv/one2 /shr/mv/two2$' /tmp/mv.log; then
+	echo "# rename in unions: bind -a members and #σ shares"
+else
+	fail=1; echo "MISSING: rename in unions"; cat /tmp/mv.log
+fi
 # /proc/N/wait: listen1 -p 2 waits for its children through it once two
 # are running; its length counts children not yet waited for
 cat > $G/w.rc <<'WEOF'

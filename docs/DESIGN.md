@@ -178,7 +178,11 @@ program's handler, or kills it as before.
   magic link for it; without such a member it fails with Plan 9's
   "mounted directory forbids creation". Removing a name removes it from
   the member it lives in. A member server's error from a lookup that
-  missed is dropped, as Plan 9 reports such misses itself.
+  missed is dropped, as Plan 9 reports such misses itself. Renaming
+  needs nothing of the union: `wstat` finds the file in its member and
+  renames it there by its own path. As in Plan 9, a new name that is
+  taken is "file already exists" (checked first: Linux's 9P client
+  refuses `RENAME_NOREPLACE`), not replaced as by `rename(2)`.
 * `#σ` (`plan9/shr.c`), 9front's global mount points, is two global file
   systems that `abiemu-chroot` mounts: `p9shrctl` (`#σc`) at
   `/dev/p9shr`, where `mkdir` makes a share and a file created in it and

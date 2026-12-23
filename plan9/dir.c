@@ -505,12 +505,19 @@ static int p9_apply_wstat(const struct path *path, const struct p9_wstat *w)
 	return 0;
 }
 
-/* Rename within the same directory: native renameat(old, new). */
+/*
+ * Rename within the same directory: native rename(old, new).  As in
+ * Plan 9, a name that is taken is an error, not replaced (9front's mv
+ * removes the target itself).  Checked here rather than with
+ * RENAME_NOREPLACE, which the Linux 9P client refuses.  In a union the
+ * file was found in its member, and is renamed there.
+ */
 static long p9_rename(struct abi_ctx *ctx, const struct path *path,
 		      const char *newname)
 {
 	char *buf, *old, *slash, *new;
 	char __user *uold, *unew;
+	struct path taken;
 	long ret = -ENOMEM;
 
 	if (strchr(newname, '/'))
@@ -528,6 +535,11 @@ static long p9_rename(struct abi_ctx *ctx, const struct path *path,
 	new = buf + PATH_MAX;
 	slash = strrchr(old, '/');
 	snprintf(new, PATH_MAX, "%.*s/%s", (int)(slash - old), old, newname);
+	if (!kern_path(new, 0, &taken)) {
+		path_put(&taken);
+		ret = -EEXIST;
+		goto out;
+	}
 	uold = abi_gap_str(ctx, old);
 	unew = abi_gap_str(ctx, new);
 	ret = -EFAULT;
