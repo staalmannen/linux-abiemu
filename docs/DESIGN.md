@@ -566,10 +566,32 @@ stopped LWPs, queued work). The last `ctl` closed clears the tracing
 sets and kills the process (`PR_KLC`) or sets it running (`PR_RLC`).
 `PCSHOLD` is applied by the LWP itself when it goes on.
 
-Not done: stops on signals and faults (the sets are only recorded),
-`PRSTEP`, `PCWATCH`, `PCAGENT`, `PCSFPREG`, `PCSSIG`, `PCUNKILL`
-(accepted, no effect), `PR_FORK`; `usage`, `xmap`, `auxv`, `sigact`,
-`object/`, `pr_ttydev`.
+Signal and fault stops: a probe on the `signal_generate` tracepoint
+(found with `for_each_kernel_tracepoint`) runs in the sender, often
+with the target's siglock held and interrupts off. If the signal is in
+the process's `PCSTRACE` set, or is a fault from the kernel (`SIGTRAP`
+→ `FLTBPT`/`FLTTRACE`, `SIGSEGV` → `FLTBOUNDS`/`FLTACCESS`, `SIGILL`,
+`SIGFPE`, `SIGBUS`) in its `PCSFAULT` set, it adds task work to the
+target, which runs in the target's `get_signal()` before the signal is
+dequeued. That stops first `PR_FAULTED`, then `PR_SIGNALLED` with
+`pr_cursig` and `pr_info`. A fault or signal the debugger cleared
+(`PCCFAULT`, `PCCSIG`, `PRCFAULT`, `PRCSIG`) is dequeued, unacted on;
+one `PCSSIG` put in its place is sent. A thread already in
+`get_signal()` past its task work takes the signal first: a probe on
+`signal_deliver` notes it, the work runs just before the handler (on the
+way out, with the frame built), stops there, and a cleared signal makes
+`illumos_sig_deliver()` return through `sigreturn` without the handler,
+putting back a one-shot handler that taking it reset. The fast trap
+(`int $0xd2`, a `SIGSEGV` that `illumos_trap()` emulates) never stops.
+
+`setcontext()` on a ucontext that is not one of our signal frames (libc
+replays a signal it held back in a critical section from its own copy)
+loads the registers and signal mask from it directly.
+
+Not done: stops for signals blocked or ignored when sent (illumos stops
+when they are taken), `PRSTEP`, `PCWATCH`, `PCAGENT`, `PCSFPREG`,
+`PCUNKILL` (accepted, no effect), `PR_FORK`; `usage`, `xmap`, `auxv`,
+`sigact`, `object/`, `pr_ttydev`.
 
 ## Adding a personality
 

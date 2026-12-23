@@ -27,8 +27,12 @@ extern const unsigned int illumos_nsysent;
 #define IL_PR_KLC	0x00400000
 #define IL_PR_ASYNC	0x00800000
 #define IL_PR_REQUESTED	1
+#define IL_PR_SIGNALLED	2
+#define IL_PR_FAULTED	6
 #define IL_PR_SYSENTRY	3
 #define IL_PR_SYSEXIT	4
+#define IL_PRCSIG	0x01
+#define IL_PRCFAULT	0x02
 #define IL_PRSTOP	0x10
 
 struct ilthr {
@@ -38,6 +42,12 @@ struct ilthr {
 	bool	sethold;		/* apply hold when going on */
 	s16	why, what;
 	u32	hold[4];
+	s16	cursig;			/* illumos number: the signal stopped
+					   for, or one PCSSIG set; 0 cleared */
+	s16	curflt;			/* the fault stopped for, 0 cleared */
+	kernel_siginfo_t info;		/* of cursig */
+	int	dropsig;		/* Linux number: cleared after it was
+					   taken; its handler is skipped */
 };
 
 struct ilctl {
@@ -52,6 +62,8 @@ struct ilctl {
 	u32			sysentry[16], sysexit[16];
 	u32			sigtrace[4], flttrace[4];
 	int			nwriters;	/* ctl files open for writing */
+	unsigned long		sigq;		/* bit sig-1: stop work queued */
+	unsigned long		sigdlv;		/* ... and the signal taken first */
 };
 
 struct ilctl *ilctl_find(struct task_struct *t);
@@ -67,6 +79,13 @@ int ilctl_run(struct ilctl *c, struct task_struct *only, unsigned long flags);
 void ilctl_lwp_state(struct ilctl *c, struct task_struct *t, int *flags,
 		     int *why, int *what);
 struct task_struct *ilctl_stopped_lwp(struct ilctl *c);
+int ilctl_lwp_sig(struct ilctl *c, struct task_struct *t, kernel_siginfo_t *info);
+int ilctl_set_sig(struct ilctl *c, struct task_struct *t, int isig,
+		  const kernel_siginfo_t *info);
+int ilctl_clear(struct ilctl *c, struct task_struct *t, bool sig);
+bool ilctl_drop_delivery(int lsig);
+int ilctl_sig_init(void);
+void ilctl_sig_exit(void);
 bool ilctl_is_stopped(struct ilctl *c, struct task_struct *t);
 int ilctl_set_hold(struct ilctl *c, struct task_struct *t, const u32 *hold);
 void ilctl_last_close(struct ilctl *c);
@@ -76,6 +95,8 @@ int illumos_sig_to_linux(int sig);
 int illumos_sig_from_linux(int sig);
 u64 illumos_sigset_to_linux(const u32 *set);
 void illumos_sigset_from_linux(u64 lset, u32 *set);
+void illumos_siginfo_fill(const kernel_siginfo_t *info, int lsig, void *out);
+bool illumos_is_fasttrap(unsigned long ip);
 long il_mmapobj(struct abi_ctx *ctx);
 /* socket.c */
 long il_so_socket(struct abi_ctx *ctx);

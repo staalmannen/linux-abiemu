@@ -4,7 +4,10 @@
  * illumos' own libc and libproc: PCSTOP and PCRUN, stops at a system
  * call's entry and exit (PCSENTRY, PCSEXIT), changing its result with
  * PCSREG, a sleeping process, run- and kill-on-last-close, one LWP
- * through lwpctl, and libproc's Pgrab and Prelease.
+ * through lwpctl, and libproc's Pgrab and Prelease.  Signal stops
+ * (PCSTRACE) with PCRUN, PRCSIG and PCSSIG; a breakpoint as a fault
+ * stop (PCSFAULT) cleared with PRCFAULT; the emulated fast trap stops
+ * for nothing.
  * Structures and numbers written out from illumos' procfs.h (amd64).
  */
 typedef unsigned long size_t;
@@ -31,6 +34,18 @@ enum { PCSTOP = 1, PCDSTOP, PCWSTOP, PCTWSTOP, PCRUN, PCCSIG, PCCFAULT,
 #define PR_SYSENTRY	3
 #define PR_SYSEXIT	4
 #define PS_STOP		2
+#define PR_SIGNALLED	2
+#define PR_FAULTED	6
+#define PRCSIG		1
+#define PRCFAULT	2
+#define SIGUSR1		16		/* illumos numbers */
+#define SIGUSR2		17
+#define SIGSEGV		11
+#define FLTBPT		3
+#define FLTACCESS	5
+#define FLTBOUNDS	6
+#define LW_CURSIG	12
+#define LW_INFO		16		/* siginfo_t: signo, code, errno, pad, pid */
 
 /* offsets in pstatus_t; pr_lwp (an lwpstatus_t) starts at 384 */
 #define ST_FLAGS	0
@@ -64,6 +79,8 @@ extern void *memset(void *, int, size_t);
 extern void *memcpy(void *, const void *, size_t);
 extern int pthread_create(pthread_t *, const void *, void *(*)(void *), void *);
 extern int _lwp_self(void);
+extern long long gethrtime(void);
+extern void (*signal(int, void (*)(int)))(int);
 extern struct ps_prochandle *Pgrab(pid_t, int, int *);
 extern int Pstate(struct ps_prochandle *);
 extern void Prelease(struct ps_prochandle *, int);
@@ -132,9 +149,38 @@ static int status(pid_t pid)
 #define LWPS(off)	(*(short *)(st + ST_LWP + (off)))
 #define LWPL(off)	(*(long *)(st + ST_LWP + (off)))
 
+/* System V signal(): the handler is reset when it runs, so set again */
+static void h1(int s) { shm[10]++; signal(SIGUSR1, h1); }
+static void h2(int s) { shm[11]++; signal(SIGUSR2, h2); }
+
+/* PCSTRACE, PCSFAULT: a set of illumos signals or faults, 1-based */
+static int ctl_set4(int fd, long code, int a, int b, int c)
+{
+	struct { long code; unsigned int set[4]; } m;
+	int n[3] = { a, b, c }, i;
+
+	memset(&m, 0, sizeof(m));
+	m.code = code;
+	for (i = 0; i < 3; i++)
+		if (n[i])
+			m.set[(n[i] - 1) / 32] |= 1U << ((n[i] - 1) % 32);
+	return write(fd, &m, sizeof(m)) == sizeof(m);
+}
+
 static void child_loop(void)
 {
+	signal(SIGUSR1, h1);
+	signal(SIGUSR2, h2);
 	for (;;) {
+		if (shm[5] == 1) {
+			shm[5] = 0;
+			__asm__ volatile("int3");
+			shm[6] = 1;		/* went on after the breakpoint */
+		}
+		if (shm[7]) {
+			gethrtime();
+			shm[8]++;
+		}
 		shm[1] = getpid();
 		if (shm[1] == 12345)
 			shm[4] = 1;	/* seen once: PCSREG worked */
@@ -207,6 +253,73 @@ int main(void)
 	ok("getpid() returned the changed value", shm[4] == 1);
 	usleep(50000);
 	ok("running again", shm[1] == a);
+
+	/* a signal stop; then the handler runs */
+	ok("PCSTRACE SIGUSR1", ctl_set4(fd, PCSTRACE, SIGUSR1, 0, 0));
+	kill(a, SIGUSR1);
+	ok("PCWSTOP", ctl1(fd, PCWSTOP));
+	ok("status: signalled, SIGUSR1, cursig, siginfo from us",
+	   status(a) && LWPS(LW_WHY) == PR_SIGNALLED &&
+	   LWPS(LW_WHAT) == SIGUSR1 && LWPS(LW_CURSIG) == SIGUSR1 &&
+	   LWPI(LW_INFO) == SIGUSR1 && LWPI(LW_INFO + 16) == getpid());
+	ok("the handler has not run yet", shm[10] == 0);
+	ok("PCRUN", ctl2(fd, PCRUN, 0));
+	for (err = 0; err < 50 && shm[10] != 1; err++)
+		usleep(10000);
+	ok("the handler ran", shm[10] == 1);
+
+	/* PRCSIG: the signal is dropped */
+	kill(a, SIGUSR1);
+	ok("stopped for it again", ctl1(fd, PCWSTOP) && status(a) &&
+	   LWPS(LW_WHY) == PR_SIGNALLED);
+	ok("PCRUN PRCSIG", ctl2(fd, PCRUN, PRCSIG));
+	c0 = shm[0];
+	usleep(150000);
+	ok("dropped: no handler, runs on", shm[10] == 1 && shm[0] != c0);
+
+	/* PCSSIG: SIGUSR2 instead */
+	kill(a, SIGUSR1);
+	ok("stopped for it a third time", ctl1(fd, PCWSTOP));
+	{
+		struct { long code; int si[64]; } m;
+
+		memset(&m, 0, sizeof(m));
+		m.code = PCSSIG;
+		m.si[0] = SIGUSR2;
+		ok("PCSSIG SIGUSR2", write(fd, &m, sizeof(m)) == sizeof(m));
+	}
+	ok("status: cursig SIGUSR2", status(a) && LWPS(LW_CURSIG) == SIGUSR2);
+	ok("PCRUN", ctl2(fd, PCRUN, 0));
+	for (err = 0; err < 50 && shm[11] != 1; err++)
+		usleep(10000);
+	ok("SIGUSR2's handler ran, not SIGUSR1's", shm[11] == 1 && shm[10] == 1);
+	ok("PCSTRACE none", ctl_set4(fd, PCSTRACE, 0, 0, 0));
+
+	/* a breakpoint: a fault stop, cleared, so no SIGTRAP */
+	ok("PCSFAULT FLTBPT", ctl_set4(fd, PCSFAULT, FLTBPT, 0, 0));
+	shm[5] = 1;
+	ok("PCWSTOP", ctl1(fd, PCWSTOP));
+	ok("status: faulted, FLTBPT", status(a) &&
+	   LWPS(LW_WHY) == PR_FAULTED && LWPS(LW_WHAT) == FLTBPT);
+	ok("PCRUN PRCFAULT", ctl2(fd, PCRUN, PRCFAULT));
+	for (err = 0; err < 50 && shm[6] != 1; err++)
+		usleep(10000);
+	ok("went on after the breakpoint, alive",
+	   shm[6] == 1 && waitpid(a, &wst, WNOHANG) == 0);
+
+	/* the fast trap (a SIGSEGV that is emulated) stops for nothing */
+	ok("PCSFAULT FLTBOUNDS FLTACCESS, PCSTRACE SIGSEGV",
+	   ctl_set4(fd, PCSFAULT, FLTBOUNDS, FLTACCESS, 0) &&
+	   ctl_set4(fd, PCSTRACE, SIGSEGV, 0, 0));
+	shm[7] = 1;
+	usleep(150000);
+	c0 = shm[8];
+	usleep(100000);
+	ok("gethrtime() in a loop: not stopped", shm[8] != c0 && status(a) &&
+	   !(LWPI(LW_FLAGS) & PR_STOPPED));
+	shm[7] = 0;
+	ok("tracing off", ctl_set4(fd, PCSFAULT, 0, 0, 0) &&
+	   ctl_set4(fd, PCSTRACE, 0, 0, 0));
 
 	/* run-on-last-close */
 	ok("PCSTOP, PCSET PR_RLC, close", ctl1(fd, PCSTOP) &&
