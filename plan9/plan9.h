@@ -93,6 +93,7 @@ void p9_dbg_exit(void);
 #define P9_SIGNOTE	(SIGRTMIN + 8)
 int p9_note_post(struct task_struct *t, const char *msg);
 void p9_note_exit(void);
+void p9_note_last(pid_t pid, char *buf);
 const char *p9_note_name(int lsig, char *buf, unsigned long addr,
 			 unsigned long pc);
 
@@ -157,6 +158,7 @@ int p9_union_init(void);
 void *p9_ksym(const char *name);
 void *p9_ksym_data(const char *name);
 rwlock_t *p9_tasklist(void);
+int p9_setpgid_call(pid_t pid, pid_t pgid);
 bool p9_proc_wait_fd(unsigned int fd);
 void p9_rfork_child(struct abi_ctx *parent, struct task_struct *child);
 void p9_rgroup_exit(void);

@@ -859,9 +859,12 @@ rwlock_t *p9_tasklist(void)
 	return p9_tasklist_lock;
 }
 
-static int p9_setpgid_call(pid_t pid)
+int p9_setpgid_call(pid_t pid, pid_t pgid)
 {
-	struct pt_regs r = { .di = pid, .si = pid };
+	struct pt_regs r = { .di = pid, .si = pgid };
+
+	if (!p9_setpgid)
+		p9_setpgid = p9_ksym("__x64_sys_setpgid");
 
 	return p9_setpgid ? p9_setpgid(&r) : -ENOSYS;
 }
@@ -887,7 +890,7 @@ static void p9_orphan(struct task_struct *child)
 void p9_rfork_child(struct abi_ctx *parent, struct task_struct *child)
 {
 	if (parent->priv[4] & P9_FORK_NOTEG)
-		p9_setpgid_call(task_tgid_vnr(child));
+		p9_setpgid_call(task_tgid_vnr(child), 0);
 	if (parent->priv[4] & P9_FORK_NOWAIT)
 		p9_orphan(child);
 	p9_rgroup_set(child, parent->priv[4] & P9_FORK_REND ? p9_rgroup_new() :
@@ -937,7 +940,7 @@ static long p9_sys_rfork(struct abi_ctx *ctx)
 				return err;
 		}
 		if (flags & RFNOTEG)
-			p9_setpgid_call(0);
+			p9_setpgid_call(0, 0);
 		if (flags & RFREND)
 			p9_rgroup_set(current, p9_rgroup_new(), GFP_KERNEL);
 		if (flags & (RFNAMEG | RFCNAMEG))
@@ -1046,8 +1049,14 @@ static long p9_await_post(struct abi_ctx *ctx, long ret)
 			else
 				msg[0] = 0;
 		} else {
-			snprintf(msg, sizeof(msg), "process %ld: %s", ret,
-				 p9_note_name(status & 0x7f, tmp, 0, 0));
+			const char *name = p9_note_name(status & 0x7f, tmp, 0, 0);
+
+			if ((status & 0x7f) == P9_SIGNOTE) {
+				strscpy(tmp, "note", sizeof(tmp));
+				p9_note_last(ret, tmp);
+				name = tmp;
+			}
+			snprintf(msg, sizeof(msg), "process %ld: %s", ret, name);
 		}
 	}
 	ut = ru.ru_utime.tv_sec * 1000 + ru.ru_utime.tv_usec / 1000;

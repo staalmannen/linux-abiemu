@@ -100,6 +100,20 @@ static const char *p9_note_pop(char *buf)
 	return buf;
 }
 
+/* the note that a process without a handler died of */
+void p9_note_last(pid_t pid, char *buf)
+{
+	struct p9noteq *q;
+
+	spin_lock(&p9_noteq_lock);
+	q = xa_load(&p9_noteqs, pid);
+	if (q && q->n > 0) {
+		strscpy(buf, q->msg[0], P9_ERRMAX);
+		q->n = 0;
+	}
+	spin_unlock(&p9_noteq_lock);
+}
+
 void p9_note_exit(void)
 {
 	struct p9noteq *q;

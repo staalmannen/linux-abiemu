@@ -20,6 +20,7 @@ extern struct { char prof[40]; u64 cyclefreq; vlong kc, pc; unsigned pid, clock;
 #define OTRUNC	16
 #define DMDIR	0x80000000UL
 #define RFPROC	(1 << 4)
+#define RFNOTEG	(1 << 3)
 #define RFFDG	(1 << 2)
 #define RFNAMEG	(1 << 0)
 #define NCONT	0
@@ -102,8 +103,8 @@ void notehandler(void *ureg, char *note)
 	p9sys(SYS(noted), NCONT);
 }
 
-/* open /proc/pid/note, to write */
-static int open_note(long pid)
+/* open /proc/pid/name */
+static int open_proc(long pid, const char *name, int mode)
 {
 	char path[40] = "/p9proc/", num[12];
 	int i = 8, j = 0;
@@ -113,10 +114,25 @@ static int open_note(long pid)
 	while (pid /= 10);
 	while (j > 0)
 		path[i++] = num[--j];
-	for (j = 0; "/note"[j]; j++)
-		path[i++] = "/note"[j];
+	path[i++] = '/';
+	for (j = 0; name[j]; j++)
+		path[i++] = name[j];
 	path[i] = 0;
-	return p9sys(SYS(open), path, OWRITE);
+	return p9sys(SYS(open), path, mode);
+}
+
+static long proc_io(long pid, const char *name, int mode, void *buf, long n)
+{
+	int fd = open_proc(pid, name, mode);
+
+	if (fd < 0)
+		return -1;
+	if (mode == OWRITE)
+		n = p9sys(SYS(pwrite), fd, buf, n, -1L);
+	else
+		n = p9sys(SYS(pread), fd, buf, n, -1L);
+	p9sys(SYS(close), fd);
+	return n;
 }
 
 int main(int argc, char **argv)
@@ -257,14 +273,38 @@ int main(int argc, char **argv)
 		      0 : "wrong note");
 	}
 	p9sys(SYS(sleep), 200L);
-	fd = open_note(pid);
+	fd = open_proc(pid, "note", OWRITE);
 	check(p9sys(SYS(pwrite), fd, "go: exit ", 9L, -1L) == 9, "write a note");
 	p9sys(SYS(close), fd);
 	p9sys(SYS(sleep), 200L);
-	check(open_note(pid) < 0, "no /proc entry once it has exited");
+	check(open_proc(pid, "note", OWRITE) < 0, "no /proc entry once it has exited");
 	n = p9sys(SYS(await), buf, sizeof(buf) - 1);
 	check(n > 0 && contains((char *)buf, n, "''"),
 	      "a note is delivered with its spaces");
+
+	/* note groups: join the child's, write to it, and go back */
+	pid = p9sys(SYS(rfork), RFPROC | RFFDG | RFNOTEG);
+	if (pid == 0) {
+		p9sys(SYS(notify), 0L);
+		p9sys(SYS(sleep), 5000L);
+		p9sys(SYS(exits), "nobody wrote");
+	}
+	{
+		char old[16], new[16];
+		long me = _tos->pid;
+
+		p9sys(SYS(rfork), RFNOTEG);	/* one that we can go back to */
+		check(proc_io(me, "noteid", OREAD, old, 12) == 12 &&
+		      proc_io(pid, "noteid", OREAD, new, 12) == 12, "read noteid");
+		n = proc_io(me, "noteid", OWRITE, new, 12);
+		check(n == 12, "join a note group");
+		/* else it would go to whoever runs this test */
+		check(n == 12 && proc_io(me, "notepg", OWRITE, "go: away", 8) == 8,
+		      "write notepg, and live");
+		check(proc_io(me, "noteid", OWRITE, old, 12) == 12, "go back");
+	}
+	n = p9sys(SYS(await), buf, sizeof(buf) - 1);
+	check(n > 0 && contains((char *)buf, n, ": go: away"), "the group got the note");
 
 	/* the words for a fault, and who died of it */
 	pid = p9sys(SYS(rfork), RFPROC | RFFDG);

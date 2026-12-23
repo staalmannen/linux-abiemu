@@ -133,9 +133,12 @@ program's handler, or kills it as before.
   them up, because Linux only passes an exit code. They read
   `prog pid: message`, as Plan 9's do. A process that dies of a signal
   without a note handler leaves only the signal's number, so its message
-  begins with `process pid:` and has no address.
+  begins with `process pid:` and a fault has no address.
 * `/proc` leaves out a process that has exited and not been waited for;
   Plan 9 keeps only its message.
+* A process joins a note group by writing its number to `noteid`
+  (`setpgid`; only for itself or a child, as on Linux). A note written to
+  `notepg` goes to the whole group except the writer.
 * `rfork` maps to `clone`/`unshare` (`RFNAMEG` = `CLONE_NEWNS`,
   shared fd table unless `RFFDG`). A note group is a process group:
   `RFNOTEG` calls `setpgid` inside the kernel, for a new process from the
