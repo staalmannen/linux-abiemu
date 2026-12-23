@@ -102,6 +102,23 @@ void notehandler(void *ureg, char *note)
 	p9sys(SYS(noted), NCONT);
 }
 
+/* open /proc/pid/note, to write */
+static int open_note(long pid)
+{
+	char path[40] = "/p9proc/", num[12];
+	int i = 8, j = 0;
+
+	do
+		num[j++] = '0' + pid % 10;
+	while (pid /= 10);
+	while (j > 0)
+		path[i++] = num[--j];
+	for (j = 0; "/note"[j]; j++)
+		path[i++] = "/note"[j];
+	path[i] = 0;
+	return p9sys(SYS(open), path, OWRITE);
+}
+
 int main(int argc, char **argv)
 {
 	static uchar buf[8192];
@@ -240,23 +257,11 @@ int main(int argc, char **argv)
 		      0 : "wrong note");
 	}
 	p9sys(SYS(sleep), 200L);
-	{
-		char path[40] = "/p9proc/", num[12];
-		int i = 8, j = 0;
-		long v = pid;
-
-		do
-			num[j++] = '0' + v % 10;
-		while (v /= 10);
-		while (j > 0)
-			path[i++] = num[--j];
-		for (j = 0; "/note"[j]; j++)
-			path[i++] = "/note"[j];
-		path[i] = 0;
-		fd = p9sys(SYS(open), path, OWRITE);
-	}
+	fd = open_note(pid);
 	check(p9sys(SYS(pwrite), fd, "go: exit ", 9L, -1L) == 9, "write a note");
 	p9sys(SYS(close), fd);
+	p9sys(SYS(sleep), 200L);
+	check(open_note(pid) < 0, "no /proc entry once it has exited");
 	n = p9sys(SYS(await), buf, sizeof(buf) - 1);
 	check(n > 0 && contains((char *)buf, n, "''"),
 	      "a note is delivered with its spaces");
