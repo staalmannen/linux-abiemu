@@ -62,9 +62,18 @@ plan9)
 	usage ;;
 esac
 
+# Several sessions may start at once: one at a time through the set-up,
+# where there is flock(1), and what another has just mounted is fine.
+exec 9<"$ROOT"
+flock 9 2>/dev/null || true
+mountonce() {	# dir type source
+	mounted "$1" || mount -t "$2" "$3" "$1" 2>/dev/null ||
+		mounted "$1" || mount -t "$2" "$3" "$1"
+}
+
 mkdir -p "$ROOT/dev" "$ROOT/tmp"
-mounted "$ROOT/dev" || mount -t devtmpfs devtmpfs "$ROOT/dev"
-mounted "$ROOT/tmp" || mount -t tmpfs tmpfs "$ROOT/tmp"
+mountonce "$ROOT/dev" devtmpfs devtmpfs
+mountonce "$ROOT/tmp" tmpfs tmpfs
 chmod 1777 "$ROOT/tmp"
 
 # two sessions may start at once: a link the other one just made is as good
@@ -74,13 +83,13 @@ link() {
 if [ "$OS" = plan9 ]; then
 	# the kernel devices of a Plan 9 terminal
 	mkdir -p "$ROOT/net" "$ROOT/env" "$ROOT/dev/draw"
-	mounted "$ROOT/net" || mount -t p9net none "$ROOT/net"
-	mounted "$ROOT/env" || mount -t p9env env "$ROOT/env"
-	mounted "$ROOT/dev/draw" || mount -t p9draw none "$ROOT/dev/draw"
+	mountonce "$ROOT/net" p9net none
+	mountonce "$ROOT/env" p9env env
+	mountonce "$ROOT/dev/draw" p9draw none
 	mkdir -p "$ROOT/srv"
-	mounted "$ROOT/srv" || mount -t p9srv none "$ROOT/srv"
+	mountonce "$ROOT/srv" p9srv none
 	mkdir -p "$ROOT/proc"
-	mounted "$ROOT/proc" || mount -t p9proc none "$ROOT/proc"
+	mountonce "$ROOT/proc" p9proc none
 	link p9mouse "$ROOT/dev/mouse"
 	link p9cursor "$ROOT/dev/cursor"
 	# /dev/cons: our terminal, or the console if we have none.  /dev
@@ -128,15 +137,17 @@ if [ "$OS" = plan9 ]; then
 	# what it mounts goes when it ends, and servers are shared
 	# through /srv
 	if command -v unshare >/dev/null 2>&1; then
+		exec 9<&-
 		exec unshare -m --propagation private chroot "$ROOT" "$@"
 	fi
 else
 	if [ "$OS" = illumos ]; then
 		# illumos' binary /proc (psinfo, status, map, as, ...)
 		mkdir -p "$ROOT/proc"
-		mounted "$ROOT/proc" || mount -t ilproc none "$ROOT/proc"
+		mountonce "$ROOT/proc" ilproc none
 	fi
 	[ $# -gt 0 ] || set -- /bin/sh
 fi
 
+exec 9<&-
 exec chroot "$ROOT" "$@"
