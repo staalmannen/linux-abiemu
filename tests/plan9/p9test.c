@@ -228,7 +228,7 @@ int main(int argc, char **argv)
 	}
 	n = p9sys(SYS(await), buf, sizeof(buf) - 1);
 	buf[n > 0 ? n : 0] = 0;
-	check(n > 0 && contains((char *)buf, n, "'child failed politely'"),
+	check(n > 0 && contains((char *)buf, n, ": child failed politely'"),
 	      "await returns the exits() message");
 
 	/* exec */
@@ -240,7 +240,7 @@ int main(int argc, char **argv)
 		p9sys(SYS(exits), "exec failed");
 	}
 	n = p9sys(SYS(await), buf, sizeof(buf) - 1);
-	check(n > 0 && contains((char *)buf, n, "'from exec'"), "exec of an a.out");
+	check(n > 0 && contains((char *)buf, n, ": from exec'"), "exec of an a.out");
 
 	/* notes */
 	check(p9sys(SYS(notify), notetramp) == 0, "notify");
@@ -265,6 +265,24 @@ int main(int argc, char **argv)
 	n = p9sys(SYS(await), buf, sizeof(buf) - 1);
 	check(n > 0 && contains((char *)buf, n, "''"),
 	      "a note is delivered with its spaces");
+
+	/* the words for a fault, and who died of it */
+	pid = p9sys(SYS(rfork), RFPROC | RFFDG);
+	if (pid == 0) {
+		p9sys(SYS(notify), 0L);
+		*(volatile int *)8 = 1;
+	}
+	n = p9sys(SYS(await), buf, sizeof(buf) - 1);
+	check(n > 0 && contains((char *)buf, n, ": sys: trap: fault"),
+	      "exit message of a fault");
+	pid = p9sys(SYS(rfork), RFPROC | RFFDG);
+	if (pid == 0) {
+		p9sys(SYS(notify), 0L);
+		__asm__ volatile("divl %0" : : "r"(0) : "eax", "edx");
+	}
+	n = p9sys(SYS(await), buf, sizeof(buf) - 1);
+	check(n > 0 && contains((char *)buf, n, ": sys: trap: divide error"),
+	      "exit message of a division by 0");
 
 	/* time */
 	{

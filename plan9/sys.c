@@ -996,7 +996,7 @@ long p9_sys_exits(struct abi_ctx *ctx)
 		msg[n] = 0;
 	}
 	if (n)
-		p9_exitmsg_put(task_tgid_vnr(current), msg);
+		p9_exitmsg_put(msg);
 	return abi_native1(ctx, __NR_exit_group, n ? 1 : 0);
 }
 
@@ -1041,12 +1041,13 @@ static long p9_await_post(struct abi_ctx *ctx, long ret)
 			int code = (status >> 8) & 0xff;
 
 			if (code)
-				snprintf(msg, sizeof(msg), "exit %d", code);
+				snprintf(msg, sizeof(msg), "process %ld: exit %d",
+					 ret, code);
 			else
 				msg[0] = 0;
 		} else {
-			strscpy(msg, p9_note_name(status & 0x7f, tmp, 0, 0),
-				sizeof(msg));
+			snprintf(msg, sizeof(msg), "process %ld: %s", ret,
+				 p9_note_name(status & 0x7f, tmp, 0, 0));
 		}
 	}
 	ut = ru.ru_utime.tv_sec * 1000 + ru.ru_utime.tv_usec / 1000;
