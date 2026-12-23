@@ -443,7 +443,9 @@ static long il_put_stat(const struct kstat *k, void __user *u)
 	st.st_ctim = (struct __kernel_timespec){ k->ctime.tv_sec, k->ctime.tv_nsec };
 	st.st_blksize = k->blksize;
 	st.st_blocks = k->blocks;
-	strscpy(st.st_fstype, "zfs", sizeof(st.st_fstype));
+	strscpy(st.st_fstype, illumos_is_proc_dev(k->dev) ? "proc" :
+		illumos_is_door_dev(k->dev) ? "doorfs" : "zfs",
+		sizeof(st.st_fstype));
 	return copy_to_user(u, &st, sizeof(st)) ? -EFAULT : 0;
 }
 

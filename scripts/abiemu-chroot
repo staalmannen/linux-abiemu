@@ -104,6 +104,11 @@ if [ "$OS" = plan9 ]; then
 		exec unshare -m --propagation private chroot "$ROOT" "$@"
 	fi
 else
+	if [ "$OS" = illumos ]; then
+		# illumos' binary /proc (psinfo, status, map, as, ...)
+		mkdir -p "$ROOT/proc"
+		mounted "$ROOT/proc" || mount -t ilproc none "$ROOT/proc"
+	fi
 	[ $# -gt 0 ] || set -- /bin/sh
 fi
 

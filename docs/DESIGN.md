@@ -483,6 +483,25 @@ global zone with every privilege.
 Not done: unreferenced notifications (`door_unref` waits forever);
 cancelling the server thread when its caller gives up.
 
+## illumos /proc
+
+illumos' `/proc` is binary, so it is a filesystem of its own,
+`illumos/procfs.c` (`ilproc`), which `abiemu-chroot` mounts at `/proc` in
+an illumos root. The structures (`psinfo_t` 416 bytes, `pstatus_t` 1680,
+`lwpsinfo_t` 128, `lwpstatus_t` 1296, `prmap_t` 104) are written out with
+`static_assert`s on their sizes and key offsets, taken from the illumos
+sysroot headers. Files are generated when opened. `as` reads and writes
+the address space with `access_process_vm` at offsets that are addresses.
+`path/` and `fd/` entries, `cwd` and `root` are symlinks to the paths
+(so `fd/N` of a socket or pipe cannot be opened, unlike illumos). LWP ids
+are the module's: 1 for the main thread, the Linux thread id for the
+others. Registers in `lwpstatus` come from the thread's saved user
+registers, in the `ucontext` order. There is one superblock, so `stat`
+can report `st_fstype` `"proc"` for it, which libproc checks.
+
+Not done: `ctl`/`lwpctl` (stop, run, trace, the agent LWP), `usage`,
+`xmap`, `auxv`, `sigact`, `object/`, `pr_ttydev`.
+
 ## Adding a personality
 
 1. Generate `syscall_nr.h` with `scripts/gen-syscall-nr.py`.

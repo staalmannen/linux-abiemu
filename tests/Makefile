@@ -49,7 +49,7 @@ run-bsdnet:
 XL_PROGS = xlink/pthreads-freebsd xlink/kqueue-freebsd xlink/pshared-freebsd \
 	xlink/robust-freebsd \
 	xlink/pthreads-netbsd xlink/pshared-netbsd xlink/pthreads-illumos \
-	xlink/sockets-illumos xlink/doors-illumos
+	xlink/sockets-illumos xlink/doors-illumos xlink/procfs-illumos
 run-threads:
 	@$(MAKE) -s -C xlink
 	@if [ -n "$$(ls $(XL_PROGS) 2>/dev/null)" ]; then \

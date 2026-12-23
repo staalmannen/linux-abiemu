@@ -284,15 +284,23 @@ static int __init abi_illumos_init(void)
 	err = illumos_door_init();
 	if (err)
 		return err;
-	err = abi_register_personality(&illumos_personality);
-	if (err)
+	err = illumos_proc_init();
+	if (err) {
 		illumos_door_exit();
+		return err;
+	}
+	err = abi_register_personality(&illumos_personality);
+	if (err) {
+		illumos_proc_exit();
+		illumos_door_exit();
+	}
 	return err;
 }
 
 static void __exit abi_illumos_exit(void)
 {
 	abi_unregister_personality(&illumos_personality);
+	illumos_proc_exit();
 	illumos_door_exit();
 }
 

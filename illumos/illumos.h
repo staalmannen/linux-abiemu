@@ -39,6 +39,10 @@ long il_so_getpeername(struct abi_ctx *ctx);
 long il_so_getsockname(struct abi_ctx *ctx);
 long il_so_getsockopt(struct abi_ctx *ctx);
 long il_so_setsockopt(struct abi_ctx *ctx);
+/* procfs.c */
+int illumos_proc_init(void);
+void illumos_proc_exit(void);
+bool illumos_is_proc_dev(dev_t dev);
 /* priv.c */
 long il_privsys(struct abi_ctx *ctx);
 long il_zone(struct abi_ctx *ctx);

@@ -5,13 +5,17 @@ ip link set lo up 2>/dev/null || ifconfig lo 127.0.0.1 up 2>/dev/null
 for os in freebsd netbsd illumos; do
 	R=/roots/$os
 	mounted=
-	for prog in pthreads sockets kqueue pshared robust doors; do
+	for prog in pthreads sockets kqueue pshared robust doors procfs; do
 		[ -e /t/$prog-$os ] || continue
 		if [ -z "$mounted" ]; then
 			mount -t devtmpfs dev $R/dev; mkdir -p $R/tmp; mounted=1
+			if [ $os = illumos ]; then
+				mkdir -p $R/proc; mount -t ilproc none $R/proc
+			fi
 		fi
 		cp /t/$prog-$os $R/tmp/$prog; chmod +x $R/tmp/$prog
-		timeout 60 chroot $R /tmp/$prog > /tmp/out 2>&1
+		args=; [ $prog = procfs ] && args=arg1
+		timeout 60 chroot $R /tmp/$prog $args > /tmp/out 2>&1
 		cat /tmp/out
 		grep -q "RESULT $prog: PASS" /tmp/out &&
 			echo "RESULT $prog-$os: PASS" || echo "RESULT $prog-$os: FAIL"

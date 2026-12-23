@@ -16,7 +16,7 @@ patches**. The old tree is kept in `legacy/` for reference.
 | `abi_freebsd.ko`  | FreeBSD/amd64 ELF                      | FreeBSD 14.3 base system: `sh`, `ls`, `cp`, `dd`, `fetch`, `bsdtar`, `pwait`; libthr, kqueue |
 | `abi_netbsd.ko`   | NetBSD/amd64 ELF                       | NetBSD 10.1 base system: `sh`, `ls`, `df`, `httpd`, `ftp`, `nc`, `xz -T2`, `tail -F`; libpthread, kqueue |
 | `abi_openbsd.ko`  | OpenBSD/amd64 ELF                      | raw system call test programs (incl. sockets, threads, kqueue) |
-| `abi_illumos.ko`  | illumos/amd64 ELF (OmniOS, SmartOS…)   | the real `ld.so.1`, `libc` and `libsocket`: pthreads, TCP/UDP/IPv6, fd passing, doors; raw system call tests |
+| `abi_illumos.ko`  | illumos/amd64 ELF (OmniOS, SmartOS…)   | the real `ld.so.1`, `libc`, `libsocket` and `libproc`: pthreads, TCP/UDP/IPv6, fd passing, doors, `/proc`; raw system call tests |
 | `abi_plan9.ko`    | Plan 9 (9front) amd64 a.out            | 9front's own `rc`, coreutils, `mk`, `ramfs`, `ps`, `kill`, `ns`, `clock`, `colors`, `acme` (typing works) |
 | `abi_p9net.ko`    | Plan 9 `/net` (`cs`, `tcp`, `udp`)     | dial/announce/listen from a Plan 9 a.out      |
 | `abi_p9draw.ko`   | Plan 9 `/dev/draw`, `/dev/mouse`, `/dev/cursor`, keyboard `/dev/cons` | draw(3) protocol, output on the Linux frame buffer |
@@ -258,8 +258,8 @@ Each suite boots the kernel in QEMU with a busybox initramfs:
   NetBSD's libpthread and illumos' libc, a sockets test linked
   against illumos' libsocket, and a kqueue test linked against FreeBSD's
   libc, a process-shared objects test for FreeBSD and NetBSD, a
-  robust mutex test for FreeBSD, and a doors test linked against
-  illumos' libc (`tests/xlink`).
+  robust mutex test for FreeBSD, and doors and `/proc` tests linked
+  against illumos' libc and libproc (`tests/xlink`).
 
 ## Status and limitations
 
@@ -301,7 +301,11 @@ Working (tested):
   `door_revoke`, `door_bind`, `door_setparam`, and `fattach`/`fdetach`
   (`stat` shows `S_IFDOOR`). `privsys` and `zone` answer as much as libc's
   `ucred_*` and `priv_*` need (the global zone; root holds every
-  privilege, others the basic set).
+  privilege, others the basic set). A binary `/proc` (`ilproc`, mounted
+  by `abiemu-chroot`): `psinfo`, `status`, `cred`, `map`, `as`,
+  `lpsinfo`/`lstatus`, `lwp/N/lwpsinfo`/`lwpstatus`, `path/` and `fd/`
+  links, `cwd`, `root`, `self`; libproc's `Pgrab` (read-only),
+  `proc_arg_psinfo` and `proc_get_cred` work on it.
 * Plan 9: the a.out loader and `_tos`, all file system calls with
   Plan 9 `Dir` records, 32 bit `int`/`long` arguments, `rfork` (name
   spaces, fd groups, and `RFMEM` with shared data and private stacks, as
@@ -333,7 +337,9 @@ Working (tested):
 * `/proc/N/wait`, as `aux/listen1 -p` and APE's `wait4(WNOHANG)` use it.
 
 Not done yet (roughly in order of importance):
-* illumos: `/proc`, door unreferenced notifications (`DOOR_UNREF`),
+* illumos: `/proc` control (`ctl`, `lwpctl`: stopping, tracing, so no
+  `truss` or writable `Pgrab`), `usage`, `xmap`, `auxv`, `object/`; door
+  unreferenced notifications (`DOOR_UNREF`),
   setting privileges (accepted, no effect), event ports, `lwp_sema_*` and `lwp_rwlock`
   (process-shared semaphores and rwlocks), `lwp_suspend` of a running
   LWP; untested beyond libc (no illumos commands to try).
