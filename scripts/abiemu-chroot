@@ -62,46 +62,59 @@ plan9)
 	usage ;;
 esac
 
+# Several sessions may start at once: one at a time through the set-up,
+# where there is flock(1), and what another has just mounted is fine.
+exec 9<"$ROOT"
+flock 9 2>/dev/null || true
+mountonce() {	# dir type source
+	mounted "$1" || mount -t "$2" "$3" "$1" 2>/dev/null ||
+		mounted "$1" || mount -t "$2" "$3" "$1"
+}
+
 mkdir -p "$ROOT/dev" "$ROOT/tmp"
-mounted "$ROOT/dev" || mount -t devtmpfs devtmpfs "$ROOT/dev"
-mounted "$ROOT/tmp" || mount -t tmpfs tmpfs "$ROOT/tmp"
+mountonce "$ROOT/dev" devtmpfs devtmpfs
+mountonce "$ROOT/tmp" tmpfs tmpfs
 chmod 1777 "$ROOT/tmp"
 
+# two sessions may start at once: a link the other one just made is as good
+link() {
+	ln -sf "$1" "$2" 2>/dev/null || [ -L "$2" ] || ln -sf "$1" "$2"
+}
 if [ "$OS" = plan9 ]; then
 	# the kernel devices of a Plan 9 terminal
 	mkdir -p "$ROOT/net" "$ROOT/env" "$ROOT/dev/draw"
-	mounted "$ROOT/net" || mount -t p9net none "$ROOT/net"
-	mounted "$ROOT/env" || mount -t tmpfs env "$ROOT/env"
-	mounted "$ROOT/dev/draw" || mount -t p9draw none "$ROOT/dev/draw"
+	mountonce "$ROOT/net" p9net none
+	mountonce "$ROOT/env" p9env env
+	mountonce "$ROOT/dev/draw" p9draw none
 	mkdir -p "$ROOT/srv"
-	mounted "$ROOT/srv" || mount -t p9srv none "$ROOT/srv"
+	mountonce "$ROOT/srv" p9srv none
 	mkdir -p "$ROOT/proc"
-	mounted "$ROOT/proc" || mount -t p9proc none "$ROOT/proc"
+	mountonce "$ROOT/proc" p9proc none
 	# #σ, global mount points: the shares, and their control tree (#σc)
 	mkdir -p "$ROOT/shr" "$ROOT/dev/p9shr"
-	mounted "$ROOT/shr" || mount -t p9shr none "$ROOT/shr"
-	mounted "$ROOT/dev/p9shr" || mount -t p9shrctl none "$ROOT/dev/p9shr"
-	ln -sf p9mouse "$ROOT/dev/mouse"
-	ln -sf p9cursor "$ROOT/dev/cursor"
+	mountonce "$ROOT/shr" p9shr none
+	mountonce "$ROOT/dev/p9shr" p9shrctl none
+	link p9mouse "$ROOT/dev/mouse"
+	link p9cursor "$ROOT/dev/cursor"
 	# /dev/cons: our terminal, or the console if we have none.  /dev
 	# is shared, so each session sets it for itself (programs that
 	# already opened it keep what they have).
 	if [ -n "$GRAPHICS" ]; then
-		ln -sf p9cons "$ROOT/dev/cons"
+		link p9cons "$ROOT/dev/cons"
 	elif [ ! -e "$ROOT/dev/cons" ] || [ -L "$ROOT/dev/cons" ]; then
 		if (: </dev/tty) 2>/dev/null; then
-			ln -sf tty "$ROOT/dev/cons"
+			link tty "$ROOT/dev/cons"
 		else
 			# a node of its own: a Plan 9 bind over /dev/cons
 			# lands on the symlink's target, and #c/cons is
 			# /dev/console, which must stay the console
 			[ -c "$ROOT/dev/p9console" ] ||
 				mknod -m 600 "$ROOT/dev/p9console" c 5 1
-			ln -sf p9console "$ROOT/dev/cons"
+			link p9console "$ROOT/dev/cons"
 		fi
 	fi
 	for f in bintime time pid ppid user hostowner sysname cputime osversion consctl caphash capuse drivers; do
-		ln -sf p9$f "$ROOT/dev/$f"
+		link p9$f "$ROOT/dev/$f"
 	done
 	# rc variables: the value, list elements NUL separated, no newline
 	u=${P9USER:-glenda}
@@ -128,15 +141,17 @@ if [ "$OS" = plan9 ]; then
 	# what it mounts goes when it ends, and servers are shared
 	# through /srv
 	if command -v unshare >/dev/null 2>&1; then
+		exec 9<&-
 		exec unshare -m --propagation private chroot "$ROOT" "$@"
 	fi
 else
 	if [ "$OS" = illumos ]; then
 		# illumos' binary /proc (psinfo, status, map, as, ...)
 		mkdir -p "$ROOT/proc"
-		mounted "$ROOT/proc" || mount -t ilproc none "$ROOT/proc"
+		mountonce "$ROOT/proc" ilproc none
 	fi
 	[ $# -gt 0 ] || set -- /bin/sh
 fi
 
+exec 9<&-
 exec chroot "$ROOT" "$@"

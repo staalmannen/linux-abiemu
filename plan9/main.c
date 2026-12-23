@@ -258,6 +258,8 @@ static void p9_fork_task(struct abi_ctx *parent, struct task_struct *child)
 	p9_mlock_fork(child);
 	p9_user_fork(child);
 	p9_rfork_child(parent, child);
+	p9_env_fork(child, (void *)parent->priv[3]);
+	parent->priv[3] = 0;	/* the child has it now */
 }
 
 /*
@@ -394,6 +396,7 @@ static void p9_exec_setup(struct pt_regs *regs)
 	put_user(pid, (u32 __user *)(P9_TOS + P9_TOS_PID));
 	regs->ax = P9_TOS;
 	regs->bx = regs->cx = regs->dx = regs->si = regs->di = regs->bp = 0;
+	p9_env_exec();
 	p9_dbg_exec();		/* "hang": stop before the first instruction */
 }
 
@@ -424,9 +427,12 @@ static int __init abi_plan9_init(void)
 	err = p9_srv_init();
 	if (err)
 		goto err_cons;
-	err = p9_proc_init();
+	err = p9_env_init();
 	if (err)
 		goto err_srv;
+	err = p9_proc_init();
+	if (err)
+		goto err_env;
 	err = p9_union_init();
 	if (err)
 		goto err_procfs;
@@ -444,6 +450,8 @@ err_union:
 	p9_union_exit();
 err_procfs:
 	p9_proc_exit();
+err_env:
+	p9_env_exit();
 err_srv:
 	p9_srv_exit();
 err_cons:
@@ -458,6 +466,7 @@ static void __exit abi_plan9_exit(void)
 	p9_shr_exit();
 	p9_union_exit();
 	p9_proc_exit();
+	p9_env_exit();
 	p9_srv_exit();
 	p9_devcons_exit();
 	p9_exitmsg_flush();

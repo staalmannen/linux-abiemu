@@ -94,14 +94,14 @@ static unsigned int p9_omode(unsigned long mode)
 	return f;
 }
 
-/* is @path the dup device's directory, /fd? */
+/* is @path the dup device's directory, /fd, wherever it is bound? */
 bool p9_is_fd_dir(const struct path *path)
 {
 	struct path fdd;
 	bool ret = false;
 
 	if (!kern_path("/fd", LOOKUP_FOLLOW, &fdd)) {
-		ret = path_equal(path, &fdd);
+		ret = path->dentry == fdd.dentry;
 		path_put(&fdd);
 	}
 	return ret;
@@ -204,6 +204,57 @@ static long p9_fdctl_open(unsigned int fd, bool cexec)
 	return ret;
 }
 
+/*
+ * Plan 9 lets the file of a running program be replaced (mk install over
+ * the grep that a pipeline is just using); Linux says ETXTBSY.  If @uname
+ * is such a file take the name away, so that the native open makes a new
+ * file; the program keeps the old one.  Returns the mode for the new
+ * file, or 0 if there was nothing to do.
+ */
+static umode_t p9_unbusy(const char __user *uname)
+{
+	struct dentry *parent;
+	struct inode *inode, *dir;
+	struct path path;
+	umode_t mode = 0;
+
+	if (user_path_at(AT_FDCWD, uname, LOOKUP_FOLLOW, &path))
+		return 0;
+	inode = d_inode(path.dentry);
+	if (!S_ISREG(inode->i_mode) ||
+	    atomic_read(&inode->i_writecount) >= 0 ||
+	    inode_permission(mnt_idmap(path.mnt), inode, MAY_WRITE) ||
+	    mnt_want_write(path.mnt))
+		goto out;
+	parent = dget_parent(path.dentry);
+	dir = d_inode(parent);
+	inode_lock_nested(dir, I_MUTEX_PARENT);
+	if (path.dentry->d_parent == parent && !d_unhashed(path.dentry) &&
+	    !inode_permission(mnt_idmap(path.mnt), dir, MAY_WRITE | MAY_EXEC) &&
+	    !vfs_unlink(mnt_idmap(path.mnt), dir, path.dentry, NULL))
+		mode = inode->i_mode & 0777;
+	inode_unlock(dir);
+	dput(parent);
+	mnt_drop_write(path.mnt);
+out:
+	path_put(&path);
+	return mode;
+}
+
+/* open for writing with truncation */
+static long p9_open_trunc(struct abi_ctx *ctx, unsigned int flags,
+			  unsigned long perm)
+{
+	umode_t mode = p9_unbusy((const char __user *)ctx->args[0]);
+
+	if (mode) {
+		flags |= O_CREAT;
+		perm = mode;
+	}
+	return abi_native4(ctx, __NR_openat, AT_FDCWD, ctx->args[0], flags,
+			   perm);
+}
+
 /* open(char *name, int mode) */
 static long p9_sys_open(struct abi_ctx *ctx)
 {
@@ -239,6 +290,9 @@ static long p9_sys_open(struct abi_ctx *ctx)
 			return fd;
 	}
 
+	if (ctx->args[1] & P9_OTRUNC)
+		return p9_open_trunc(ctx, p9_omode(ctx->args[1]) | O_LARGEFILE,
+				     0);
 	return abi_native4(ctx, __NR_openat, AT_FDCWD, ctx->args[0],
 			   p9_omode(ctx->args[1]) | O_LARGEFILE, 0);
 }
@@ -247,6 +301,14 @@ static long p9_sys_open(struct abi_ctx *ctx)
 static long p9_sys_create(struct abi_ctx *ctx)
 {
 	unsigned long perm = ctx->args[2];
+	unsigned int fd;
+
+	/* of a file that exists, create is an open: rc's >/fd/1 */
+	if (!(perm & P9_DMDIR) &&
+	    p9_fd_name((const char __user *)ctx->args[0], &fd))
+		return abi_native3(ctx, __NR_fcntl, fd,
+				   (ctx->args[1] & P9_OCEXEC) ? F_DUPFD_CLOEXEC :
+								F_DUPFD, 0);
 
 	if (perm & P9_DMDIR) {
 		struct dentry *dentry;
@@ -271,9 +333,8 @@ static long p9_sys_create(struct abi_ctx *ctx)
 				   O_RDONLY | O_DIRECTORY |
 				   (ctx->args[1] & P9_OCEXEC ? O_CLOEXEC : 0), 0);
 	}
-	return abi_native4(ctx, __NR_openat, AT_FDCWD, ctx->args[0],
-			   p9_omode(ctx->args[1]) | O_CREAT | O_TRUNC |
-			   O_LARGEFILE, perm & 0777);
+	return p9_open_trunc(ctx, p9_omode(ctx->args[1]) | O_CREAT | O_TRUNC |
+			     O_LARGEFILE, perm & 0777);
 }
 
 /* remove(char *name) */
@@ -472,6 +533,7 @@ static long p9_sys_pipe(struct abi_ctx *ctx)
 static long p9_sys_fd2path(struct abi_ctx *ctx)
 {
 	struct file *file = fget_raw(ctx->args[0]);
+	const char *pipe;
 	char *buf, *p;
 	long ret;
 
@@ -482,8 +544,14 @@ static long p9_sys_fd2path(struct abi_ctx *ctx)
 		fput(file);
 		return -ENOMEM;
 	}
-	p = d_path(&file->f_path, buf, PATH_MAX);
-	if (!IS_ERR(p))
+	pipe = p9_pipe_name(&file->f_path, NULL);
+	if (pipe) {
+		snprintf(buf, PATH_MAX, "#|/%s", pipe);
+		p = buf;
+	} else {
+		p = d_path(&file->f_path, buf, PATH_MAX);
+	}
+	if (!pipe && !IS_ERR(p))
 		p = p9_union_name(&file->f_path, p, buf, PATH_MAX);
 	fput(file);
 	if (IS_ERR(p))
@@ -576,9 +644,51 @@ static long p9_sys_bind(struct abi_ctx *ctx)
  * mount(int fd, int afd, char *old, int flag, char *aname): attach the
  * 9P server on fd, using the Linux 9P client.
  */
+typedef long (*p9_native_t)(const struct pt_regs *);
+
+static long p9_umount_call(unsigned long where)
+{
+	p9_native_t umount = p9_ksym("__x64_sys_umount");
+	struct pt_regs r = { .di = where, .si = MNT_DETACH };
+
+	return umount ? umount(&r) : -ENOSYS;
+}
+
+/* MBEFORE, MAFTER: a union over the server and what it was mounted on */
+static long p9_mount_union(struct abi_ctx *ctx)
+{
+	p9_native_t mount = p9_ksym("__x64_sys_mount");
+	char __user *ufs = abi_gap_str(ctx, "p9union"), *uopts;
+	struct pt_regs r = { .di = (unsigned long)ufs, .si = ctx->args[2],
+			     .dx = (unsigned long)ufs };
+	char opts[24];
+	int id;
+
+	if (!mount || !ufs)
+		return 0;		/* it replaces, as it did */
+	id = p9_union_prepare(NULL, (const char __user *)ctx->args[2],
+			      (ctx->args[3] & P9_MORDER) == P9_MBEFORE,
+			      ctx->args[3] & P9_MCREATE);
+	if (id == -ENOTDIR || id == -EOPNOTSUPP)
+		return 0;
+	if (id < 0)
+		return id;
+	snprintf(opts, sizeof(opts), "id=%d", id);
+	uopts = abi_gap_str(ctx, opts);
+	if (!uopts)
+		return -EFAULT;
+	r.r8 = (unsigned long)uopts;
+	return mount(&r);
+}
+
 static long p9_mount_post(struct abi_ctx *ctx, long ret)
 {
 	close_fd(ctx->priv[0]);		/* the 9P client has its own reference */
+	if (!ret && (ctx->args[3] & P9_MORDER)) {
+		ret = p9_mount_union(ctx);
+		if (ret)
+			p9_umount_call(ctx->args[2]);
+	}
 	return ret;
 }
 
@@ -627,9 +737,17 @@ static long p9_sys_mount(struct abi_ctx *ctx)
 			   (unsigned long)ufs, 0, (unsigned long)uopts);
 }
 
+/* the union is gone: now the server under it */
+static long p9_unmount_post(struct abi_ctx *ctx, long ret)
+{
+	return ret ?: p9_umount_call(ctx->args[1]);
+}
+
 /* unmount(char *name, char *old) */
 static long p9_sys_unmount(struct abi_ctx *ctx)
 {
+	if (p9_union_mounted((const char __user *)ctx->args[1]))
+		ctx->post = p9_unmount_post;
 	return abi_native2(ctx, __NR_umount2, ctx->args[1], MNT_DETACH);
 }
 
@@ -777,6 +895,18 @@ void p9_rfork_child(struct abi_ctx *parent, struct task_struct *child)
 	p9_devmask_fork(child);
 }
 
+/* back in the parent */
+static long p9_rfork_post(struct abi_ctx *ctx, long ret)
+{
+	if (ctx->priv[3]) {		/* no child was made */
+		p9_env_drop((void *)ctx->priv[3]);
+		ctx->priv[3] = 0;
+	} else if (ctx->priv[5] && !abi_is_error(ret)) {
+		p9_mem_fork_wait();	/* until the child has its copy */
+	}
+	return ret;
+}
+
 /* rfork(int flags) */
 static long p9_sys_rfork(struct abi_ctx *ctx)
 {
@@ -787,9 +917,25 @@ static long p9_sys_rfork(struct abi_ctx *ctx)
 		p9_setpgid = p9_ksym("__x64_sys_setpgid");
 	if ((flags & RFNOWAIT) && !p9_tasklist_lock)
 		p9_tasklist_lock = p9_ksym_data("tasklist_lock");
-	ctx->priv[4] = 0;
+	ctx->priv[3] = ctx->priv[4] = ctx->priv[5] = 0;
+	if ((flags & (RFFDG | RFCFDG)) == (RFFDG | RFCFDG) ||
+	    (flags & (RFNAMEG | RFCNAMEG)) == (RFNAMEG | RFCNAMEG) ||
+	    (flags & (RFENVG | RFCENVG)) == (RFENVG | RFCENVG))
+		return -EINVAL;
+	if (flags & (RFENVG | RFCENVG)) {
+		ctx->priv[3] = (unsigned long)p9_env_prepare(flags & RFCENVG);
+		if (!ctx->priv[3])
+			return -ENOMEM;
+	}
 	if (!(flags & RFPROC)) {
 		/* change the current process */
+		if (ctx->priv[3]) {
+			int err = p9_env_switch((void *)ctx->priv[3]);
+
+			ctx->priv[3] = 0;
+			if (err)
+				return err;
+		}
 		if (flags & RFNOTEG)
 			p9_setpgid_call(0);
 		if (flags & RFREND)
@@ -813,8 +959,11 @@ static long p9_sys_rfork(struct abi_ctx *ctx)
 	if (flags & RFMEM) {
 		int err = p9_mem_share();
 
-		if (err)
+		if (err) {
+			p9_env_drop((void *)ctx->priv[3]);
+			ctx->priv[3] = 0;
 			return err;
+		}
 	} else if (p9_mem_shared()) {
 		ctx->priv[5] = 1;	/* the child gets a private copy */
 	}
@@ -823,6 +972,7 @@ static long p9_sys_rfork(struct abi_ctx *ctx)
 		cf |= CLONE_FILES;
 	if (flags & (RFNAMEG | RFCNAMEG))
 		cf |= CLONE_NEWNS;
+	ctx->post = p9_rfork_post;
 	return abi_native5(ctx, __NR_clone, cf, 0, 0, 0, 0);
 }
 
@@ -945,11 +1095,6 @@ static long p9_sys_segbrk(struct abi_ctx *ctx)
 {
 	ctx->args[0] = ctx->args[1];
 	return p9_sys_brk(ctx);
-}
-
-static long p9_sys_notsupported(struct abi_ctx *ctx)
-{
-	return p9_error(ctx, "not implemented");
 }
 
 static long p9_sys_zero(struct abi_ctx *ctx)
@@ -1161,9 +1306,9 @@ const struct abi_sysent plan9_sysent[] = {
 	S(remove)	= ABI_EMUL("remove", 1, p9_sys_remove),
 	S(notify)	= ABI_EMUL("notify", 1, p9_sys_notify),
 	S(noted)	= ABI_EMUL("noted", 1, p9_sys_noted),
-	S(segattach)	= ABI_EMUL("segattach", 4, p9_sys_notsupported),
-	S(segdetach)	= ABI_EMUL("segdetach", 1, p9_sys_notsupported),
-	S(segfree)	= ABI_EMUL("segfree", 2, p9_sys_zero),
+	S(segattach)	= ABI_EMUL("segattach", 4, p9_sys_segattach),
+	S(segdetach)	= ABI_EMUL("segdetach", 1, p9_sys_segdetach),
+	S(segfree)	= ABI_EMUL("segfree", 2, p9_sys_segfree),
 	S(segflush)	= ABI_EMUL("segflush", 2, p9_sys_zero),
 	S(rendezvous)	= ABI_EMUL("rendezvous", 2, p9_sys_rendezvous),
 	S(unmount)	= ABI_EMUL("unmount", 2, p9_sys_unmount),
