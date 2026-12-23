@@ -772,6 +772,18 @@ void p9_rfork_child(struct abi_ctx *parent, struct task_struct *child)
 			     p9_rgroup(current), GFP_ATOMIC);
 }
 
+/* back in the parent */
+static long p9_rfork_post(struct abi_ctx *ctx, long ret)
+{
+	if (ctx->priv[3]) {		/* no child was made */
+		p9_env_drop((void *)ctx->priv[3]);
+		ctx->priv[3] = 0;
+	} else if (ctx->priv[5] && !abi_is_error(ret)) {
+		p9_mem_fork_wait();	/* until the child has its copy */
+	}
+	return ret;
+}
+
 /* rfork(int flags) */
 static long p9_sys_rfork(struct abi_ctx *ctx)
 {
@@ -782,9 +794,25 @@ static long p9_sys_rfork(struct abi_ctx *ctx)
 		p9_setpgid = p9_ksym("__x64_sys_setpgid");
 	if ((flags & RFNOWAIT) && !p9_tasklist_lock)
 		p9_tasklist_lock = p9_ksym_data("tasklist_lock");
-	ctx->priv[4] = 0;
+	ctx->priv[3] = ctx->priv[4] = ctx->priv[5] = 0;
+	if ((flags & (RFFDG | RFCFDG)) == (RFFDG | RFCFDG) ||
+	    (flags & (RFNAMEG | RFCNAMEG)) == (RFNAMEG | RFCNAMEG) ||
+	    (flags & (RFENVG | RFCENVG)) == (RFENVG | RFCENVG))
+		return -EINVAL;
+	if (flags & (RFENVG | RFCENVG)) {
+		ctx->priv[3] = (unsigned long)p9_env_prepare(flags & RFCENVG);
+		if (!ctx->priv[3])
+			return -ENOMEM;
+	}
 	if (!(flags & RFPROC)) {
 		/* change the current process */
+		if (ctx->priv[3]) {
+			int err = p9_env_switch((void *)ctx->priv[3]);
+
+			ctx->priv[3] = 0;
+			if (err)
+				return err;
+		}
 		if (flags & RFNOTEG)
 			p9_setpgid_call(0);
 		if (flags & RFREND)
@@ -808,8 +836,11 @@ static long p9_sys_rfork(struct abi_ctx *ctx)
 	if (flags & RFMEM) {
 		int err = p9_mem_share();
 
-		if (err)
+		if (err) {
+			p9_env_drop((void *)ctx->priv[3]);
+			ctx->priv[3] = 0;
 			return err;
+		}
 	} else if (p9_mem_shared()) {
 		ctx->priv[5] = 1;	/* the child gets a private copy */
 	}
@@ -818,6 +849,7 @@ static long p9_sys_rfork(struct abi_ctx *ctx)
 		cf |= CLONE_FILES;
 	if (flags & (RFNAMEG | RFCNAMEG))
 		cf |= CLONE_NEWNS;
+	ctx->post = p9_rfork_post;
 	return abi_native5(ctx, __NR_clone, cf, 0, 0, 0, 0);
 }
 
@@ -940,11 +972,6 @@ static long p9_sys_segbrk(struct abi_ctx *ctx)
 {
 	ctx->args[0] = ctx->args[1];
 	return p9_sys_brk(ctx);
-}
-
-static long p9_sys_notsupported(struct abi_ctx *ctx)
-{
-	return p9_error(ctx, "not implemented");
 }
 
 static long p9_sys_zero(struct abi_ctx *ctx)
@@ -1156,9 +1183,9 @@ const struct abi_sysent plan9_sysent[] = {
 	S(remove)	= ABI_EMUL("remove", 1, p9_sys_remove),
 	S(notify)	= ABI_EMUL("notify", 1, p9_sys_notify),
 	S(noted)	= ABI_EMUL("noted", 1, p9_sys_noted),
-	S(segattach)	= ABI_EMUL("segattach", 4, p9_sys_notsupported),
-	S(segdetach)	= ABI_EMUL("segdetach", 1, p9_sys_notsupported),
-	S(segfree)	= ABI_EMUL("segfree", 2, p9_sys_zero),
+	S(segattach)	= ABI_EMUL("segattach", 4, p9_sys_segattach),
+	S(segdetach)	= ABI_EMUL("segdetach", 1, p9_sys_segdetach),
+	S(segfree)	= ABI_EMUL("segfree", 2, p9_sys_segfree),
 	S(segflush)	= ABI_EMUL("segflush", 2, p9_sys_zero),
 	S(rendezvous)	= ABI_EMUL("rendezvous", 2, p9_sys_rendezvous),
 	S(unmount)	= ABI_EMUL("unmount", 2, p9_sys_unmount),

@@ -13,7 +13,8 @@
  *  - the child is an ordinary fork: it inherits the shared mapping and
  *    gets a private copy of everything else, the stack included;
  *  - a fork without RFMEM of such a process converts the region back to
- *    private memory in the child.
+ *    private memory in the child.  The parent waits until the child has
+ *    made its copy, which must be of the memory as it was at the fork.
  */
 #include <linux/kernel.h>
 #include <linux/fs.h>
@@ -26,6 +27,7 @@
 #include <linux/spinlock.h>
 #include <linux/list.h>
 #include <linux/sched/mm.h>
+#include <linux/completion.h>
 
 #include "plan9.h"
 
@@ -44,7 +46,8 @@ static DEFINE_MUTEX(p9_mem_lock);
 /* children that must get a private copy of the shared region */
 struct p9_unshare {
 	struct list_head	list;
-	struct task_struct	*task;
+	struct task_struct	*task, *parent;
+	struct completion	*done;		/* the parent waits */
 };
 static LIST_HEAD(p9_unshares);
 static DEFINE_SPINLOCK(p9_unshare_lock);
@@ -170,9 +173,52 @@ void p9_mem_fork_task(struct task_struct *child)
 	if (!u)
 		return;
 	u->task = child;
+	u->parent = current;
+	u->done = NULL;
 	spin_lock(&p9_unshare_lock);
 	list_add(&u->list, &p9_unshares);
 	spin_unlock(&p9_unshare_lock);
+}
+
+/*
+ * In the parent, after the fork: wait until the child has copied the
+ * region.  A child killed before it ever ran would never say so, hence
+ * the time limit.
+ */
+void p9_mem_fork_wait(void)
+{
+	struct p9_unshare *u;
+	DECLARE_COMPLETION_ONSTACK(done);
+	bool found = false;
+
+	spin_lock(&p9_unshare_lock);
+	list_for_each_entry(u, &p9_unshares, list)
+		if (u->parent == current && !u->done) {
+			u->done = &done;
+			found = true;
+			break;
+		}
+	spin_unlock(&p9_unshare_lock);
+	if (!found)
+		return;		/* it has copied already */
+	if (wait_for_completion_killable_timeout(&done, 10 * HZ) > 0)
+		return;
+	/* the child must not complete() a dead stack frame */
+	spin_lock(&p9_unshare_lock);
+	list_for_each_entry(u, &p9_unshares, list)
+		if (u->done == &done)
+			u->done = NULL;
+	spin_unlock(&p9_unshare_lock);
+}
+
+static void p9_mem_copied(struct p9_unshare *u)
+{
+	spin_lock(&p9_unshare_lock);
+	list_del(&u->list);
+	if (u->done)
+		complete(u->done);
+	spin_unlock(&p9_unshare_lock);
+	kfree(u);
 }
 
 /* In the child, at its first return to user space. */
@@ -187,23 +233,26 @@ void p9_mem_fork_return(void)
 	spin_lock(&p9_unshare_lock);
 	list_for_each_entry(u, &p9_unshares, list)
 		if (u->task == current) {
-			list_del(&u->list);
-			found = u;
+			found = u;	/* stays listed until we have copied */
 			break;
 		}
 	spin_unlock(&p9_unshare_lock);
 	if (!found)
 		return;
-	kfree(found);
 
 	m = p9_mem_current();
-	if (!m)
+	if (!m) {
+		p9_mem_copied(found);
 		return;
+	}
 	brk = READ_ONCE(m->brk);
 	len = PAGE_ALIGN(brk) - m->base;
 	copy = vmalloc(len ?: PAGE_SIZE);
-	if (!copy || copy_from_user(copy, (void __user *)m->base, len))
+	if (!copy || copy_from_user(copy, (void __user *)m->base, len)) {
+		p9_mem_copied(found);
 		goto out;
+	}
+	p9_mem_copied(found);
 	addr = vm_mmap(NULL, m->base, m->size, PROT_READ | PROT_WRITE,
 		       MAP_PRIVATE | MAP_FIXED | MAP_ANONYMOUS | MAP_NORESERVE, 0);
 	if (IS_ERR_VALUE(addr) ||
@@ -215,4 +264,105 @@ void p9_mem_fork_return(void)
 	mmap_write_unlock(mm);
 out:
 	vfree(copy);
+}
+
+/*
+ * Attached segments.  Each is a mapping of its own, with an unmapped
+ * page on both sides, so that segdetach() can find its bounds from any
+ * address in it and two of them never merge.  "shared" stays shared over
+ * every fork, "memory" only over RFMEM.
+ *
+ * Unlike on Plan 9, where a process has NSEG slots, their number is not
+ * limited, and an exec detaches shared segments too.
+ */
+#define P9_SG_RONLY	0040
+#define P9_SG_CEXEC	0100
+
+long p9_sys_segattach(struct abi_ctx *ctx)
+{
+	unsigned long va = ctx->args[2], len = ctx->args[3], addr, off;
+	unsigned long flags = MAP_ANONYMOUS | MAP_NORESERVE, prot = PROT_READ;
+	char class[32];
+	long n;
+
+	n = strncpy_from_user(class, (const char __user *)ctx->args[1],
+			      sizeof(class));
+	if (n < 0)
+		return n;
+	if (n == sizeof(class))
+		return p9_error(ctx, "segattach: unknown class");
+	if (!strcmp(class, "shared") ||
+	    (!strcmp(class, "memory") && p9_mem_shared()))
+		flags |= MAP_SHARED;
+	else if (!strcmp(class, "memory"))
+		flags |= MAP_PRIVATE;
+	else
+		return p9_error(ctx, "segattach: unknown class");
+	if (!(ctx->args[0] & P9_SG_RONLY))
+		prot |= PROT_WRITE;
+	off = va & ~PAGE_MASK;
+	va -= off;
+	len = PAGE_ALIGN(len + off);
+	if (!len)
+		return p9_error(ctx, "bad arg in system call");
+	if (va) {
+		addr = vm_mmap(NULL, va, len, prot,
+			       flags | MAP_FIXED_NOREPLACE, 0);
+		if (addr == (unsigned long)-EEXIST)
+			return p9_error(ctx, "segments overlap");
+		return addr;
+	}
+	/* room for the page on either side, given back below */
+	addr = vm_mmap(NULL, 0, len + 2 * PAGE_SIZE, prot, flags, 0);
+	if (IS_ERR_VALUE(addr))
+		return addr;
+	vm_munmap(addr, PAGE_SIZE);
+	vm_munmap(addr + PAGE_SIZE + len, PAGE_SIZE);
+	return addr + PAGE_SIZE;
+}
+
+/* the bounds of the mappings around addr */
+static int p9_seg_bounds(unsigned long addr, unsigned long *start,
+			 unsigned long *end)
+{
+	struct mm_struct *mm = current->mm;
+	struct vm_area_struct *vma, *v;
+	int err = -EINVAL;
+
+	mmap_read_lock(mm);
+	vma = vma_lookup(mm, addr);
+	if (vma) {
+		*start = vma->vm_start;
+		*end = vma->vm_end;
+		while ((v = vma_lookup(mm, *start - 1)))
+			*start = v->vm_start;
+		while ((v = vma_lookup(mm, *end)))
+			*end = v->vm_end;
+		/* not text, data, bss, the Tos, or the stack */
+		if (*start > mm->start_brk &&
+		    !(mm->start_stack >= *start && mm->start_stack < *end))
+			err = 0;
+	}
+	mmap_read_unlock(mm);
+	return err;
+}
+
+long p9_sys_segdetach(struct abi_ctx *ctx)
+{
+	unsigned long start, end;
+
+	if (p9_seg_bounds(ctx->args[0], &start, &end))
+		return p9_error(ctx, "bad arg in system call");
+	return vm_munmap(start, end - start);
+}
+
+/* advice only: private memory reads as zeros afterwards, the rest stays */
+long p9_sys_segfree(struct abi_ctx *ctx)
+{
+	unsigned long va = PAGE_ALIGN(ctx->args[0]), start, end;
+	unsigned long to = (ctx->args[0] + ctx->args[1]) & PAGE_MASK;
+
+	if (to <= va || p9_seg_bounds(va, &start, &end) || to > end)
+		return 0;
+	return abi_native3(ctx, __NR_madvise, va, to - va, MADV_DONTNEED);
 }

@@ -116,11 +116,24 @@ int p9_sig_deliver(struct abi_ctx *ctx, int lsig, unsigned long handler,
 		   unsigned long lframe);
 
 /* mem.c */
+long p9_sys_segattach(struct abi_ctx *ctx);
+long p9_sys_segdetach(struct abi_ctx *ctx);
+long p9_sys_segfree(struct abi_ctx *ctx);
+void p9_mem_fork_wait(void);
 int p9_mem_share(void);
 long p9_mem_brk(unsigned long addr);
 bool p9_mem_shared(void);
 void p9_mem_fork_task(struct task_struct *child);
 void p9_mem_fork_return(void);
+
+/* env.c */
+int p9_env_init(void);
+void p9_env_exit(void);
+void *p9_env_prepare(bool clear);
+void p9_env_drop(void *grp);
+int p9_env_switch(void *grp);
+void p9_env_fork(struct task_struct *child, void *grp);
+void p9_env_exec(void);
 
 /* srv.c */
 int p9_srv_init(void);
