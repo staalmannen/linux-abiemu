@@ -278,13 +278,22 @@ static struct abi_personality illumos_personality = {
 
 static int __init abi_illumos_init(void)
 {
+	int err;
+
 	illumos_personality.nsysent = illumos_nsysent;
-	return abi_register_personality(&illumos_personality);
+	err = illumos_door_init();
+	if (err)
+		return err;
+	err = abi_register_personality(&illumos_personality);
+	if (err)
+		illumos_door_exit();
+	return err;
 }
 
 static void __exit abi_illumos_exit(void)
 {
 	abi_unregister_personality(&illumos_personality);
+	illumos_door_exit();
 }
 
 module_init(abi_illumos_init);

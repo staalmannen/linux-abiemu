@@ -39,6 +39,16 @@ long il_so_getpeername(struct abi_ctx *ctx);
 long il_so_getsockname(struct abi_ctx *ctx);
 long il_so_getsockopt(struct abi_ctx *ctx);
 long il_so_setsockopt(struct abi_ctx *ctx);
+/* priv.c */
+long il_privsys(struct abi_ctx *ctx);
+long il_zone(struct abi_ctx *ctx);
+/* door.c */
+long il_door(struct abi_ctx *ctx);
+long il_mount(struct abi_ctx *ctx);
+long il_umount2(struct abi_ctx *ctx);
+bool illumos_is_door_dev(dev_t dev);
+int illumos_door_init(void);
+void illumos_door_exit(void);
 /* lwp.c */
 long il_lwp_create(struct abi_ctx *ctx);
 long il_lwp_continue(struct abi_ctx *ctx);

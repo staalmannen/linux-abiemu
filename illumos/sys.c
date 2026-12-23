@@ -27,7 +27,6 @@
 #define IL_VERSION	"illumos-abiemu"
 
 static long il_zero(struct abi_ctx *ctx) { return 0; }
-static long il_nosys(struct abi_ctx *ctx) { return -ENOSYS; }
 
 /*
  * Flags
@@ -432,6 +431,8 @@ static long il_put_stat(const struct kstat *k, void __user *u)
 	st.st_dev = il_dev(k->dev);
 	st.st_ino = k->ino;
 	st.st_mode = k->mode;
+	if (illumos_is_door_dev(k->dev))
+		st.st_mode = (k->mode & ~S_IFMT) | 0xd000;	/* S_IFDOOR */
 	st.st_nlink = k->nlink;
 	st.st_uid = from_kuid_munged(current_user_ns(), k->uid);
 	st.st_gid = from_kgid_munged(current_user_ns(), k->gid);
@@ -843,13 +844,17 @@ const struct abi_sysent illumos_sysent[] = {
 	S(lwp_mutex_register) = ABI_EMUL("lwp_mutex_register", 2, il_lwp_mutex_register),
 	S(lwp_cond_broadcast) = ABI_EMUL("lwp_cond_broadcast", 1, il_lwp_cond_broadcast),
 	S(mmapobj)	= ABI_EMUL("mmapobj", 5, il_mmapobj),
+	S(door)		= ABI_EMUL("door", 6, il_door),
+	S(mount)	= ABI_EMUL("mount", 6, il_mount),
+	S(umount2)	= ABI_EMUL("umount2", 2, il_umount2),
 	S(resolvepath)	= ABI_EMUL("resolvepath", 3, il_resolvepath),
 	S(uname)	= ABI_EMUL("uname", 1, il_uname),
 	S(systeminfo)	= ABI_EMUL("systeminfo", 3, il_systeminfo),
 	S(sysconfig)	= ABI_EMUL("sysconfig", 1, il_sysconfig),
 	S(getpagesizes)	= ABI_EMUL("getpagesizes", 2, il_getpagesizes),
 	S(memcntl)	= ABI_EMUL("memcntl", 6, il_zero),
-	S(privsys)	= ABI_EMUL("privsys", 6, il_nosys),
+	S(privsys)	= ABI_EMUL("privsys", 6, il_privsys),
+	S(zone)		= ABI_EMUL("zone", 5, il_zone),
 	S(getrandom)	= ABI_PASS("getrandom", 3, __NR_getrandom),
 
 	/* signals */

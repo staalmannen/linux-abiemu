@@ -446,6 +446,43 @@ messages 4-byte aligned. libsocket's `socketpair()` makes two sockets and
 asks `so_socketpair()` to connect them; a fresh Linux pair is handed back
 instead, and libsocket closes the two it made.
 
+## illumos doors
+
+`illumos/door.c` does doors in the module. A door is a file of a small
+filesystem, `ildoorfs`, so that `stat` can tell it (`S_IFDOOR`) and
+`fattach` can put one on a path: libc's `fattach` is
+`mount(namefs, fd)`, done as a mount of `ildoorfs` with `fd=N` whose root
+is a new inode for that door (the mount point must be a file, as on
+illumos); `fdetach` is `umount2`. There is one superblock: the kernel's
+own mount holds the files `door_create` makes.
+
+Server threads wait in `door_return` in the pool of their process, or of
+a `DOOR_PRIVATE` door they bound to. `door_call` copies the arguments and
+takes the passed files (`DOOR_RELEASE` closes the caller's), queues the
+call and wakes one server thread. That thread installs the files, lays
+the call out on its own stack as illumos' `door_layout` does
+(descriptors, data, `door_info` for a private pool that ran dry, then
+`struct door_results`, each 16 byte aligned below the `stack_base` libc
+passed), and returns to user space with `%rsp` at the results and `%rbp`
+zero; libc's `__door_return` then calls the server procedure. Its next
+`door_return` hands the results back: they go in the caller's `rbuf` if
+they fit, else in a new anonymous mapping, with the descriptors after
+the data, as on illumos. `nservers` tells libc when to start another
+server thread. A caller interrupted before its call is taken withdraws
+it; one being served waits on unless killed. Every second the caller
+checks that the server process (or the thread serving it) still lives,
+and fails with `EBADF` (`EINTR` once taken) if not.
+
+`door_ucred` builds a `ucred_s` with only a `prcred_t` (no privilege,
+audit or label parts) from the caller's credentials as they were at the
+call. libc sizes it from `privsys(PRIVSYS_GETIMPLINFO)`, so
+`illumos/priv.c` describes illumos' 85 privileges (names from its
+`priv_defs`, 3 chunks per set, the basic set) and `zone` reports the
+global zone with every privilege.
+
+Not done: unreferenced notifications (`door_unref` waits forever);
+cancelling the server thread when its caller gives up.
+
 ## Adding a personality
 
 1. Generate `syscall_nr.h` with `scripts/gen-syscall-nr.py`.

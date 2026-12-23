@@ -11,7 +11,7 @@ IL = $(ROOTS)/illumos
 
 PROGS = $(if $(wildcard $(FB)/lib/libthr.so.3),pthreads-freebsd kqueue-freebsd pshared-freebsd robust-freebsd) \
 	$(if $(wildcard $(NB)/usr/lib/libpthread.so.1),pthreads-netbsd pshared-netbsd) \
-	$(if $(wildcard $(IL)/lib/amd64/libc.so.1),pthreads-illumos sockets-illumos)
+	$(if $(wildcard $(IL)/lib/amd64/libc.so.1),pthreads-illumos sockets-illumos doors-illumos)
 
 all: $(PROGS)
 
@@ -74,7 +74,15 @@ sockets-illumos: sockets.c
 	   $(IL)/lib/amd64/libc.so.1 $(IL)/usr/lib/amd64/crtn.o
 	printf '\006' | dd of=$@ bs=1 seek=7 conv=notrunc status=none
 
+doors-illumos: doors.c
+	$(CC) $(CFLAGS) -c doors.c -o $@.o
+	ld -o $@ -no-pie --dynamic-linker=/usr/lib/amd64/ld.so.1 \
+	   --hash-style=sysv $(IL)/usr/lib/amd64/crt1.o \
+	   $(IL)/usr/lib/amd64/crti.o $@.o $(IL)/lib/amd64/libc.so.1 \
+	   $(IL)/usr/lib/amd64/crtn.o
+	printf '\006' | dd of=$@ bs=1 seek=7 conv=notrunc status=none
+
 clean:
-	rm -f pthreads-freebsd pthreads-netbsd pthreads-illumos sockets-illumos sockets-illumos.o pthreads-freebsd.o \
+	rm -f pthreads-freebsd pthreads-netbsd pthreads-illumos sockets-illumos sockets-illumos.o doors-illumos doors-illumos.o pthreads-freebsd.o \
 	      pthreads-netbsd.o pthreads-illumos.o start-freebsd.o start-netbsd.o
 .PHONY: all clean
