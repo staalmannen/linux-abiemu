@@ -378,6 +378,7 @@ static const char *fs_dev(const char *fstype)
 		{ "p9srv", "#s" }, { "p9proc", "#p" }, { "p9net", "#I" },
 		{ "p9draw", "#i" }, { "devtmpfs", "#c" },
 		{ "proc", "#p" }, { "sysfs", "#$" },
+		{ "p9shr", "#\xcf\x83" }, { "p9shrctl", "#\xcf\x83" "c" },
 	};
 	int i;
 

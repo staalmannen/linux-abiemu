@@ -135,7 +135,7 @@ u32 p9_mux_afid(int fd);
 
 /* union.c */
 int p9_union_prepare(const char __user *unew, const char __user *uold,
-		     bool before);
+		     bool before, bool create);
 int p9_union_init(void);
 void *p9_ksym(const char *name);
 void *p9_ksym_data(const char *name);
@@ -152,6 +152,10 @@ void p9_devmask_fork(struct task_struct *child);
 void p9_devmask_exit(void);
 int p9_drivers_read(char *buf, size_t n);
 int p9_drivers_write(char *msg);
+int p9_shr_init(void);
+void p9_shr_exit(void);
+struct vfsmount *p9_union_kern(const struct path *m, const bool *create, int n);
+int p9_jump_link(const struct path *p);
 int p9_union_layers(const char *mp, char **names, char *kind, int max);
 
 /* proc.c */

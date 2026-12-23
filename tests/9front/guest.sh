@@ -425,13 +425,15 @@ fi
 cat > $G/ns.rc <<'NEOF'
 echo pwd `{pwd} home $home
 ns | grep ' /bin *$'
+ns | grep ' /shr *$'
 NEOF
 timeout -s KILL 30 env MODDIR=/mod sh /t/abiemu-chroot plan9 $R \
 	/bin/rc /usr/glenda/ns.rc > /tmp/ns.log 2>&1
 if grep -q '^pwd /usr/glenda home /usr/glenda$' /tmp/ns.log &&
    grep -qE '^bind +/amd64/bin /bin *$' /tmp/ns.log &&
-   grep -qE '^bind +-a /rc/bin /bin *$' /tmp/ns.log; then
-	echo "# /lib/namespace: newns bound /bin and went to \$home; ns shows the union"
+   grep -qE '^bind +-a /rc/bin /bin *$' /tmp/ns.log &&
+   grep -qE "^bind +'#σ' /shr *$" /tmp/ns.log; then
+	echo "# /lib/namespace: newns bound /bin and #σ, went to \$home; ns shows them"
 else
 	fail=1; echo "MISSING: /lib/namespace"; cat /tmp/ns.log
 fi
@@ -460,13 +462,69 @@ timeout -s KILL 30 env MODDIR=/mod sh /t/abiemu-chroot plan9 $R \
 ok=1
 for want in '^drivers #c #d #e #p #\|$' '^ls: #s: mount/attach disallowed$' '^env ok$' \
 	    '^pipe ok$' '/n: mount/attach disallowed$' '^ls: #e: mount/attach disallowed$' \
-	    '^child ls: #e: mount/attach disallowed$' '^unmount ok$' '^outside 13$'; do
+	    '^child ls: #e: mount/attach disallowed$' '^unmount ok$' '^outside 14$'; do
 	grep -qE -- "$want" /tmp/sb.log || { echo "MISSING: chdev $want"; ok=0; }
 done
 if [ $ok = 1 ]; then
 	echo "# #c/drivers: chdev from a name space file and from echo; #s, #e and mount refused"
 else
 	fail=1; cat /tmp/sb.log
+fi
+# #σ: global mount points.  One session makes a share and mounts two
+# ramfs services in it (a union, newest first, creating in the first
+# one); a second session sees both; removing the service files unmounts
+# them, then the share goes.  And bind -c: creating in a union
+cat > $G/shr1.rc <<'SEOF'
+mkdir '#σc/test' && echo share made
+ramfs -S shr1
+echo 3 > '#σc/test/s1' <>[3]/srv/shr1
+echo hello > /shr/test/f
+echo list `{ls '#σ'}
+echo read `{cat '#σ/test/f'}
+ramfs -S shr2
+echo 3 > '#σc/test/s2' <>[3]/srv/shr2
+echo two > /shr/test/g
+mkdir /shr/test/d && echo mkdir ok
+echo union `{ls /shr/test}
+mount -n /srv/shr1 /n
+echo first `{ls /n}
+SEOF
+cat > $G/shr2.rc <<'SEOF'
+echo other `{cat /shr/test/f /shr/test/g}
+echo ctl `{ls '#σc/test'}
+rm '#σc/test/s1'
+echo after `{ls /shr/test}
+@{echo x > /shr/test/h}
+rm '#σc/test/s2'
+ls /shr/test >[2=1] | sed 's/^/gone /'
+rm '#σc/test' && echo share removed
+echo left `{ls /shr | wc -l}
+mkdir -p /tmp/ua /tmp/ub /tmp/uc
+bind -ac /tmp/ub /tmp/ua
+bind -a /tmp/uc /tmp/ua
+echo made > /tmp/ua/new && echo created `{ls /tmp/ub}
+rm /tmp/ua/new && echo removed `{ls /tmp/ub | wc -l}
+bind -b /tmp/uc /tmp/uc
+mkdir -p /tmp/va /tmp/vb
+bind -a /tmp/vb /tmp/va
+@{echo x > /tmp/va/new}
+SEOF
+timeout -s KILL 30 env MODDIR=/mod sh /t/abiemu-chroot plan9 $R \
+	/bin/rc /usr/glenda/shr1.rc > /tmp/shr.log 2>&1
+timeout -s KILL 30 env MODDIR=/mod sh /t/abiemu-chroot plan9 $R \
+	/bin/rc /usr/glenda/shr2.rc >> /tmp/shr.log 2>&1
+ok=1
+for want in '^share made$' "^list '#σ/test'$" '^read hello$' '^mkdir ok$' \
+	    '^union /shr/test/d /shr/test/f /shr/test/g$' '^first /n/d /n/f /n/g$' \
+	    '^other hello two$' "^ctl '#σc/test/s1' '#σc/test/s2'$" \
+	    '^after$' 'create: /shr/test/h: mounted directory forbids creation$' '^gone ' '^share removed$' '^left 0$' \
+	    '^created /tmp/ub/new$' '^removed 0$' 'create: /tmp/va/new: mounted directory forbids creation$'; do
+	grep -qE -- "$want" /tmp/shr.log || { echo "MISSING: shr $want"; ok=0; }
+done
+if [ $ok = 1 ]; then
+	echo "# #σ: a share of two ramfs services seen from another session, unmounted; bind -c creates"
+else
+	fail=1; cat /tmp/shr.log
 fi
 # /proc/N/wait: listen1 -p 2 waits for its children through it once two
 # are running; its length counts children not yet waited for

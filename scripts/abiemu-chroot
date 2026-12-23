@@ -77,6 +77,10 @@ if [ "$OS" = plan9 ]; then
 	mounted "$ROOT/srv" || mount -t p9srv none "$ROOT/srv"
 	mkdir -p "$ROOT/proc"
 	mounted "$ROOT/proc" || mount -t p9proc none "$ROOT/proc"
+	# #σ, global mount points: the shares, and their control tree (#σc)
+	mkdir -p "$ROOT/shr" "$ROOT/dev/p9shr"
+	mounted "$ROOT/shr" || mount -t p9shr none "$ROOT/shr"
+	mounted "$ROOT/dev/p9shr" || mount -t p9shrctl none "$ROOT/dev/p9shr"
 	ln -sf p9mouse "$ROOT/dev/mouse"
 	ln -sf p9cursor "$ROOT/dev/cursor"
 	# /dev/cons: our terminal, or the console if we have none.  /dev

@@ -61,6 +61,7 @@ static const struct {
 	{ "i",		"/dev",	 "draw" },
 	{ "m",		"/dev",	 "mouse" },	/* mouse, cursor */
 	{ "\xc2\xa4",	"/dev",	 "cap" },	/* ¤: caphash, capuse */
+	{ "\xcf\x83",	"/shr",	 "shr" },	/* σ; σc: /dev/p9shr (shr.c) */
 	{ "|",		NULL,	 "pipe" },
 	{ "M",		NULL,	 "mnt" },
 };
@@ -265,6 +266,7 @@ long p9_devpath(struct abi_ctx *ctx, int i)
 	char __user *g;
 	unsigned int n;
 	unsigned int c;
+	bool ctl;
 	int k;
 
 	if (!ctx->args[i])
@@ -291,9 +293,12 @@ long p9_devpath(struct abi_ctx *ctx, int i)
 	}
 	/* skip the spec (#I0, #s$spec): the rest starts at the slash */
 	p += n;
+	ctl = !strcmp(p9_devs[k].name, "shr") && *p == 'c';
 	while (*p && *p != '/')
 		p++;
-	if (!strcmp(p9_devs[k].dir, "/"))
+	if (ctl)			/* #σc, shr's control tree */
+		out = kasprintf(GFP_KERNEL, "/dev/p9shr%s", p);
+	else if (!strcmp(p9_devs[k].dir, "/"))
 		out = kstrdup(*p ? p : "/", GFP_KERNEL);
 	else if (p9_devs[k].dev[0] == 'c' && !strcmp(p, "/cons"))
 		out = kstrdup("/dev/console", GFP_KERNEL);

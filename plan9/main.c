@@ -430,11 +430,16 @@ static int __init abi_plan9_init(void)
 	err = p9_union_init();
 	if (err)
 		goto err_procfs;
-	err = abi_register_personality(&plan9_personality);
+	err = p9_shr_init();
 	if (err)
 		goto err_union;
+	err = abi_register_personality(&plan9_personality);
+	if (err)
+		goto err_shr;
 	p9_errsave_init();
 	return 0;
+err_shr:
+	p9_shr_exit();
 err_union:
 	p9_union_exit();
 err_procfs:
@@ -450,6 +455,7 @@ static void __exit abi_plan9_exit(void)
 {
 	abi_unregister_personality(&plan9_personality);
 	p9_errsave_exit();
+	p9_shr_exit();
 	p9_union_exit();
 	p9_proc_exit();
 	p9_srv_exit();

@@ -321,8 +321,9 @@ Working (tested):
   `#|` pipes), `mount` of 9P servers (via the Linux 9P client,
   `trans=fd`, one channel mounted any number of times), the `#c` files, `/dev/consctl` (`rawon`/`rawoff`), `/fd/N` and `/fd/Nctl`,
   kernel device names (`#c`, `#d`, `#e`, `#p`, `#s`, `#I`, `#a`, `#¤`,
-  `#/`, as in `/lib/namespace` and `syslog`'s `#c/cons`), `#c/drivers`
-  with `chdev` (9front's sandboxing),
+  `#σ`, `#/`, as in `/lib/namespace` and `syslog`'s `#c/cons`), `#c/drivers`
+  with `chdev` (9front's sandboxing), `#σ` global mount points (shares
+  of 9P services that every session sees, as nusb uses),
   `/srv` (posting channels, as `ramfs -S` and acme do), `/proc` (`status`,
   `args`, `note`, `notepg`, `ctl` with `private` and `noswap`, `fd`,
   `ns`: enough for `ps`, `kill` and `ns`), `/net`, `/dev/draw` with windows (screens, stacking,
@@ -330,7 +331,8 @@ Working (tested):
 * 9front's rio with acme, clock and rc in its windows, driven by mouse
   and keyboard; the plumber, with acme opening plumbed and button 3
   clicked files; file servers' own error strings (`unrecognized wctl
-  command`), and creating files in union directories (`bind -c`);
+  command`), and creating and removing files in union directories
+  (`bind -c`, with Plan 9's error without it);
   factotum, with `auth/userpasswd` as a client and `/srv/factotum`;
   exportfs through `srvfs` and over TCP (`aux/listen1`, `srv`, `mount`);
   an auth server (`wrkey`, `keyfs`, `changeuser`, `authsrv`) and an hjfs
@@ -361,7 +363,7 @@ Not done yet (roughly in order of importance):
 * BSD `SO_NOSIGPIPE`; NetBSD and OpenBSD robust mutexes (their thread
   libraries have none to emulate); real priority boosting for FreeBSD's
   priority mutexes.
-* Plan 9 kernel devices without a Linux counterpart here (`#σ`, `#¶`,
+* Plan 9 kernel devices without a Linux counterpart here (`#¶`,
   `#l`, `#S`, `#r`, …) give "file does not exist"; a spec after the
   letter (`#S0`) is ignored; `/proc/N/wait` can only be read by process N
   itself; `fpregs` shows `MXCSRMASK` as 0 (Linux does not keep it); Plan 9

@@ -512,6 +512,7 @@ static long p9_sys_fd2path(struct abi_ctx *ctx)
  */
 #define P9_MORDER	3
 #define P9_MBEFORE	1
+#define P9_MCREATE	4
 
 /* bind /bin /bin is a no-op on Plan 9; a Linux bind mount of a
  * directory on itself would hide what is mounted there already. */
@@ -552,7 +553,8 @@ static long p9_sys_bind(struct abi_ctx *ctx)
 	if (ctx->args[2] & P9_MORDER) {
 		id = p9_union_prepare((const char __user *)ctx->args[0],
 				      (const char __user *)ctx->args[1],
-				      (ctx->args[2] & P9_MORDER) == P9_MBEFORE);
+				      (ctx->args[2] & P9_MORDER) == P9_MBEFORE,
+				      ctx->args[2] & P9_MCREATE);
 		if (id >= 0) {
 			snprintf(opts, sizeof(opts), "id=%d", id);
 			uopts = abi_gap_str(ctx, opts);

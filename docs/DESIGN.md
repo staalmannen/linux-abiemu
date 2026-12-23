@@ -171,7 +171,25 @@ program's handler, or kills it as before.
   original namespace's mounts (`/dev/draw` under `/dev`) go away with it.
   `fd2path` names a file reached through a union by the union's
   directory, as Plan 9 does (rc only reads interactively from something
-  called `/dev/cons`).
+  called `/dev/cons`). Creating a file or directory in a union
+  (`atomic_open`, which Linux also calls for plain opens of names not
+  yet looked up, and `mkdir`) makes it in the first member bound with
+  `MCREATE` (`bind -c`), with `vfs_create`/`vfs_mkdir` there, and adds a
+  magic link for it; without such a member it fails with Plan 9's
+  "mounted directory forbids creation". Removing a name removes it from
+  the member it lives in. A member server's error from a lookup that
+  missed is dropped, as Plan 9 reports such misses itself.
+* `#σ` (`plan9/shr.c`), 9front's global mount points, is two global file
+  systems that `abiemu-chroot` mounts: `p9shrctl` (`#σc`) at
+  `/dev/p9shr`, where `mkdir` makes a share and a file created in it and
+  written a descriptor number mounts that 9P service there (removing the
+  file unmounts it), and `p9shr` (`#σ`) at `/shr`, whose entries are
+  magic links to what each share holds. Linux mounts belong to a mount
+  name space, so a service is mounted nowhere (`vfs_kern_mount`), on its
+  own `p9_mux_session` as `mount` does; a share with several services is
+  a `p9union` of their roots made the same way, newest first, with
+  `MCREATE` on the first one mounted, as devshr does. `#σc` is rewritten
+  to `/dev/p9shr` where `#` names are, and `ns` shows `'#σ'`.
 * `bind '#|' dir` mounts `p9pipe`, whose `data` and `data1` are the two
   ends of a new socket pair. The pipe keeps each end only until its
   first open; later opens share it while some descriptor has it
@@ -273,8 +291,8 @@ program's handler, or kills it as before.
 * `/lib/namespace`: `abiemu-chroot` runs the root's own `auth/newns`
   first. Its device binds (`bind #c /dev`, `bind -a #I /net`, …) name the
   place the device already is, and a bind of a directory onto itself is
-  skipped. Lines for what the chroot does not have (`/srv/boot`, `#σ`,
-  `#l`, factotum) fail, which newns ignores.
+  skipped. Lines for what the chroot does not have (`/srv/boot`, `#l`,
+  factotum) fail, which newns ignores.
 * `#c/drivers` (`p9drivers`, `plan9/dev.c`) lists the emulated devices
   and takes `chdev & devs`, `chdev &~ devs` and `chdev ~`, which newns
   writes for the `chdev` lines of a name space file. A device taken away
