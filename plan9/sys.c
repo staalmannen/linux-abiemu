@@ -283,12 +283,20 @@ static bool p9_noseek(unsigned int fd, fmode_t need)
 	return ret;
 }
 
+static long p9_sys_await(struct abi_ctx *ctx);
+
 /* pread(int fd, void *buf, long n, vlong off); off -1: current offset */
 static long p9_sys_pread(struct abi_ctx *ctx)
 {
 	struct file *dir;
 	long ret;
 
+	/* /proc/<own pid>/wait: the next child's wait message, as await */
+	if (p9_proc_wait_fd(ctx->args[0])) {
+		ctx->args[0] = ctx->args[1];
+		ctx->args[1] = ctx->args[2];
+		return p9_sys_await(ctx);
+	}
 	if (p9_isdir(ctx->args[0], &dir)) {
 		ret = p9_dirread(ctx, dir, (void __user *)ctx->args[1],
 				 ctx->args[2]);
@@ -639,6 +647,14 @@ void p9_rgroup_exit(void)
 typedef long (*p9_syscall_t)(const struct pt_regs *);
 static p9_syscall_t p9_setpgid;
 static rwlock_t *p9_tasklist_lock;
+
+/* the kernel's tasklist_lock (not exported), or NULL */
+rwlock_t *p9_tasklist(void)
+{
+	if (!p9_tasklist_lock)
+		p9_tasklist_lock = p9_ksym_data("tasklist_lock");
+	return p9_tasklist_lock;
+}
 
 static int p9_setpgid_call(pid_t pid)
 {

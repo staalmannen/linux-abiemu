@@ -395,5 +395,29 @@ ACEOF
 		fail=1; echo "--- acid log"; cat /tmp/ac.log
 	fi
 fi
+# /proc/N/wait: listen1 -p 2 waits for its children through it once two
+# are running; its length counts children not yet waited for
+cat > $G/w.rc <<'WEOF'
+aux/listen1 -q -p 2 'tcp!*!17031' /bin/rc -c 'echo served; sleep 1' &
+lpid=$apid
+sleep 1
+echo wlen `{ls -l /proc/$lpid/wait | awk '{print $6}'}
+sleep 12
+echo wlen `{ls -l /proc/$lpid/wait | awk '{print $6}'}
+echo kill >/proc/$lpid/ctl
+WEOF
+(timeout -s KILL 40 env MODDIR=/mod sh /t/abiemu-chroot plan9 $R \
+	/bin/rc /usr/glenda/w.rc > /tmp/w.log 2>&1 &)
+sleep 3
+served=0
+for i in 1 2 3 4; do
+	timeout 5 nc 127.0.0.1 17031 </dev/null | grep -q served && served=$((served+1))
+done
+sleep 15
+if [ $served = 4 ] && grep -q '^wlen 0$' /tmp/w.log && grep -q '^wlen 1$' /tmp/w.log; then
+	echo "# /proc/N/wait: listen1 -p 2 served 4 connections; length counts exited children"
+else
+	fail=1; echo "MISSING: /proc wait (served $served)"; cat /tmp/w.log
+fi
 dmesg | grep -E "abiemu: plan9|traps:|BUG|Oops|WARNING"
 [ $fail = 0 ] && echo "RESULT 9front: PASS" || echo "RESULT 9front: FAIL"

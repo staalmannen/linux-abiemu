@@ -52,8 +52,8 @@
 
 enum {
 	Qdir, Qargs, Qctl, Qfd, Qnote, Qnoteid, Qnotepg, Qns, Qppid, Qstatus,
-	Qsegment, Qmem, Qregs, Qkregs, Qfpregs, Qtext,
-	Qmax	/* at most 16: the inode number has 4 bits for it */
+	Qsegment, Qmem, Qregs, Qkregs, Qfpregs, Qtext, Qwait,
+	Qmax	/* at most 32: the inode number has 5 bits for it */
 };
 
 static const struct {
@@ -76,6 +76,7 @@ static const struct {
 	[Qkregs]	= { "kregs",	0400 },
 	[Qfpregs]	= { "fpregs",	0600 },
 	[Qtext]		= { "text",	0400 },
+	[Qwait]		= { "wait",	0400 },
 };
 
 /* the debugger's files (debug.c), read and written at an offset */
@@ -496,6 +497,8 @@ static int proc_file_open(struct inode *inode, struct file *file)
 
 	if (!(file->f_mode & FMODE_READ))
 		return 0;
+	if (q == Qwait)
+		return 0;	/* read in pread, by the process itself */
 	t = proc_task(inode);
 	if (!t)
 		return -ESRCH;
@@ -545,6 +548,10 @@ static ssize_t proc_file_read(struct file *file, char __user *ubuf,
 	char *s, *e;
 	size_t len;
 
+	if (!pb && PROC_Q(file_inode(file)) == Qwait) {
+		p9_errsave_set("only the process itself can wait");
+		return -EPERM;
+	}
 	if (!pb)
 		return -EBADF;
 	if (!procfiles[PROC_Q(file_inode(file))].lines)
@@ -857,6 +864,55 @@ static const struct inode_operations proc_text_iops = {
 	.getattr	= proc_text_getattr,
 };
 
+/*
+ * wait: its length is the number of children that have exited and not
+ * been waited for (APE's WNOHANG and listen1 look at that).  Reading it
+ * is await, done in pread for the process itself (p9_proc_wait_fd).
+ */
+static int proc_wait_getattr(struct mnt_idmap *idmap, const struct path *path,
+			     struct kstat *stat, u32 mask, unsigned int flags)
+{
+	struct inode *inode = d_inode(path->dentry);
+	struct task_struct *t = proc_task(inode), *th, *c;
+	rwlock_t *lk = p9_tasklist();
+	loff_t n = 0;
+
+	generic_fillattr(idmap, mask, inode, stat);
+	if (!t)
+		return 0;
+	if (lk) {
+		read_lock(lk);
+		for_each_thread(t, th)
+			list_for_each_entry(c, &th->children, sibling)
+				if (c->exit_state == EXIT_ZOMBIE)
+					n++;
+		read_unlock(lk);
+	}
+	put_task_struct(t);
+	stat->size = n;
+	return 0;
+}
+
+static const struct inode_operations proc_wait_iops = {
+	.getattr	= proc_wait_getattr,
+};
+
+bool p9_proc_wait_fd(unsigned int fd)
+{
+	struct file *f = fget(fd);
+	struct inode *inode;
+	bool ret = false;
+
+	if (!f)
+		return false;
+	inode = file_inode(f);
+	if (inode->i_sb->s_magic == P9PROC_MAGIC && PROC_Q(inode) == Qwait &&
+	    PROC_PID(inode) == task_tgid(current))
+		ret = true;
+	fput(f);
+	return ret;
+}
+
 static const struct file_operations proc_dbg_fops = {
 	.owner		= THIS_MODULE,
 	.open		= proc_dbg_open,
@@ -883,7 +939,7 @@ static struct inode *proc_inode(struct super_block *sb, struct pid *pid,
 
 	if (!inode)
 		return NULL;
-	inode->i_ino = pid ? ((u64)pid_vnr(pid) << 4 | q) : 1;
+	inode->i_ino = pid ? ((u64)pid_vnr(pid) << 5 | q) : 1;
 	inode->i_private = pid ? get_pid(pid) : NULL;
 	inode->i_generation = q;
 	if (t) {
@@ -907,6 +963,8 @@ static struct inode *proc_inode(struct super_block *sb, struct pid *pid,
 						  &proc_file_fops;
 		if (q == Qtext)
 			inode->i_op = &proc_text_iops;
+		else if (q == Qwait)
+			inode->i_op = &proc_wait_iops;
 	}
 	return inode;
 }
@@ -959,7 +1017,7 @@ static int proc_root_iterate(struct file *file, struct dir_context *ctx)
 		rcu_read_unlock();
 		len = snprintf(name, sizeof(name), "%d", nr);
 		ctx->pos = nr + 2 - 1;
-		if (!dir_emit(ctx, name, len, (u64)nr << 4, DT_DIR))
+		if (!dir_emit(ctx, name, len, (u64)nr << 5, DT_DIR))
 			return 0;
 		ctx->pos = nr + 2;
 	}

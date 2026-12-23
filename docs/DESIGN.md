@@ -235,6 +235,13 @@ program's handler, or kills it as before.
   descriptor number into `/srv/name` keeps a reference to that file; the
   Plan 9 `open` of a posted entry installs the very same file as a new
   descriptor, which is what `mount` needs.
+* `/proc/N/wait`: a process reading its own is doing `await`, so `pread`
+  on it is turned into `await` (the next child's wait message, consumed).
+  Its length is the number of exited children not yet waited for (zombie
+  children of any of the process's threads), which `listen1` and APE's
+  `wait4(WNOHANG)` check. Linux can only reap one's own children, so
+  another process reading the file gets an error, where Plan 9 would
+  hand it N's wait messages.
 * Debugging (`plan9/debug.c`), for acid: a stop is Linux's job control
   stop, so a stopped process's registers are its `pt_regs`; `regs` reads
   and writes them as a Plan 9 Ureg (trap number 3 after a breakpoint, else

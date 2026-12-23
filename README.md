@@ -322,6 +322,7 @@ Working (tested):
   to a running process (`acid pid`), through `/proc/N/mem`, `regs`, `fpregs`,
   `text`, `segment`, `note` and the `ctl` messages `hang`, `stop`,
   `waitstop`, `startstop` and `start`.
+* `/proc/N/wait`, as `aux/listen1 -p` and APE's `wait4(WNOHANG)` use it.
 
 Not done yet (roughly in order of importance):
 * illumos: doors, `/proc`, event ports, `lwp_sema_*` and `lwp_rwlock`
@@ -334,8 +335,9 @@ Not done yet (roughly in order of importance):
 * BSD `SO_NOSIGPIPE`; NetBSD and OpenBSD robust mutexes (their thread
   libraries have none to emulate); real priority boosting for FreeBSD's
   priority mutexes.
-* Plan 9 `#` device paths; `/proc` has no `wait`; `fpregs` shows
-  `MXCSRMASK` as 0 (Linux does not keep it); Plan 9 i386 binaries
+* Plan 9 `#` device paths; `/proc/N/wait` can only be read by process N
+  itself; `fpregs` shows `MXCSRMASK` as 0 (Linux does not keep it); Plan 9
+  i386 binaries
   (`int $64`, as in Glendix's samples).
 * Plan 9: the user set by `/dev/capuse` is only the Plan 9 name (the
   Linux uid stays the same); TLS has no SSLv3 and no RC4 or 3DES; `/net/cs` reads only
