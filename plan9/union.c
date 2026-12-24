@@ -880,6 +880,11 @@ int p9_jump_link(const struct path *p)
 	return jump_link(p);
 }
 
+bool p9_union_any(void)
+{
+	return !list_empty_careful(&unions);
+}
+
 /*
  * fd2path: a file reached through a union is named, as in Plan 9, by
  * the union's directory, not the member it really lives in (rc only

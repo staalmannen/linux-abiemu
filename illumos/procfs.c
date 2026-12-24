@@ -557,12 +557,18 @@ static void fill_lwpstatus(struct task_struct *t, struct il_lwpstatus *l)
 	if (c) {
 		int f = 0, why = 0, what = 0;
 
+		kernel_siginfo_t ki;
+
 		ilctl_lwp_state(c, t, &f, &why, &what);
 		if (f) {
 			l->pr_flags = f;
 			l->pr_why = why;
 			l->pr_what = what;
 		}
+		l->pr_cursig = ilctl_lwp_sig(c, t, &ki);
+		if (l->pr_cursig)
+			illumos_siginfo_fill(&ki, illumos_sig_to_linux(l->pr_cursig),
+					     l->pr_info);
 		ilctl_put(c);
 	}
 	l->ss_sp = t->sas_ss_sp;
@@ -573,6 +579,10 @@ static void fill_lwpstatus(struct task_struct *t, struct il_lwpstatus *l)
 	task_cputime_adjusted(t, &ut, &st);
 	ts_ns(&l->pr_utime, ut);
 	ts_ns(&l->pr_stime, st);
+	/* an exiting thread's kernel stack, with its registers, may be gone
+	 * (and the registers mean nothing then) */
+	if (t->flags & PF_EXITING)
+		return;
 	regs_to_greg(t, l->pr_reg);
 	if (l->pr_why == IL_PR_SYSENTRY || l->pr_why == IL_PR_SYSEXIT) {
 		struct pt_regs *r = task_pt_regs(t);
@@ -1012,6 +1022,8 @@ static int ctl_argsize(long code)
 	switch (code) {
 	case PCSTOP: case PCDSTOP: case PCWSTOP: case PCCSIG: case PCCFAULT:
 		return 0;
+	case PCSSIG:
+		return 256;		/* siginfo_t */
 	case PCTWSTOP: case PCRUN: case PCKILL: case PCUNKILL: case PCSET:
 	case PCUNSET: case PCNICE:
 		return 8;
@@ -1076,7 +1088,30 @@ static int ctl_op(struct ctlfile *cf, long code, const void *arg)
 		break;
 	case PCCSIG:
 	case PCCFAULT:
-		break;			/* nothing stops on signals or faults */
+	case PCSSIG:
+		t = only ? only : ilctl_stopped_lwp(c);
+		if (!t) {
+			err = -EBUSY;
+			break;
+		}
+		if (code == PCSSIG) {
+			int isig = *(const int *)arg;
+			kernel_siginfo_t ki;
+
+			clear_siginfo(&ki);
+			ki.si_signo = illumos_sig_to_linux(isig);
+			ki.si_code = SI_USER;
+			ki.si_pid = task_tgid_vnr(current);
+			if (isig && !ki.si_signo)
+				err = -EINVAL;
+			else
+				err = ilctl_set_sig(c, t, isig, &ki);
+		} else {
+			err = ilctl_clear(c, t, code == PCCSIG);
+		}
+		if (!only)
+			put_task_struct(t);
+		break;
 	case PCKILL:
 		if (!a || !illumos_sig_to_linux(a)) {
 			err = -EINVAL;

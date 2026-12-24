@@ -179,14 +179,20 @@ program's handler, or kills it as before.
   original namespace's mounts (`/dev/draw` under `/dev`) go away with it.
   `fd2path` names a file reached through a union by the union's
   directory, as Plan 9 does (rc only reads interactively from something
-  called `/dev/cons`). Creating a file or directory in a union
+  called `/dev/cons`), unless it was opened by its own name; `open` marks
+  such a file, and a relative name in a directory inside a member counts as
+  the union's. Creating a file or directory in a union
   (`atomic_open`, which Linux also calls for plain opens of names not
   yet looked up, and `mkdir`) makes it in the first member bound with
   `MCREATE` (`bind -c`), with `vfs_create`/`vfs_mkdir` there, and adds a
   magic link for it; without such a member it fails with Plan 9's
   "mounted directory forbids creation". Removing a name removes it from
   the member it lives in. A member server's error from a lookup that
-  missed is dropped, as Plan 9 reports such misses itself.
+  missed is dropped, as Plan 9 reports such misses itself. Renaming
+  needs nothing of the union: `wstat` finds the file in its member and
+  renames it there by its own path. As in Plan 9, a new name that is
+  taken is "file already exists" (checked first: Linux's 9P client
+  refuses `RENAME_NOREPLACE`), not replaced as by `rename(2)`.
 * `#σ` (`plan9/shr.c`), 9front's global mount points, is two global file
   systems that `abiemu-chroot` mounts: `p9shrctl` (`#σc`) at
   `/dev/p9shr`, where `mkdir` makes a share and a file created in it and
@@ -574,10 +580,32 @@ stopped LWPs, queued work). The last `ctl` closed clears the tracing
 sets and kills the process (`PR_KLC`) or sets it running (`PR_RLC`).
 `PCSHOLD` is applied by the LWP itself when it goes on.
 
-Not done: stops on signals and faults (the sets are only recorded),
-`PRSTEP`, `PCWATCH`, `PCAGENT`, `PCSFPREG`, `PCSSIG`, `PCUNKILL`
-(accepted, no effect), `PR_FORK`; `usage`, `xmap`, `auxv`, `sigact`,
-`object/`, `pr_ttydev`.
+Signal and fault stops: a probe on the `signal_generate` tracepoint
+(found with `for_each_kernel_tracepoint`) runs in the sender, often
+with the target's siglock held and interrupts off. If the signal is in
+the process's `PCSTRACE` set, or is a fault from the kernel (`SIGTRAP`
+→ `FLTBPT`/`FLTTRACE`, `SIGSEGV` → `FLTBOUNDS`/`FLTACCESS`, `SIGILL`,
+`SIGFPE`, `SIGBUS`) in its `PCSFAULT` set, it adds task work to the
+target, which runs in the target's `get_signal()` before the signal is
+dequeued. That stops first `PR_FAULTED`, then `PR_SIGNALLED` with
+`pr_cursig` and `pr_info`. A fault or signal the debugger cleared
+(`PCCFAULT`, `PCCSIG`, `PRCFAULT`, `PRCSIG`) is dequeued, unacted on;
+one `PCSSIG` put in its place is sent. A thread already in
+`get_signal()` past its task work takes the signal first: a probe on
+`signal_deliver` notes it, the work runs just before the handler (on the
+way out, with the frame built), stops there, and a cleared signal makes
+`illumos_sig_deliver()` return through `sigreturn` without the handler,
+putting back a one-shot handler that taking it reset. The fast trap
+(`int $0xd2`, a `SIGSEGV` that `illumos_trap()` emulates) never stops.
+
+`setcontext()` on a ucontext that is not one of our signal frames (libc
+replays a signal it held back in a critical section from its own copy)
+loads the registers and signal mask from it directly.
+
+Not done: stops for signals blocked or ignored when sent (illumos stops
+when they are taken), `PRSTEP`, `PCWATCH`, `PCAGENT`, `PCSFPREG`,
+`PCUNKILL` (accepted, no effect), `PR_FORK`; `usage`, `xmap`, `auxv`,
+`sigact`, `object/`, `pr_ttydev`.
 
 ## Adding a personality
 

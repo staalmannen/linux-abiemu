@@ -309,8 +309,9 @@ Working (tested):
   by `abiemu-chroot`): `psinfo`, `status`, `cred`, `map`, `as`,
   `lpsinfo`/`lstatus`, `lwp/N/lwpsinfo`/`lwpstatus`, `path/` and `fd/`
   links, `cwd`, `root`, `self`, and `ctl`/`lwp/N/lwpctl` to stop and
-  trace (stop, run, system call entry and exit stops, setting registers
-  and held signals, run- and kill-on-last-close); libproc's `Pgrab`
+  trace (stop, run, system call entry and exit stops, signal and fault
+  stops with clearing or replacing the signal, setting registers and
+  held signals, run- and kill-on-last-close); libproc's `Pgrab`
   (also stopping the process) and `Prelease`, `proc_arg_psinfo` and
   `proc_get_cred` work on it.
 * Plan 9: the a.out loader and `_tos`, all file system calls with
@@ -331,8 +332,8 @@ Working (tested):
 * 9front's rio with acme, clock and rc in its windows, driven by mouse
   and keyboard; the plumber, with acme opening plumbed and button 3
   clicked files; file servers' own error strings (`unrecognized wctl
-  command`), and creating and removing files in union directories
-  (`bind -c`, with Plan 9's error without it);
+  command`), and creating, removing and renaming files in union
+  directories (`bind -c`, with Plan 9's error without it);
   factotum, with `auth/userpasswd` as a client and `/srv/factotum`;
   exportfs through `srvfs` and over TCP (`aux/listen1`, `srv`, `mount`);
   an auth server (`wrkey`, `keyfs`, `changeuser`, `authsrv`) and an hjfs
@@ -349,8 +350,8 @@ Working (tested):
 * `/proc/N/wait`, as `aux/listen1 -p` and APE's `wait4(WNOHANG)` use it.
 
 Not done yet (roughly in order of importance):
-* illumos: `/proc` stops on signals and faults (`PCSTRACE`, `PCSFAULT` are
-  recorded only), single steps, watchpoints, the agent LWP, floating
+* illumos: `/proc` stops for signals that are blocked or ignored when
+  sent, `PCUNKILL`, single steps, watchpoints, the agent LWP, floating
   point registers through `ctl`; `usage`, `xmap`, `auxv`, `object/`; door
   unreferenced notifications (`DOOR_UNREF`),
   setting privileges (accepted, no effect), event ports, `lwp_sema_*` and `lwp_rwlock`

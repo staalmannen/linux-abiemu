@@ -13,16 +13,25 @@
  *	at a traced exit, from illumos_set_result() with the result set;
  *	for a directed stop (PCSTOP, PCDSTOP), through task work added
  *	with TWA_SIGNAL, which runs on the way back to user mode and
- *	interrupts a sleeping system call (restarted after the stop).
+ *	interrupts a sleeping system call (restarted after the stop);
+ *	for a traced fault, then a traced signal, through task work that
+ *	the signal_generate tracepoint adds: it runs in get_signal()
+ *	before the signal is taken.  A fault or signal the debugger
+ *	cleared (PCCFAULT, PCCSIG, PCRUN's PRCFAULT and PRCSIG) is then
+ *	taken off the pending set, and one PCSSIG put there is sent.
+ *	A thread already in get_signal() past its task work takes the
+ *	signal first (signal_deliver notes that), and the work runs just
+ *	before the handler would: the stop is then made there, and a
+ *	cleared signal's handler is skipped (illumos_sig_deliver()).
  *
  * A process is stopped when all its LWPs are.  The state is kept per
  * process, by tgid with the process's start time (an entry of a dead
  * process does not apply to the next one with its pid), and freed with
  * the last reference: the open ctl files, stopped LWPs and queued work.
  *
- * Not here: stops on signals (PCSTRACE) and faults (PCSFAULT), which
- * are recorded but never stop the process, single steps (PRSTEP),
- * watchpoints (PCWATCH) and the agent LWP (PCAGENT).
+ * Not here: stops for signals that are blocked or ignored when sent
+ * (illumos stops for them when they are taken), PCUNKILL, single steps
+ * (PRSTEP), watchpoints (PCWATCH) and the agent LWP (PCAGENT).
  */
 #include <linux/kernel.h>
 #include <linux/slab.h>
@@ -34,6 +43,8 @@
 #include <linux/wait.h>
 #include <linux/mutex.h>
 #include <linux/kref.h>
+#include <linux/tracepoint.h>
+#include <trace/events/signal.h>
 #include "illumos.h"
 
 static DEFINE_XARRAY(ilctls);
@@ -156,6 +167,7 @@ static void il_stop(struct ilctl *c, int why, int what)
 	struct ilthr *th = ilctl_thr(c, current, true);
 	u32 hold[4];
 	bool sethold;
+	int newsig = 0;
 
 	if (!th)
 		return;
@@ -176,7 +188,14 @@ static void il_stop(struct ilctl *c, int why, int what)
 	sethold = th->sethold;
 	th->sethold = false;
 	memcpy(hold, th->hold, sizeof(hold));
+	if (why != IL_PR_SIGNALLED && th->cursig) {
+		/* PCSSIG while stopped for something else: sent now */
+		newsig = th->cursig;
+		th->cursig = 0;
+	}
 	spin_unlock_irq(&c->lock);
+	if (newsig)
+		send_sig(illumos_sig_to_linux(newsig), current, 1);
 	if (sethold) {		/* PCSHOLD while stopped */
 		sigset_t set = { .sig[0] = illumos_sigset_to_linux(hold) };
 
@@ -409,6 +428,10 @@ int ilctl_run(struct ilctl *c, struct task_struct *only, unsigned long flags)
 		if (!th)
 			continue;
 		th->dstop = false;
+		if (th->stopped && (flags & IL_PRCSIG))
+			th->cursig = 0;
+		if (th->stopped && (flags & IL_PRCFAULT))
+			th->curflt = 0;
 		if (th->stopped) {
 			/* running from now on: a PCWSTOP that follows waits
 			 * for the next stop, not this one (the LWP may not
@@ -512,4 +535,319 @@ void ilctl_last_close(struct ilctl *c)
 	} else if (flags & IL_PR_RLC) {
 		ilctl_run(c, NULL, 0);
 	}
+}
+
+/*
+ * Signal and fault stops.  The signal_generate tracepoint runs in the
+ * sender, often with the target's siglock held and interrupts off: it
+ * only checks the traced sets (under RCU, no reference) and adds task
+ * work to the target, which runs in the target's get_signal(), before
+ * the signal is dequeued, where it may sleep.
+ */
+struct ilsigw {
+	struct callback_head	cb;
+	int			sig;	/* Linux number */
+	int			flt;	/* illumos fault, if one */
+	kernel_siginfo_t	info;
+};
+
+#define FLTILL		1
+#define FLTPRIV		2
+#define FLTBPT		3
+#define FLTTRACE	4
+#define FLTACCESS	5
+#define FLTBOUNDS	6
+#define FLTIOVF		7
+#define FLTIZDIV	8
+#define FLTFPE		9
+
+/* the illumos fault a signal from the kernel stands for, or 0 */
+static int fault_of(int sig, const kernel_siginfo_t *info)
+{
+	int code = info->si_code;
+
+	if (code <= 0 && code != SI_KERNEL)
+		return 0;			/* sent by a process */
+	switch (sig) {
+	case SIGTRAP:
+		return code == TRAP_TRACE ? FLTTRACE : FLTBPT;
+	case SIGSEGV:
+		return code == SEGV_ACCERR ? FLTACCESS : FLTBOUNDS;
+	case SIGBUS:
+		return FLTACCESS;
+	case SIGILL:
+		return code == ILL_PRVOPC || code == ILL_PRVREG ? FLTPRIV : FLTILL;
+	case SIGFPE:
+		return code == FPE_INTDIV ? FLTIZDIV :
+		       code == FPE_INTOVF ? FLTIOVF : FLTFPE;
+	}
+	return 0;
+}
+
+/* is @sig still waiting for the current thread, and not blocked? */
+static bool sig_waiting(int sig)
+{
+	bool r;
+
+	spin_lock_irq(&current->sighand->siglock);
+	r = !sigismember(&current->blocked, sig) &&
+	    (sigismember(&current->pending.signal, sig) ||
+	     sigismember(&current->signal->shared_pending.signal, sig));
+	spin_unlock_irq(&current->sighand->siglock);
+	return r;
+}
+
+/* take @sig off the current thread's (or process's) pending set */
+static void sig_discard(int sig)
+{
+	kernel_siginfo_t info;
+	enum pid_type type;
+	sigset_t others;
+
+	sigfillset(&others);
+	sigdelset(&others, sig);
+	spin_lock_irq(&current->sighand->siglock);
+	dequeue_signal(&others, &info, &type);
+	spin_unlock_irq(&current->sighand->siglock);
+}
+
+/* a signal that is not to be acted on: pending, or already taken */
+static void sig_drop(struct ilctl *c, struct ilthr *th, int sig, bool taken)
+{
+	if (!taken) {
+		sig_discard(sig);
+		return;
+	}
+	spin_lock_irq(&c->lock);
+	th->dropsig = sig;
+	spin_unlock_irq(&c->lock);
+}
+
+/* illumos_sig_deliver(): is this delivery of @lsig one to skip? */
+bool ilctl_drop_delivery(int lsig)
+{
+	struct ilctl *c = ilctl_find(current);
+	struct ilthr *th;
+	bool drop = false;
+
+	if (!c)
+		return false;
+	th = ilctl_thr(c, current, false);
+	if (th) {
+		spin_lock_irq(&c->lock);
+		if (th->dropsig == lsig) {
+			th->dropsig = 0;
+			drop = true;
+		}
+		spin_unlock_irq(&c->lock);
+	}
+	ilctl_put(c);
+	return drop;
+}
+
+static void il_sig_work(struct callback_head *cb)
+{
+	struct ilsigw *w = container_of(cb, struct ilsigw, cb);
+	struct ilctl *c = ilctl_find(current);
+	struct ilthr *th;
+	int isig = illumos_sig_from_linux(w->sig), nsig;
+	bool cleared, taken = false;
+
+	if (c) {
+		clear_bit(w->sig - 1, &c->sigq);
+		taken = test_and_clear_bit(w->sig - 1, &c->sigdlv);
+	}
+	if (!c || (!taken && !sig_waiting(w->sig)))
+		goto out;
+	/* the fast trap is a SIGSEGV that illumos_trap() emulates */
+	if (w->sig == SIGSEGV && w->info.si_code == SI_KERNEL &&
+	    illumos_is_fasttrap(task_pt_regs(current)->ip))
+		goto out;
+	th = ilctl_thr(c, current, true);
+	if (!th)
+		goto out;
+	if (w->flt && set_has(c->flttrace, 4, w->flt)) {
+		spin_lock_irq(&c->lock);
+		th->curflt = w->flt;
+		spin_unlock_irq(&c->lock);
+		il_stop(c, IL_PR_FAULTED, w->flt);
+		spin_lock_irq(&c->lock);
+		cleared = !th->curflt;
+		th->curflt = 0;
+		spin_unlock_irq(&c->lock);
+		if (cleared) {		/* no fault, so no signal */
+			sig_drop(c, th, w->sig, taken);
+			goto out;
+		}
+	}
+	if (isig && set_has(c->sigtrace, 4, isig)) {
+		spin_lock_irq(&c->lock);
+		th->cursig = isig;
+		th->info = w->info;
+		spin_unlock_irq(&c->lock);
+		il_stop(c, IL_PR_SIGNALLED, isig);
+		spin_lock_irq(&c->lock);
+		nsig = th->cursig;
+		th->cursig = 0;
+		spin_unlock_irq(&c->lock);
+		if (nsig != isig) {	/* cleared, or PCSSIG put another */
+			sig_drop(c, th, w->sig, taken);
+			if (nsig)
+				send_sig(illumos_sig_to_linux(nsig), current, 1);
+		}
+	}
+out:
+	ilctl_put(c);
+	kfree(w);
+}
+
+static void il_sig_probe(void *data, int sig, struct kernel_siginfo *info,
+			 struct task_struct *t, int group, int result)
+{
+	struct ilsigw *w;
+	struct ilctl *c;
+	kernel_siginfo_t ki;
+	int isig, flt = 0;
+	bool want = false;
+
+	if (result != TRACE_SIGNAL_DELIVERED || sig == SIGKILL ||
+	    sig == SIGSTOP || (t->flags & PF_EXITING))
+		return;
+	if (info == SEND_SIG_NOINFO || info == SEND_SIG_PRIV) {
+		clear_siginfo(&ki);
+		ki.si_signo = sig;
+		ki.si_code = info == SEND_SIG_PRIV ? SI_KERNEL : SI_USER;
+	} else {
+		ki = *info;
+	}
+	isig = illumos_sig_from_linux(sig);
+	rcu_read_lock();
+	c = xa_load(&ilctls, task_tgid_nr(t));
+	if (c && c->start == t->group_leader->start_time) {
+		flt = fault_of(sig, &ki);
+		if (flt && !set_has(c->flttrace, 4, flt))
+			flt = 0;
+		want = flt || (isig && set_has(c->sigtrace, 4, isig));
+		if (want && sig <= BITS_PER_LONG)
+			set_bit(sig - 1, &c->sigq);
+	}
+	rcu_read_unlock();
+	if (!want)
+		return;
+	w = kmalloc(sizeof(*w), GFP_ATOMIC);
+	if (!w)
+		return;
+	init_task_work(&w->cb, il_sig_work);
+	w->sig = sig;
+	w->flt = flt;
+	w->info = ki;
+	if (task_work_add(t, &w->cb, TWA_SIGNAL))
+		kfree(w);
+}
+
+/* the signal @t is stopped for (or PCSSIG set), with its siginfo */
+int ilctl_lwp_sig(struct ilctl *c, struct task_struct *t, kernel_siginfo_t *info)
+{
+	struct ilthr *th = ilctl_thr(c, t, false);
+	int sig = 0;
+
+	if (!th)
+		return 0;
+	spin_lock_irq(&c->lock);
+	if (th->stopped && th->cursig) {
+		sig = th->cursig;
+		*info = th->info;
+	}
+	spin_unlock_irq(&c->lock);
+	return sig;
+}
+
+/* PCSSIG: @t's current signal becomes @isig (0: none) */
+int ilctl_set_sig(struct ilctl *c, struct task_struct *t, int isig,
+		  const kernel_siginfo_t *info)
+{
+	struct ilthr *th = ilctl_thr(c, t, false);
+	int err = -EBUSY;
+
+	if (!th)
+		return err;
+	spin_lock_irq(&c->lock);
+	if (th->stopped) {
+		th->cursig = isig;
+		if (isig)
+			th->info = *info;
+		err = 0;
+	}
+	spin_unlock_irq(&c->lock);
+	return err;
+}
+
+/* PCCSIG, PCCFAULT */
+int ilctl_clear(struct ilctl *c, struct task_struct *t, bool sig)
+{
+	struct ilthr *th = ilctl_thr(c, t, false);
+
+	if (!th)
+		return 0;
+	spin_lock_irq(&c->lock);
+	if (sig)
+		th->cursig = 0;
+	else
+		th->curflt = 0;
+	spin_unlock_irq(&c->lock);
+	return 0;
+}
+
+/* in get_signal(), the signal taken (siglock held): note a race */
+static void il_dlv_probe(void *data, int sig, struct kernel_siginfo *info,
+			 struct k_sigaction *ka)
+{
+	struct ilctl *c;
+
+	if (sig < 1 || sig > BITS_PER_LONG)
+		return;
+	rcu_read_lock();
+	c = xa_load(&ilctls, task_tgid_nr(current));
+	if (c && c->start == current->group_leader->start_time &&
+	    test_bit(sig - 1, &c->sigq))
+		set_bit(sig - 1, &c->sigdlv);
+	rcu_read_unlock();
+}
+
+static struct tracepoint *tp_signal_generate, *tp_signal_deliver;
+
+static void __init find_tp(struct tracepoint *tp, void *priv)
+{
+	if (!strcmp(tp->name, "signal_generate"))
+		tp_signal_generate = tp;
+	else if (!strcmp(tp->name, "signal_deliver"))
+		tp_signal_deliver = tp;
+}
+
+int __init ilctl_sig_init(void)
+{
+	int err;
+
+	for_each_kernel_tracepoint(find_tp, NULL);
+	if (!tp_signal_generate || !tp_signal_deliver) {
+		pr_warn("abi_illumos: no signal tracepoints: no signal stops\n");
+		tp_signal_generate = NULL;
+		return 0;
+	}
+	err = tracepoint_probe_register(tp_signal_deliver, il_dlv_probe, NULL);
+	if (err)
+		return err;
+	err = tracepoint_probe_register(tp_signal_generate, il_sig_probe, NULL);
+	if (err)
+		tracepoint_probe_unregister(tp_signal_deliver, il_dlv_probe, NULL);
+	return err;
+}
+
+void ilctl_sig_exit(void)
+{
+	if (!tp_signal_generate)
+		return;
+	tracepoint_probe_unregister(tp_signal_generate, il_sig_probe, NULL);
+	tracepoint_probe_unregister(tp_signal_deliver, il_dlv_probe, NULL);
+	tracepoint_synchronize_unregister();
 }

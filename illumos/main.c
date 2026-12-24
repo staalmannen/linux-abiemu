@@ -228,6 +228,15 @@ static void illumos_exec_setup(struct pt_regs *regs)
 enum { T_FNULL, T_FGETFP, T_FSETFP, T_GETHRTIME, T_GETHRVTIME,
        T_GETHRESTIME, T_GETLGRP };
 
+/* is the instruction at @ip illumos' fast trap (emulated, see below)? */
+bool illumos_is_fasttrap(unsigned long ip)
+{
+	u8 insn[2];
+
+	return !copy_from_user(insn, (void __user *)ip, 2) &&
+	       insn[0] == 0xcd && insn[1] == T_FASTTRAP;
+}
+
 static int illumos_trap(struct abi_ctx *ctx, struct sigcontext *sc)
 {
 	u8 insn[2];
@@ -302,8 +311,15 @@ static int __init abi_illumos_init(void)
 		illumos_door_exit();
 		return err;
 	}
+	err = ilctl_sig_init();
+	if (err) {
+		illumos_proc_exit();
+		illumos_door_exit();
+		return err;
+	}
 	err = abi_register_personality(&illumos_personality);
 	if (err) {
+		ilctl_sig_exit();
 		illumos_proc_exit();
 		illumos_door_exit();
 	}
@@ -313,6 +329,7 @@ static int __init abi_illumos_init(void)
 static void __exit abi_illumos_exit(void)
 {
 	abi_unregister_personality(&illumos_personality);
+	ilctl_sig_exit();
 	illumos_proc_exit();
 	illumos_door_exit();
 	ilctl_exit();

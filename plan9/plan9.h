@@ -162,6 +162,7 @@ int p9_setpgid_call(pid_t pid, pid_t pgid);
 bool p9_proc_wait_fd(unsigned int fd);
 void p9_rfork_child(struct abi_ctx *parent, struct task_struct *child);
 void p9_rgroup_exit(void);
+bool p9_union_any(void);
 char *p9_union_name(const struct path *p, char *name, char *buf, size_t n);
 void p9_union_exit(void);
 /* dev.c */

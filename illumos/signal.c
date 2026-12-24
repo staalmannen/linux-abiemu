@@ -346,6 +346,13 @@ static void illumos_siginfo_from_linux(const kernel_siginfo_t *info,
 	}
 }
 
+/* an illumos siginfo_t (256 bytes) at @out, for /proc's pr_info */
+void illumos_siginfo_fill(const kernel_siginfo_t *info, int lsig, void *out)
+{
+	static_assert(sizeof(struct illumos_siginfo) == 256);
+	illumos_siginfo_from_linux(info, out, lsig, 0);
+}
+
 static long illumos_waitsys_post(struct abi_ctx *ctx, long ret)
 {
 	struct illumos_siginfo *si;
@@ -452,6 +459,23 @@ int illumos_sig_deliver(struct abi_ctx *ctx, int lsig, unsigned long handler,
 	u64 *g;
 	int err = -EFAULT;
 
+	/*
+	 * A debugger cleared this signal after it was taken (prctl.c): no
+	 * handler, and a one-shot handler (SA_RESETHAND, System V signal())
+	 * that taking it reset is put back, as if it had never come.
+	 */
+	if (ilctl_drop_delivery(lsig)) {
+		struct k_sigaction *ka;
+
+		spin_lock_irq(&current->sighand->siglock);
+		ka = &current->sighand->action[lsig - 1];
+		if (ka->sa.sa_handler == SIG_DFL &&
+		    (ka->sa.sa_flags & SA_RESETHAND))
+			ka->sa.sa_handler = (__sighandler_t)ABI_TRAMP_ENTRY;
+		spin_unlock_irq(&current->sighand->siglock);
+		return abi_sigreturn(ctx, lframe);
+	}
+
 	lf = kmalloc(sizeof(*lf), GFP_KERNEL);
 	f = kzalloc(sizeof(*f), GFP_KERNEL);
 	if (!lf || !f) {
@@ -546,8 +570,8 @@ long illumos_sig_return(struct abi_ctx *ctx)
 /*
  * context(int flag, ...): GETCONTEXT 0, SETCONTEXT 1, GETUSTACK 2,
  * SETUSTACK 3.  libc's signal wrapper leaves a handler through
- * setcontext() on the ucontext it was given; that is the case we
- * support.
+ * setcontext() on the ucontext it was given: on one of our frames that
+ * is a sigreturn; any other is loaded directly (illumos_setcontext).
  */
 #define UC_FPU		0x08
 
@@ -591,6 +615,49 @@ static long illumos_getcontext(struct abi_ctx *ctx, unsigned long uaddr)
 	return ret;
 }
 
+/*
+ * setcontext() on any other ucontext (libc's copy, when it held a
+ * signal back in a critical section and runs the handler later; or a
+ * context of the program's own): the registers and the signal mask are
+ * taken from it as they are.  The floating point state is left alone.
+ */
+static long illumos_setcontext(struct abi_ctx *ctx, unsigned long uaddr)
+{
+	struct pt_regs *r = ctx->regs;
+	struct illumos_ucontext *uc;
+	long ret = 0;
+	u64 *g;
+
+	uc = kmalloc(sizeof(*uc), GFP_KERNEL);
+	if (!uc)
+		return -ENOMEM;
+	if (copy_from_user(uc, (void __user *)uaddr, sizeof(*uc))) {
+		ret = -EFAULT;
+		goto out;
+	}
+	if (uc->uc_flags & UC_SIGMASK) {
+		sigset_t set = { .sig[0] = illumos_sigset_to_linux(uc->uc_sigmask) };
+
+		sigdelsetmask(&set, sigmask(SIGKILL) | sigmask(SIGSTOP));
+		sigprocmask(SIG_SETMASK, &set, NULL);
+	}
+	if (uc->uc_flags & UC_CPU) {
+		g = uc->gregs;
+		r->r15 = g[IR_R15]; r->r14 = g[IR_R14]; r->r13 = g[IR_R13];
+		r->r12 = g[IR_R12]; r->r11 = g[IR_R11]; r->r10 = g[IR_R10];
+		r->r9 = g[IR_R9]; r->r8 = g[IR_R8]; r->di = g[IR_RDI];
+		r->si = g[IR_RSI]; r->bp = g[IR_RBP]; r->bx = g[IR_RBX];
+		r->dx = g[IR_RDX]; r->cx = g[IR_RCX]; r->ax = g[IR_RAX];
+		r->ip = g[IR_RIP]; r->sp = g[IR_RSP];
+		/* only the flags a program may set (as sigreturn does) */
+		r->flags = (r->flags & ~0xdd5UL) | (g[IR_RFL] & 0xdd5UL);
+		ctx->flags |= ABI_F_NORESULT;
+	}
+out:
+	kfree(uc);
+	return ret;
+}
+
 long illumos_sys_context(struct abi_ctx *ctx)
 {
 	long ret;
@@ -600,7 +667,9 @@ long illumos_sys_context(struct abi_ctx *ctx)
 		return illumos_getcontext(ctx, ctx->args[1]);
 	case 1:
 		ret = illumos_sigreturn_frame(ctx, ctx->args[1]);
-		return ret == -EINVAL ? -ENOSYS : ret;
+		if (ret == -EINVAL)	/* not a frame of ours */
+			ret = illumos_setcontext(ctx, ctx->args[1]);
+		return ret;
 	case 2:		/* no user level thread stack recorded */
 		return put_user(0UL, (unsigned long __user *)ctx->args[1]) ?
 			-EFAULT : 0;

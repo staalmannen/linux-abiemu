@@ -4,6 +4,7 @@
  */
 #include <linux/kernel.h>
 #include <linux/fs.h>
+#include <linux/fs_struct.h>
 #include <linux/file.h>
 #include <linux/fdtable.h>
 #include <linux/anon_inodes.h>
@@ -255,6 +256,8 @@ static long p9_open_trunc(struct abi_ctx *ctx, unsigned int flags,
 			   perm);
 }
 
+static long p9_open_post(struct abi_ctx *ctx, long ret);
+
 /* open(char *name, int mode) */
 static long p9_sys_open(struct abi_ctx *ctx)
 {
@@ -290,11 +293,95 @@ static long p9_sys_open(struct abi_ctx *ctx)
 			return fd;
 	}
 
+	ctx->post = p9_open_post;
 	if (ctx->args[1] & P9_OTRUNC)
 		return p9_open_trunc(ctx, p9_omode(ctx->args[1]) | O_LARGEFILE,
 				     0);
 	return abi_native4(ctx, __NR_openat, AT_FDCWD, ctx->args[0],
 			   p9_omode(ctx->args[1]) | O_LARGEFILE, 0);
+}
+
+/* Plan 9's cleanname, for an absolute name: by the text alone */
+static void p9_cleanname(char *name)
+{
+	char *r = name, *w = name, *e;
+
+	while (*r) {
+		while (*r == '/')
+			r++;
+		if (!*r)
+			break;
+		e = strchrnul(r, '/');
+		if (e - r == 2 && r[0] == '.' && r[1] == '.') {
+			while (w > name && *--w != '/')
+				;
+		} else if (e - r != 1 || r[0] != '.') {
+			*w++ = '/';
+			memmove(w, r, e - r);
+			w += e - r;
+		}
+		r = e;
+	}
+	if (w == name)
+		*w++ = '/';
+	*w = 0;
+}
+
+/*
+ * A file in a member of a union can be opened by the union's name or by
+ * its own, and fd2path says which it was.  Later only the member's path is
+ * left, so a file opened by its own name is marked, in a bit of f_flags
+ * that Linux neither uses nor lets fcntl change.
+ */
+#define P9_OWNNAME	(1U << 30)
+
+static void p9_mark_name(const char __user *uname, long fd)
+{
+	char *name, *buf, *p;
+	struct file *file;
+	struct path cwd;
+
+	if (!p9_union_any())
+		return;
+	file = fget_raw(fd);
+	if (!file)
+		return;
+	name = p9_strdup_user((unsigned long)uname, PATH_MAX);
+	buf = kmalloc(2 * PATH_MAX, GFP_KERNEL);
+	if (IS_ERR(name) || !buf)
+		goto out;
+	if (name[0] == '/') {
+		strscpy(buf, name, PATH_MAX);
+	} else {
+		/* in a directory of a member there is no telling: as before */
+		get_fs_pwd(current->fs, &cwd);
+		p = d_path(&cwd, buf + PATH_MAX, PATH_MAX);
+		if (!IS_ERR(p) && p9_union_name(&cwd, p, buf, PATH_MAX) != p)
+			p = ERR_PTR(-ENOENT);
+		path_put(&cwd);
+		if (IS_ERR(p) || strlen(p) + strlen(name) + 2 > PATH_MAX)
+			goto out;
+		snprintf(buf, PATH_MAX, "%s/%s", p, name);
+	}
+	p9_cleanname(buf);
+	p = d_path(&file->f_path, buf + PATH_MAX, PATH_MAX);
+	if (!IS_ERR(p) && !strcmp(p, buf)) {
+		spin_lock(&file->f_lock);
+		file->f_flags |= P9_OWNNAME;
+		spin_unlock(&file->f_lock);
+	}
+out:
+	if (!IS_ERR(name))
+		kfree(name);
+	kfree(buf);
+	fput(file);
+}
+
+static long p9_open_post(struct abi_ctx *ctx, long ret)
+{
+	if (ret >= 0)
+		p9_mark_name((const char __user *)ctx->args[0], ret);
+	return ret;
 }
 
 /* create(char *name, int mode, ulong perm) */
@@ -551,7 +638,7 @@ static long p9_sys_fd2path(struct abi_ctx *ctx)
 	} else {
 		p = d_path(&file->f_path, buf, PATH_MAX);
 	}
-	if (!pipe && !IS_ERR(p))
+	if (!pipe && !IS_ERR(p) && !(file->f_flags & P9_OWNNAME))
 		p = p9_union_name(&file->f_path, p, buf, PATH_MAX);
 	fput(file);
 	if (IS_ERR(p))
