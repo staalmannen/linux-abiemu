@@ -33,6 +33,7 @@
 #include <linux/fs.h>
 #include <linux/kthread.h>
 #include <linux/net.h>
+#include <net/sock.h>
 #include <linux/slab.h>
 #include <linux/vmalloc.h>
 #include <linux/completion.h>
@@ -153,6 +154,8 @@ static DEFINE_MUTEX(muxes_lock);
 
 /* ---- socket pairs ---- */
 
+#define P9_PIPEBUF	(640 * 1024)
+
 int p9_socketpair(struct file **a, struct file **b)
 {
 	struct socket *s1, *s2;
@@ -172,6 +175,12 @@ int p9_socketpair(struct file **a, struct file **b)
 		sock_release(s2);
 		return err;
 	}
+	/*
+	 * A Plan 9 pipe takes 256 kB each way before a write waits.  Here an
+	 * skb's overhead counts too: a write of 4 kB costs over 8 kB.
+	 */
+	WRITE_ONCE(s1->sk->sk_sndbuf, P9_PIPEBUF);
+	WRITE_ONCE(s2->sk->sk_sndbuf, P9_PIPEBUF);
 	*a = sock_alloc_file(s1, 0, NULL);
 	if (IS_ERR(*a)) {
 		sock_release(s2);

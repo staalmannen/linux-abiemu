@@ -269,6 +269,20 @@ int main(int argc, char **argv)
 	check(p9sys(SYS(pipe), pfd) == 0, "pipe");
 	write(pfd[1], "back", 4);
 	check(read(pfd[0], buf, 4) == 4 && buf[0] == 'b', "pipe works backwards");
+	/* 256 kB in pieces of 4 kB fit; the alarm ends a write that waits */
+	{
+		static char piece[4096];
+		int n;
+
+		p9sys(SYS(alarm), 5000);
+		for (n = 0; n < 64; n++)
+			if (write(pfd[1], piece, sizeof(piece)) != sizeof(piece))
+				break;
+		p9sys(SYS(alarm), 0);
+		check(n == 64, "a pipe holds 256 kB");
+		while (n-- > 0)
+			read(pfd[0], piece, sizeof(piece));
+	}
 
 	/* rfork, exits and await */
 	pid = p9sys(SYS(rfork), RFPROC | RFFDG);

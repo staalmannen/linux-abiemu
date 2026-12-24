@@ -705,8 +705,31 @@ static long p9_sys_dup(struct abi_ctx *ctx)
 /* pipe(int fd[2]): Plan 9 pipes are bidirectional */
 static long p9_sys_pipe(struct abi_ctx *ctx)
 {
-	return abi_native4(ctx, __NR_socketpair, AF_UNIX, SOCK_STREAM, 0,
-			   ctx->args[0]);
+	struct file *f[2];
+	int fd[2], err;
+
+	fd[0] = get_unused_fd_flags(0);
+	if (fd[0] < 0)
+		return fd[0];
+	fd[1] = get_unused_fd_flags(0);
+	if (fd[1] < 0) {
+		put_unused_fd(fd[0]);
+		return fd[1];
+	}
+	err = p9_socketpair(&f[0], &f[1]);
+	if (!err && copy_to_user((void __user *)ctx->args[0], fd, sizeof(fd))) {
+		fput(f[0]);
+		fput(f[1]);
+		err = -EFAULT;
+	}
+	if (err) {
+		put_unused_fd(fd[0]);
+		put_unused_fd(fd[1]);
+		return err;
+	}
+	fd_install(fd[0], f[0]);
+	fd_install(fd[1], f[1]);
+	return 0;
 }
 
 /* fd2path(int fd, char *buf, int nbuf) */
