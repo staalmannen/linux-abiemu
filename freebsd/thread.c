@@ -557,7 +557,7 @@ static long umtx_set_ceiling(unsigned long obj, unsigned long ceiling,
 	return 0;
 }
 
-long freebsd_sys_umtx_op(struct abi_ctx *ctx)
+static long umtx_op(struct abi_ctx *ctx)
 {
 	unsigned long obj = ctx->args[0], val = ctx->args[2];
 	u32 v;
@@ -648,4 +648,27 @@ long freebsd_sys_umtx_op(struct abi_ctx *ctx)
 		return umtx_set_ceiling(obj, val, ctx->args[3]);
 	}
 	return -EOPNOTSUPP;
+}
+
+/*
+ * A successful _umtx_op() returns 0 on FreeBSD, and libthr relies on
+ * it: on amd64 its _umtx_op_err() is a bare system call stub that
+ * returns %rax, any non-zero value being an error number.  So the
+ * count of threads a native FUTEX_WAKE woke must not reach it: an
+ * unlock that woke one waiter read as EPERM, and libthr then left the
+ * loader lock's critical section counted ("exits with resources
+ * held!").
+ */
+static long umtx_ok_post(struct abi_ctx *ctx, long ret)
+{
+	return abi_is_error(ret) ? ret : 0;
+}
+
+long freebsd_sys_umtx_op(struct abi_ctx *ctx)
+{
+	long ret = umtx_op(ctx);
+
+	if (ctx->state == ABI_ST_NATIVE && !ctx->post)
+		ctx->post = umtx_ok_post;
+	return ret;
 }
