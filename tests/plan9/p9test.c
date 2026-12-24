@@ -92,6 +92,25 @@ static void dirname_(const uchar *d, char *out)
 static volatile int notes;
 static char lastnote[128];
 
+/* APE runs signal handlers so: NSAVE, the handler, NRSTR */
+enum { NSAVE = 2, NRSTR = 3, UPC = 18 };
+void aftersave(void);
+static volatile int saving, saved;
+static u64 savedpc;
+static int open_proc(long pid, const char *name, int mode);
+
+void aftersave1(u64 *u)
+{
+	u64 pc = savedpc;
+
+	saved++;
+	if (saving)		/* another, now that notes are let in again */
+		p9sys(SYS(pwrite), open_proc(_tos->pid, "note", OWRITE),
+		      "two", 3L, -1L);
+	u[UPC] = pc;
+	p9sys(SYS(noted), NRSTR);
+}
+
 void notehandler(void *ureg, char *note)
 {
 	int i;
@@ -100,6 +119,14 @@ void notehandler(void *ureg, char *note)
 		lastnote[i] = note[i];
 	lastnote[i] = 0;
 	notes++;
+	if (saving) {
+		u64 *u = ureg;
+
+		savedpc = u[UPC];
+		u[UPC] = (u64)aftersave;
+		saving--;
+		p9sys(SYS(noted), NSAVE);
+	}
 	p9sys(SYS(noted), NCONT);
 }
 
@@ -282,6 +309,15 @@ int main(int argc, char **argv)
 	p9sys(SYS(alarm), 50L);
 	p9sys(SYS(sleep), 500L);
 	check(notes == 1 && streq(lastnote, "alarm"), "alarm note delivered");
+
+	saving = 2;
+	fd = open_proc(_tos->pid, "note", OWRITE);
+	n = p9sys(SYS(pwrite), fd, "one", 3L, -1L);
+	p9sys(SYS(close), fd);
+	check(n == 3 && saved == 2 && notes == 3 && streq(lastnote, "two"),
+	      "noted: NSAVE, a note in between, NRSTR");
+	check(p9sys(SYS(noted), (long)NCONT) == -1, "noted outside a handler");
+	notes = 1;
 
 	/* as written: Go looks for "go: exit " and an exit message */
 	pid = p9sys(SYS(rfork), RFPROC | RFFDG);

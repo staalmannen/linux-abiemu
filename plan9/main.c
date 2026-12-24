@@ -246,6 +246,19 @@ static void p9_fork_child(struct abi_ctx *parent, struct pt_regs *child)
 static void p9_fork_return(struct pt_regs *regs)
 {
 	u32 pid = task_tgid_vnr(current);
+	struct p9_task *t = p9_task();
+
+	/* no handler, and in none: one that calls exec() blocks notes no more */
+	if (t) {
+		t->notified = false;
+		t->note_ureg = 0;
+		t->notify_idx = 0;
+		t->notify_fn = 0;
+	}
+	spin_lock_irq(&current->sighand->siglock);
+	sigemptyset(&current->blocked);
+	recalc_sigpending();
+	spin_unlock_irq(&current->sighand->siglock);
 
 	put_user(pid, (u32 __user *)(P9_TOS + P9_TOS_PID));
 	p9_mem_fork_return();

@@ -37,8 +37,8 @@
 
 struct p9_task {
 	char		errstr[P9_ERRMAX];
-	unsigned long	note_lframe;	/* Linux signal frame of the note */
-	unsigned long	note_ureg;	/* Plan 9 Ureg handed to the handler */
+	bool		notified;	/* in a note handler, until noted() */
+	unsigned long	note_ureg;	/* Plan 9 Ureg of the innermost note */
 	unsigned int	notify_idx;	/* notify(): signals done so far */
 	unsigned long	notify_fn;
 	unsigned int	mlock;		/* P9_MLOCK_*: "noswap" to carry out */
