@@ -544,6 +544,17 @@ call. libc sizes it from `privsys(PRIVSYS_GETIMPLINFO)`, so
 `priv_defs`, 3 chunks per set, the basic set) and `zone` reports the
 global zone with every privilege.
 
+`ucredsys` gives `ucred_get(pid)` and `getpeerucred(fd)` a fuller
+`ucred_s`: the privilege sets (a `prpriv_t` as `/proc/N/priv` has it)
+and the `prcred_t`. The peer of a Unix socket is the one Linux keeps
+(`sk_peer_cred`, `sk_peer_pid`: whoever connected, or made the
+socketpair); a pipe or any other file has none (`ENOTSUP`). The caller
+passes no size (libproc's `Psyscall()`, which runs it in the target for
+`pfiles`, leaves the buffer uninitialised): libc makes room for
+`UCRED_SIZE`, which counts `ngroups_max` groups. So `sysconfig()`
+reports `ngroups_max` as 256 and a ucred holds at most that many:
+Linux's 65536 made `UCRED_SIZE` larger than the 4 KiB `Psyscall()` takes.
+
 Not done: unreferenced notifications (`door_unref` waits forever);
 cancelling the server thread when its caller gives up.
 
@@ -664,7 +675,7 @@ instruction, which Linux sends as SIGTRAP/`TRAP_TRACE`, that is
 `FLTTRACE`, and the flag comes off again at that stop.
 
 Not done: stops for signals blocked or ignored when sent (illumos stops
-when they are taken), `getpeerucred()`, `PCWATCH`, `PCSFPREG`,
+when they are taken), `PCWATCH`, `PCSFPREG`,
 `PCUNKILL` (accepted, no effect), `PR_FORK`; `usage`, `xmap`, `pr_ttydev`.
 
 ## Adding a personality

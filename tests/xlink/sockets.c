@@ -64,6 +64,20 @@ ssize_t read(int, void *, size_t);
 int close(int);
 int memcmp(const void *, const void *, size_t);
 void *memset(void *, int, size_t);
+int fork(void);
+int getpid(void);
+unsigned int geteuid(void);
+int waitpid(int, int *, int);
+void _exit(int);
+int *___errno(void);
+
+typedef struct ucred_s ucred_t;
+ucred_t *ucred_get(int);
+int getpeerucred(int, ucred_t **);
+int ucred_getpid(const ucred_t *);
+unsigned int ucred_geteuid(const ucred_t *);
+int ucred_getgroups(const ucred_t *, const unsigned int **);
+void ucred_free(ucred_t *);
 
 static int fails;
 
@@ -186,11 +200,52 @@ static void test_unix_rights(void)
 	      got >= 0 && read(got, buf, 3) == 3 && !memcmp(buf, "fd!", 3));
 }
 
+/* ucred_get() and getpeerucred() (ucredsys) */
+static void test_ucred(void)
+{
+	ucred_t *uc = ucred_get(-1), *pu = 0;
+	const unsigned int *g;
+	int sv[2], p[2], child, st;
+	char c;
+
+	check("ucred: ucred_get(P_MYID)", uc != 0);
+	if (uc) {
+		check("ucred: pid", ucred_getpid(uc) == getpid());
+		check("ucred: euid", ucred_geteuid(uc) == geteuid());
+		check("ucred: groups", ucred_getgroups(uc, &g) >= 0);
+		ucred_free(uc);
+	}
+	check("ucred: ucred_get(no such pid)", ucred_get(999999) == 0);
+	socketpair(AF_UNIX, SOCK_STREAM, 0, sv);
+	child = fork();
+	if (child == 0) {	/* the peer: holds sv[1] until told to go */
+		close(sv[0]);
+		read(sv[1], &c, 1);
+		_exit(0);
+	}
+	close(sv[1]);
+	check("ucred: getpeerucred(socket)", getpeerucred(sv[0], &pu) == 0);
+	if (pu) {
+		/* the peer of a socketpair is whoever made it: this process */
+		check("ucred: peer pid", ucred_getpid(pu) == getpid());
+		check("ucred: peer euid", ucred_geteuid(pu) == geteuid());
+		ucred_free(pu);
+	}
+	write(sv[0], "x", 1);
+	waitpid(child, &st, 0);
+	close(sv[0]);
+	pipe(p);
+	pu = 0;
+	check("ucred: getpeerucred(pipe) is ENOTSUP",
+	      getpeerucred(p[0], &pu) != 0 && *___errno() == 48);
+}
+
 int main(void)
 {
 	test_tcp4();
 	test_udp6();
 	test_unix_rights();
+	test_ucred();
 	printf("RESULT sockets: %s\n", fails ? "FAIL" : "PASS");
 	return 0;
 }

@@ -318,7 +318,9 @@ Working (tested):
   ways, results too big for the caller's buffer in a new mapping, more
   server threads when they run out, `door_info`, `door_ucred`,
   `door_revoke`, `door_bind`, `door_setparam`, and `fattach`/`fdetach`
-  (`stat` shows `S_IFDOOR`). `privsys` and `zone` answer as much as libc's
+  (`stat` shows `S_IFDOOR`). `ucred_get()` and `getpeerucred()` (the
+  process at the other end of a Unix socket, which `pfiles` shows as
+  "peer:"). `privsys` and `zone` answer as much as libc's
   `ucred_*` and `priv_*` need (the global zone; root holds every
   privilege, others the basic set). A binary `/proc` (`ilproc`, mounted
   by `abiemu-chroot`): `psinfo`, `status`, `cred`, `map`, `as`,
@@ -372,8 +374,7 @@ Working (tested):
 * `/proc/N/wait`, as `aux/listen1 -p` and APE's `wait4(WNOHANG)` use it.
 
 Not done yet (roughly in order of importance):
-* illumos: `getpeerucred()` (`pfiles` shows no "peer:" lines), stops for
-  signals that are blocked or ignored when sent, `PCUNKILL`, watchpoints
+* illumos: stops for signals that are blocked or ignored when sent, `PCUNKILL`, watchpoints
   (`PCWATCH`, so `mdb`'s `::wp`), floating
   point registers through `ctl`; `usage`, `xmap`; 32-bit programs; door
   unreferenced notifications (`DOOR_UNREF`),

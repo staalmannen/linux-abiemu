@@ -155,6 +155,7 @@ void illumos_proc_exit(void);
 bool illumos_is_proc_dev(dev_t dev);
 /* priv.c */
 long il_privsys(struct abi_ctx *ctx);
+long il_ucredsys(struct abi_ctx *ctx);
 unsigned int il_oflags_from_linux(unsigned int f);
 #define ILLUMOS_PRPRIV_SIZE	(12 + 16 * 3 + 12)
 size_t illumos_fill_prpriv(struct task_struct *t, void *buf);

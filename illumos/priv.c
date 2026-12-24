@@ -12,6 +12,10 @@
  */
 #include <linux/cred.h>
 #include <linux/slab.h>
+#include <linux/file.h>
+#include <linux/net.h>
+#include <linux/uaccess.h>
+#include <net/sock.h>
 #include "illumos.h"
 
 #define PRIVSYS_SETPPRIV	0
@@ -210,15 +214,11 @@ static size_t implinfo(u8 *p)
  * As privsys() reports them: root holds every privilege, others the
  * basic set.
  */
-size_t illumos_fill_prpriv(struct task_struct *t, void *buf)
+static size_t fill_prpriv(void *buf, bool root)
 {
 	u32 *p = buf, *set = p + 3;
-	bool root;
 	int i;
 
-	rcu_read_lock();
-	root = uid_eq(__task_cred(t)->euid, GLOBAL_ROOT_UID);
-	rcu_read_unlock();
 	p[0] = 4;
 	p[1] = PRIV_SETSIZE;
 	p[2] = 12;
@@ -229,6 +229,131 @@ size_t illumos_fill_prpriv(struct task_struct *t, void *buf)
 	set[1] = 12;
 	set[2] = 0;
 	return ILLUMOS_PRPRIV_SIZE;
+}
+
+size_t illumos_fill_prpriv(struct task_struct *t, void *buf)
+{
+	bool root;
+
+	rcu_read_lock();
+	root = uid_eq(__task_cred(t)->euid, GLOBAL_ROOT_UID);
+	rcu_read_unlock();
+	return fill_prpriv(buf, root);
+}
+
+/*
+ * ucredsys(): ucred_get(pid) and getpeerucred(fd).  A ucred_t is a
+ * header with offsets to a prpriv_t and a prcred_t (with its groups,
+ * last since it varies); no audit information or label (offset 0).
+ */
+#define UCREDSYS_UCREDGET	0
+#define UCREDSYS_GETPEERUCRED	1
+#define IL_NGROUPS_MAX		256	/* sysconfig()'s ngroups_max */
+
+struct il_ucred {
+	u32	uc_size, uc_credoff, uc_privoff;
+	s32	uc_pid;
+	u32	uc_audoff;
+	s32	uc_zoneid, uc_projid;
+	u32	uc_labeloff;
+};
+
+static long put_ucred(void __user *u, const struct cred *c, pid_t pid)
+{
+	struct user_namespace *ns = current_user_ns();
+	struct group_info *gi = c->group_info;
+	unsigned int ng = min_t(unsigned int, gi->ngroups, IL_NGROUPS_MAX), i;
+	size_t credoff = sizeof(struct il_ucred) + ILLUMOS_PRPRIV_SIZE;
+	size_t len = credoff + 4 * (7 + max(ng, 1U));
+	struct il_ucred *uc;
+	long err = 0;
+	u32 *cr;
+
+	/* no size from the caller (libproc's Psyscall() passes none): libc
+	 * makes room for UCRED_SIZE, ngroups_max groups and more */
+	uc = kzalloc(len, GFP_KERNEL);
+	if (!uc)
+		return -ENOMEM;
+	uc->uc_size = len;
+	uc->uc_privoff = sizeof(*uc);
+	uc->uc_credoff = credoff;
+	uc->uc_pid = pid;
+	fill_prpriv(uc + 1, uid_eq(c->euid, GLOBAL_ROOT_UID));
+	cr = (u32 *)((char *)uc + credoff);
+	cr[0] = from_kuid_munged(ns, c->euid);
+	cr[1] = from_kuid_munged(ns, c->uid);
+	cr[2] = from_kuid_munged(ns, c->suid);
+	cr[3] = from_kgid_munged(ns, c->egid);
+	cr[4] = from_kgid_munged(ns, c->gid);
+	cr[5] = from_kgid_munged(ns, c->sgid);
+	cr[6] = ng;
+	for (i = 0; i < ng; i++)
+		cr[7 + i] = from_kgid_munged(ns, gi->gid[i]);
+	if (copy_to_user(u, uc, len))
+		err = -EFAULT;
+	kfree(uc);
+	return err;
+}
+
+/* the credentials of the process at the other end of socket @fd */
+static long peer_ucred(int fd, void __user *u)
+{
+	const struct cred *c = NULL;
+	struct socket *sock;
+	struct file *f = fget(fd);
+	pid_t pid = -1;
+	long err;
+
+	if (!f)
+		return -EBADF;
+	sock = sock_from_file(f);
+	if (!sock || !sock->sk) {
+		fput(f);
+		return -ENOTSUPP;	/* a plain pipe or file has no peer */
+	}
+	spin_lock(&sock->sk->sk_peer_lock);
+	if (sock->sk->sk_peer_cred) {
+		c = get_cred(sock->sk->sk_peer_cred);
+		pid = pid_vnr(sock->sk->sk_peer_pid);
+	}
+	spin_unlock(&sock->sk->sk_peer_lock);
+	fput(f);
+	if (!c)
+		return -ENOTCONN;
+	err = put_ucred(u, c, pid);
+	put_cred(c);
+	return err;
+}
+
+long il_ucredsys(struct abi_ctx *ctx)
+{
+	void __user *u = (void __user *)ctx->args[2];
+	struct task_struct *t;
+	const struct cred *c;
+	pid_t pid = ctx->args[1];
+	long err;
+
+	switch (ctx->args[0]) {
+	case UCREDSYS_UCREDGET:
+		if (pid == -1)		/* P_MYID */
+			pid = task_tgid_vnr(current);
+		{
+			struct pid *p = find_get_pid(pid);
+
+			t = p ? get_pid_task(p, PIDTYPE_TGID) : NULL;
+			put_pid(p);
+		}
+		if (!t)
+			return -ESRCH;
+		c = get_task_cred(t);
+		put_task_struct(t);
+		err = put_ucred(u, c, pid);
+		put_cred(c);
+		return err;
+	case UCREDSYS_GETPEERUCRED:
+		return peer_ucred(pid, u);
+	}
+	return -EINVAL;
 }
 
 /* privsys(code, op, type, buf, bufsize, itype) */

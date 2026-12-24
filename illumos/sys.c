@@ -291,7 +291,9 @@ static long il_systeminfo(struct abi_ctx *ctx)
 static long il_sysconfig(struct abi_ctx *ctx)
 {
 	switch ((int)ctx->args[0]) {
-	case 2:		return NGROUPS_MAX;
+	/* ngroups_max: it sizes a ucred_t, which libproc's Psyscall() takes
+	 * only up to 4 KiB (Linux's 65536 is far too many); illumos has 16 */
+	case 2:		return 256;
 	case 3:		return task_rlimit(current, RLIMIT_NPROC);
 	case 4:		return rlimit(RLIMIT_NOFILE);
 	case 5:		return 200112;			/* _POSIX_VERSION */
@@ -925,6 +927,7 @@ const struct abi_sysent illumos_sysent[] = {
 	S(getpagesizes)	= ABI_EMUL("getpagesizes", 2, il_getpagesizes),
 	S(memcntl)	= ABI_EMUL("memcntl", 6, il_zero),
 	S(privsys)	= ABI_EMUL("privsys", 6, il_privsys),
+	S(ucredsys)	= ABI_EMUL("ucredsys", 3, il_ucredsys),
 	S(zone)		= ABI_EMUL("zone", 5, il_zone),
 	S(getrandom)	= ABI_PASS("getrandom", 3, __NR_getrandom),
 
