@@ -7,19 +7,20 @@
  * and libproc read.  abiemu-chroot mounts this at /proc in an illumos
  * root.  Per process:
  *
- *	psinfo status cred map rmap lpsinfo lstatus as
+ *	psinfo status cred map rmap lpsinfo lstatus as auxv sigact priv
  *	cwd root (links)  path/ (a.out, cwd, root, N: links)  fd/ (N: links)
- *	lwp/<lwpid>/ lwpsinfo lwpstatus
+ *	object/ (a link per mapped file)  lwp/<lwpid>/ lwpsinfo lwpstatus
  *
  * and self.  The layouts are the amd64 ones (checked against the
  * illumos headers by the static_asserts below).  LWP ids are the
  * module's: 1 for the main thread, the Linux thread id for the others.
  * ctl and lwp/N/lwpctl stop and trace (prctl.c).  The status files are
  * made again on each read from offset 0, as debuggers pread them.
- * Not here: usage, xmap, auxv, sigact, object/, fd/N opening sockets and
- * pipes (they are links to the file's path, as path/N is).
+ * Not here: usage, xmap, the agent LWP, fd/N opening sockets and pipes
+ * (they are links to the file's path, as path/N is).
  */
 #include <linux/fs.h>
+#include <linux/uio.h>
 #include <linux/fs_context.h>
 #include <linux/fs_struct.h>
 #include <linux/fdtable.h>
@@ -161,10 +162,11 @@ enum {
 	/* files of a process */
 	N_PSINFO, N_STATUS, N_CRED, N_MAP, N_RMAP, N_LPSINFO, N_LSTATUS,
 	N_AS, N_CWD, N_ROOTLINK, N_PATHDIR, N_FDDIR, N_LWPDIR, N_CTL,
+	N_AUXV, N_SIGACT, N_OBJDIR, N_PRIV,
 	N_NPIDFILES,
-	/* below path/, fd/, lwp/ */
+	/* below path/, fd/, lwp/, object/ */
 	N_PATHENT = N_NPIDFILES, N_FDENT, N_LWP, N_LWPSINFO, N_LWPSTATUS,
-	N_LWPCTL,
+	N_LWPCTL, N_OBJENT,
 };
 
 static const struct {
@@ -185,6 +187,10 @@ static const struct {
 	[N_FDDIR]	= { "fd",	S_IFDIR | 0500 },
 	[N_LWPDIR]	= { "lwp",	S_IFDIR | 0555 },
 	[N_CTL]		= { "ctl",	S_IFREG | 0200 },
+	[N_AUXV]	= { "auxv",	S_IFREG | 0400 },
+	[N_SIGACT]	= { "sigact",	S_IFREG | 0400 },
+	[N_OBJDIR]	= { "object",	S_IFDIR | 0555 },
+	[N_PRIV]	= { "priv",	S_IFREG | 0444 },
 };
 
 /* what an inode is about */
@@ -198,10 +204,13 @@ struct ilnode {
 #define ILN(inode)	((struct ilnode *)(inode)->i_private)
 
 static const struct file_operations ctl_fops;
+static int obj_find(struct ilnode *n, const char *want, loff_t skip,
+		    char *name, size_t len, struct path *pathp);
 static const struct inode_operations root_iops, pid_iops, pathdir_iops,
-				     fddir_iops, lwpdir_iops, lwp_iops, link_iops;
+				     fddir_iops, lwpdir_iops, lwp_iops, link_iops,
+				     objdir_iops, file_iops;
 static const struct file_operations root_fops, pid_fops, pathdir_fops,
-				    fddir_fops, lwpdir_fops, lwp_fops,
+				    fddir_fops, lwpdir_fops, lwp_fops, objdir_fops,
 				    file_fops, as_fops;
 
 static struct task_struct *node_task(struct ilnode *n)
@@ -275,6 +284,11 @@ static struct inode *node_inode(struct super_block *sb, int kind,
 		inode->i_op = &lwpdir_iops;
 		inode->i_fop = &lwpdir_fops;
 		break;
+	case N_OBJDIR:
+		inode->i_mode = pidfiles[kind].mode;
+		inode->i_op = &objdir_iops;
+		inode->i_fop = &objdir_fops;
+		break;
 	case N_LWP:
 		inode->i_mode = S_IFDIR | 0555;
 		inode->i_op = &lwp_iops;
@@ -285,15 +299,18 @@ static struct inode *node_inode(struct super_block *sb, int kind,
 	case N_ROOTLINK:
 	case N_PATHENT:
 	case N_FDENT:
+	case N_OBJENT:
 		inode->i_mode = S_IFLNK | 0777;
 		inode->i_op = &link_iops;
 		break;
 	case N_LWPSINFO:
 		inode->i_mode = S_IFREG | 0444;
+		inode->i_op = &file_iops;
 		inode->i_fop = &file_fops;
 		break;
 	case N_LWPSTATUS:
 		inode->i_mode = S_IFREG | 0600;
+		inode->i_op = &file_iops;
 		inode->i_fop = &file_fops;
 		break;
 	case N_AS:
@@ -307,6 +324,7 @@ static struct inode *node_inode(struct super_block *sb, int kind,
 		break;
 	default:
 		inode->i_mode = pidfiles[kind].mode;
+		inode->i_op = &file_iops;
 		inode->i_fop = &file_fops;
 	}
 	if (S_ISDIR(inode->i_mode))
@@ -469,6 +487,9 @@ static void fill_psinfo(struct task_struct *t, struct il_psinfo *p)
 		read_args(t, mm, p);
 		mmput(mm);
 	}
+	/* kernel threads have no arguments: ps shows the name, as Linux's */
+	if (!p->pr_psargs[0])
+		strscpy(p->pr_psargs, p->pr_fname, sizeof(p->pr_psargs));
 	if (t->exit_state == EXIT_ZOMBIE)
 		p->pr_wstat = t->exit_code;
 	fill_lwpsinfo(lead, &p->pr_lwp);
@@ -535,10 +556,11 @@ static void fill_lwpstatus(struct task_struct *t, struct il_lwpstatus *l)
 	struct ilctl *c;
 	unsigned long flags;
 	u64 ut, st;
-	int num;
+	int num, sysnr = 0;
 
 	memset(l, 0, sizeof(*l));
 	l->pr_lwpid = lwp_id(t);
+	l->pr_errpriv = -1;		/* PRIV_NONE: no privilege was missing */
 	state_char(t, &num);
 	if (num == 4) {
 		l->pr_flags = PR_STOPPED | PR_ISTOP;
@@ -559,7 +581,7 @@ static void fill_lwpstatus(struct task_struct *t, struct il_lwpstatus *l)
 
 		kernel_siginfo_t ki;
 
-		ilctl_lwp_state(c, t, &f, &why, &what);
+		ilctl_lwp_state(c, t, &f, &why, &what, &sysnr);
 		if (f) {
 			l->pr_flags = f;
 			l->pr_why = why;
@@ -584,10 +606,12 @@ static void fill_lwpstatus(struct task_struct *t, struct il_lwpstatus *l)
 	if (t->flags & PF_EXITING)
 		return;
 	regs_to_greg(t, l->pr_reg);
-	if (l->pr_why == IL_PR_SYSENTRY || l->pr_why == IL_PR_SYSEXIT) {
+	if (l->pr_why == IL_PR_SYSENTRY || l->pr_why == IL_PR_SYSEXIT ||
+	    sysnr) {
 		struct pt_regs *r = task_pt_regs(t);
 
-		l->pr_syscall = l->pr_what;
+		/* stopped in a call, at its entry or exit */
+		l->pr_syscall = sysnr ?: l->pr_what;
 		l->pr_nsysarg = 6;
 		l->pr_sysarg[0] = r->di; l->pr_sysarg[1] = r->si;
 		l->pr_sysarg[2] = r->dx; l->pr_sysarg[3] = r->r10;
@@ -689,6 +713,18 @@ static ssize_t gen_cred(struct task_struct *t, void **out)
 	return ng ? len : 4 * 7;
 }
 
+/* a mapped file's name in object/ and in prmap_t.pr_mapname */
+static void obj_name(struct file *f, struct file *exe, char *buf, size_t n)
+{
+	struct inode *ino = file_inode(f);
+
+	if (exe && ino == file_inode(exe))
+		strscpy(buf, "a.out", n);
+	else	/* as illumos names them: <fstype>.<dev>.<inode> */
+		snprintf(buf, n, "%s.%llx.%lu", ino->i_sb->s_type->name,
+			 (u64)ino->i_sb->s_dev, ino->i_ino);
+}
+
 static ssize_t gen_map(struct task_struct *t, void **out)
 {
 	struct mm_struct *mm = get_task_mm(t);
@@ -736,18 +772,9 @@ static ssize_t gen_map(struct task_struct *t, void **out)
 			if (!vma->vm_file) {
 				p->pr_mflags |= MA_ANON;
 				p->pr_offset = 0;
-			} else if (exe && file_inode(vma->vm_file) ==
-					  file_inode(exe)) {
-				strscpy(p->pr_mapname, "a.out",
-					sizeof(p->pr_mapname));
 			} else {
-				struct inode *ino = file_inode(vma->vm_file);
-
-				/* as illumos names files in object/ */
-				snprintf(p->pr_mapname, sizeof(p->pr_mapname),
-					 "%s.%llx.%lu",
-					 ino->i_sb->s_type->name,
-					 (u64)ino->i_sb->s_dev, ino->i_ino);
+				obj_name(vma->vm_file, exe, p->pr_mapname,
+					 sizeof(p->pr_mapname));
 			}
 			if (vma->vm_start <= mm->start_brk &&
 			    vma->vm_end >= mm->brk && !vma->vm_file &&
@@ -766,6 +793,36 @@ static ssize_t gen_map(struct task_struct *t, void **out)
 		return -ENOMEM;
 	*out = m;
 	return i * sizeof(*m);
+}
+
+/* auxv: Linux' saved vector, with the types illumos programs were given */
+static ssize_t gen_auxv(struct task_struct *t, void **out)
+{
+	struct mm_struct *mm = get_task_mm(t);
+	unsigned long zero = 0, *a;
+	struct abi_auxv *v;
+	size_t i, n;
+
+	*out = NULL;
+	if (!mm)
+		return 0;
+	n = ARRAY_SIZE(mm->saved_auxv) / 2;
+	v = kcalloc(n, sizeof(*v), GFP_KERNEL);
+	if (!v) {
+		mmput(mm);
+		return -ENOMEM;
+	}
+	a = mm->saved_auxv;
+	for (i = 0; i < n; i++) {
+		v[i].type = a[2 * i];
+		v[i].val = a[2 * i + 1];
+		if (v[i].type == AT_NULL)
+			break;
+		illumos_auxv(&v[i], 0, &zero);
+	}
+	mmput(mm);
+	*out = v;
+	return min(i + 1, n) * sizeof(*v);
 }
 
 /* lpsinfo, lstatus: a prheader_t, then one entry per lwp */
@@ -862,6 +919,19 @@ static ssize_t gen_file(struct ilnode *n, void **out)
 	case N_LSTATUS:
 		len = gen_list(t, n->kind == N_LSTATUS, &data);
 		break;
+	case N_AUXV:
+		len = gen_auxv(t, &data);
+		break;
+	case N_SIGACT:
+		data = kzalloc(ILLUMOS_SIGACT_SIZE, GFP_KERNEL);
+		if (data)
+			len = illumos_fill_sigact(t, data);
+		break;
+	case N_PRIV:
+		data = kzalloc(ILLUMOS_PRPRIV_SIZE, GFP_KERNEL);
+		if (data)
+			len = illumos_fill_prpriv(t, data);
+		break;
 	}
 	put_task_struct(t);
 	if (len < 0 || (len && !data)) {
@@ -926,6 +996,27 @@ static ssize_t file_read(struct file *file, char __user *u, size_t n,
 	mutex_unlock(&g->lock);
 	return len;
 }
+
+/* the size of the contents, as illumos gives it: libproc reads that much */
+static int file_getattr(struct mnt_idmap *idmap, const struct path *path,
+			struct kstat *stat, u32 request_mask,
+			unsigned int query_flags)
+{
+	struct inode *inode = d_inode(path->dentry);
+	void *data = NULL;
+	ssize_t len;
+
+	generic_fillattr(idmap, request_mask, inode, stat);
+	len = gen_file(ILN(inode), &data);
+	kvfree(data);
+	if (len > 0)
+		stat->size = len;
+	return 0;
+}
+
+static const struct inode_operations file_iops = {
+	.getattr	= file_getattr,
+};
 
 static const struct file_operations file_fops = {
 	.open		= file_open,
@@ -1053,7 +1144,7 @@ static int ctl_op(struct ctlfile *cf, long code, const void *arg)
 	struct ilctl *c = cf->c;
 	struct task_struct *only = NULL, *t;
 	long a = ctl_argsize(code) == 8 ? *(const long *)arg : 0;
-	int err = 0, f = 0, why = 0, what = 0;
+	int err = 0, f = 0, why = 0, what = 0, sysnr = 0;
 
 	if (cf->tid) {
 		only = get_pid_task(cf->tid, PIDTYPE_PID);
@@ -1164,11 +1255,11 @@ static int ctl_op(struct ctlfile *cf, long code, const void *arg)
 			err = -ENOENT;
 			break;
 		}
-		ilctl_lwp_state(c, t, &f, &why, &what);
+		ilctl_lwp_state(c, t, &f, &why, &what, &sysnr);
 		if (!(f & IL_PR_STOPPED))
 			err = -EBUSY;
 		else
-			greg_to_regs(t, arg, why == IL_PR_SYSENTRY);
+			greg_to_regs(t, arg, why == IL_PR_SYSENTRY || sysnr);
 		put_task_struct(t);
 		break;
 	default:
@@ -1179,20 +1270,28 @@ static int ctl_op(struct ctlfile *cf, long code, const void *arg)
 	return err;
 }
 
-static ssize_t ctl_write(struct file *file, const char __user *u, size_t n,
-			 loff_t *pos)
+/*
+ * Control messages: a long code and its operand, one after another.  A
+ * writev() is one write, as on illumos (libproc sends PCSET, PCRUN, ...
+ * in one), so this takes the whole iov_iter at once.
+ */
+static ssize_t ctl_write_iter(struct kiocb *iocb, struct iov_iter *from)
 {
-	struct ctlfile *cf = file->private_data;
-	size_t off = 0;
+	struct ctlfile *cf = iocb->ki_filp->private_data;
+	size_t n = iov_iter_count(from), off = 0;
 	void *buf;
 	int err = 0, sz;
 	long code;
 
 	if (n > PAGE_SIZE)
 		return -E2BIG;
-	buf = memdup_user(u, n);
-	if (IS_ERR(buf))
-		return PTR_ERR(buf);
+	buf = kmalloc(n ?: 1, GFP_KERNEL);
+	if (!buf)
+		return -ENOMEM;
+	if (!copy_from_iter_full(buf, n, from)) {
+		kfree(buf);
+		return -EFAULT;
+	}
 	while (!err && off + sizeof(long) <= n) {
 		code = *(long *)(buf + off);
 		off += sizeof(long);
@@ -1211,7 +1310,7 @@ static ssize_t ctl_write(struct file *file, const char __user *u, size_t n,
 static const struct file_operations ctl_fops = {
 	.open		= ctl_open,
 	.release	= ctl_release,
-	.write		= ctl_write,
+	.write_iter	= ctl_write_iter,
 	.llseek		= noop_llseek,
 };
 
@@ -1329,6 +1428,16 @@ static const char *link_get(struct dentry *d, struct inode *inode,
 		kfree(buf);
 		return ERR_PTR(-ENOENT);
 	}
+	if (n->kind == N_OBJENT) {
+		char name[64];
+
+		put_task_struct(t);
+		if (obj_find(n, d->d_name.name, 0, name, sizeof(name), &p)) {
+			kfree(buf);
+			return ERR_PTR(-ENOENT);
+		}
+		goto have_path;
+	}
 	if (n->kind == N_CWD)
 		which = -2;
 	else if (n->kind == N_ROOTLINK)
@@ -1366,6 +1475,7 @@ static const char *link_get(struct dentry *d, struct inode *inode,
 		path_get(&p);
 		fput(f);
 	}
+have_path:
 	if (!p.dentry) {
 		kfree(buf);
 		return ERR_PTR(-ENOENT);
@@ -1574,6 +1684,83 @@ static int fddir_iterate(struct file *file, struct dir_context *ctx)
 	return fds_iterate(file, ctx, false);
 }
 
+/*
+ * object/: the files mapped into the process, by the names map gives
+ * them, so libproc can read their symbol tables.  @want: find that one;
+ * else @skip names are passed over and the next one is returned.
+ */
+static int obj_find(struct ilnode *n, const char *want, loff_t skip,
+		    char *name, size_t len, struct path *pathp)
+{
+	struct task_struct *t = node_task(n);
+	struct mm_struct *mm;
+	struct vm_area_struct *vma;
+	struct file *exe, *last = NULL;
+	int ret = -ENOENT;
+
+	if (!t)
+		return -ENOENT;
+	mm = get_task_mm(t);
+	put_task_struct(t);
+	if (!mm)
+		return -ENOENT;
+	rcu_read_lock();
+	exe = get_file_rcu(&mm->exe_file);
+	rcu_read_unlock();
+	mmap_read_lock(mm);
+	{
+		VMA_ITERATOR(vmi, mm, 0);
+
+		for_each_vma(vmi, vma) {
+			if (!vma->vm_file || (last &&
+			    file_inode(vma->vm_file) == file_inode(last)))
+				continue;
+			last = vma->vm_file;
+			obj_name(vma->vm_file, exe, name, len);
+			if (want ? strcmp(want, name) : skip-- > 0)
+				continue;
+			if (pathp) {
+				*pathp = vma->vm_file->f_path;
+				path_get(pathp);
+			}
+			ret = 0;
+			break;
+		}
+	}
+	mmap_read_unlock(mm);
+	if (exe)
+		fput(exe);
+	mmput(mm);
+	return ret;
+}
+
+static struct dentry *objdir_lookup(struct inode *dir, struct dentry *d,
+				    unsigned int flags)
+{
+	char name[64];
+
+	if (obj_find(ILN(dir), d->d_name.name, 0, name, sizeof(name), NULL))
+		return ERR_PTR(-ENOENT);
+	return node_splice(dir, d, N_OBJENT, ILN(dir)->pid, NULL, 0);
+}
+
+static int objdir_iterate(struct file *file, struct dir_context *ctx)
+{
+	struct inode *dir = file_inode(file);
+	char name[64];
+
+	if (!dir_emit_dots(file, ctx))
+		return 0;
+	while (!obj_find(ILN(dir), NULL, ctx->pos - 2, name, sizeof(name),
+			 NULL)) {
+		if (!dir_emit(ctx, name, strlen(name), dir->i_ino + ctx->pos,
+			      DT_LNK))
+			return 0;
+		ctx->pos++;
+	}
+	return 0;
+}
+
 /* lwp/: one directory per thread */
 static struct task_struct *find_lwp(struct ilnode *n, int id)
 {
@@ -1692,6 +1879,7 @@ DIR_OPS(pathdir);
 DIR_OPS(fddir);
 DIR_OPS(lwpdir);
 DIR_OPS(lwp);
+DIR_OPS(objdir);
 
 /* entries go with their process, thread or descriptor */
 static int node_revalidate(struct inode *dir, const struct qstr *name,

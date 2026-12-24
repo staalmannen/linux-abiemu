@@ -258,6 +258,7 @@ void abi_lwp_exited(pid_t vtid)
 		hash_del(&l->node);
 		spin_unlock(&lwp_lock);
 		kfree(l);
+		wake_up_interruptible_all(&lwp_wq);	/* lwp_waitable() */
 		return;
 	}
 	l->exited = true;
@@ -286,7 +287,39 @@ EXPORT_SYMBOL_GPL(abi_lwp_detach);
 struct lwp_waitarg {
 	pid_t	tid, tgid;
 	struct lwp *found;
+	int	err;
 };
+
+/*
+ * Could another thread of ours still be waited for (lwp_lock held)?
+ * Not if it is detached.  For @vtid, that one; else any.
+ */
+static bool lwp_waitable(pid_t vtid)
+{
+	struct task_struct *t;
+	struct lwp *l;
+	bool ok = false;
+
+	rcu_read_lock();
+	for_each_thread(current, t) {
+		pid_t tid = task_pid_nr(t);
+		bool detached = false;
+
+		if (t == current || (vtid && task_pid_vnr(t) != vtid))
+			continue;
+		if (t->exit_state || (t->flags & PF_EXITING))
+			continue;	/* its record, if any, says the rest */
+		hash_for_each_possible(lwps, l, node, tid)
+			if (l->tid == tid)
+				detached = l->detached;
+		if (!detached) {
+			ok = true;
+			break;
+		}
+	}
+	rcu_read_unlock();
+	return ok;
+}
 
 static bool lwp_find_exited(void *arg)
 {
@@ -304,8 +337,11 @@ static bool lwp_find_exited(void *arg)
 		w->found = l;
 		break;
 	}
+	/* nobody left to wait for: illumos and NetBSD fail, not sleep */
+	if (!w->found && !lwp_waitable(w->tid))
+		w->err = w->tid ? -ESRCH : -EDEADLK;
 	spin_unlock(&lwp_lock);
-	return w->found != NULL;
+	return w->found || w->err;
 }
 
 /* _lwp_wait: @vtid 0 means any LWP of the process */
@@ -316,9 +352,20 @@ long abi_lwp_wait(pid_t vtid, pid_t *departed)
 
 	if (vtid == task_pid_vnr(current))
 		return -EDEADLK;
-	ret = abi_sleep(&lwp_wq, lwp_find_exited, &w, NULL, false, 0);
+	/*
+	 * A detached thread's exit wakes us before it is off the thread
+	 * list, so look again now and then rather than sleep for good.
+	 */
+	do {
+		struct timespec64 ts = { 0, 100 * NSEC_PER_MSEC };
+
+		ret = abi_sleep(&lwp_wq, lwp_find_exited, &w, &ts, false,
+				CLOCK_MONOTONIC);
+	} while (ret == -ETIMEDOUT);
 	if (ret)
 		return ret;
+	if (w.err)
+		return w.err;
 	if (departed)
 		*departed = w.found->vtid;
 	kfree(w.found);

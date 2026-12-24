@@ -33,6 +33,7 @@ extern const unsigned int illumos_nsysent;
 #define IL_PR_SYSEXIT	4
 #define IL_PRCSIG	0x01
 #define IL_PRCFAULT	0x02
+#define IL_PRSABORT	0x08
 #define IL_PRSTOP	0x10
 
 struct ilthr {
@@ -48,6 +49,8 @@ struct ilthr {
 	kernel_siginfo_t info;		/* of cursig */
 	int	dropsig;		/* Linux number: cleared after it was
 					   taken; its handler is skipped */
+	s16	sysnr;			/* stopped at the entry of this call */
+	bool	abort;			/* PRSABORT: it fails with EINTR */
 };
 
 struct ilctl {
@@ -71,13 +74,14 @@ struct ilctl *ilctl_get(struct task_struct *t);
 void ilctl_put(struct ilctl *c);
 void ilctl_exit(void);
 struct ilthr *ilctl_thr(struct ilctl *c, struct task_struct *t, bool create);
-bool ilctl_syscall_entry(struct abi_ctx *ctx);
+int ilctl_syscall_entry(struct abi_ctx *ctx);
+void ilctl_exec_exit(void);
 void ilctl_syscall_exit(struct abi_ctx *ctx);
 int ilctl_dstop(struct ilctl *c, struct task_struct *only);
 int ilctl_wstop(struct ilctl *c, struct task_struct *only, long msec);
 int ilctl_run(struct ilctl *c, struct task_struct *only, unsigned long flags);
 void ilctl_lwp_state(struct ilctl *c, struct task_struct *t, int *flags,
-		     int *why, int *what);
+		     int *why, int *what, int *sysnr);
 struct task_struct *ilctl_stopped_lwp(struct ilctl *c);
 int ilctl_lwp_sig(struct ilctl *c, struct task_struct *t, kernel_siginfo_t *info);
 int ilctl_set_sig(struct ilctl *c, struct task_struct *t, int isig,
@@ -93,6 +97,9 @@ void ilctl_last_close(struct ilctl *c);
 /* signals.c */
 int illumos_sig_to_linux(int sig);
 int illumos_sig_from_linux(int sig);
+#define ILLUMOS_SIGACT_SIZE	(73 * 40)
+size_t illumos_fill_sigact(struct task_struct *t, void *buf);
+void illumos_auxv(struct abi_auxv *av, unsigned long uaddr, void *arg);
 u64 illumos_sigset_to_linux(const u32 *set);
 void illumos_sigset_from_linux(u64 lset, u32 *set);
 void illumos_siginfo_fill(const kernel_siginfo_t *info, int lsig, void *out);
@@ -122,6 +129,8 @@ void illumos_proc_exit(void);
 bool illumos_is_proc_dev(dev_t dev);
 /* priv.c */
 long il_privsys(struct abi_ctx *ctx);
+#define ILLUMOS_PRPRIV_SIZE	(12 + 16 * 3 + 12)
+size_t illumos_fill_prpriv(struct task_struct *t, void *buf);
 long il_zone(struct abi_ctx *ctx);
 /* door.c */
 long il_door(struct abi_ctx *ctx);
@@ -161,6 +170,7 @@ long illumos_sys_lwp_sigmask(struct abi_ctx *ctx);
 long illumos_sys_sigsuspend(struct abi_ctx *ctx);
 long illumos_sys_sigpending(struct abi_ctx *ctx);
 long illumos_sys_sigaltstack(struct abi_ctx *ctx);
+long illumos_sys_sigresend(struct abi_ctx *ctx);
 long illumos_sys_kill(struct abi_ctx *ctx);
 long illumos_sys_lwp_kill(struct abi_ctx *ctx);
 long illumos_sys_context(struct abi_ctx *ctx);

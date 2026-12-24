@@ -10,7 +10,7 @@ export KVER
 
 SUITES = freebsd netbsd
 
-run: run-rawsys run-plan9 run-9front run-bsdnet run-threads $(SUITES:%=run-%)
+run: run-rawsys run-plan9 run-9front run-bsdnet run-threads run-omnios $(SUITES:%=run-%)
 
 # Freestanding raw system call programs, one per OS; no roots needed.
 run-rawsys:
@@ -38,6 +38,14 @@ run-9front:
 			grep -a -E '^(RESULT|MISSING|\[)'; \
 	else echo "RESULT 9front: SKIP (no roots/9front)"; fi
 
+# OmniOS's own process tools (ptools, truss, mdb) on illumos /proc
+run-omnios:
+	@if [ -x roots/omnios/usr/bin/ksh93 ]; then \
+		./run-qemu.sh -r omnios=roots/omnios omnios/guest.sh \
+			omnios/workload.ksh ../scripts/abiemu-chroot | \
+			grep -a -E '^(RESULT|not ok|\[)'; \
+	else echo "RESULT omnios: SKIP (no roots/omnios)"; fi
+
 # BSD networking between the FreeBSD and NetBSD roots
 run-bsdnet:
 	@if [ -d roots/freebsd/bin ] && [ -e roots/netbsd/usr/bin/nc ]; then \
@@ -60,4 +68,4 @@ run-threads:
 			grep -a -E '^(RESULT|counter|\[)'; \
 	else echo "RESULT threads: SKIP (needs roots/freebsd, netbsd or illumos)"; fi
 
-.PHONY: run run-rawsys run-plan9 run-9front run-bsdnet run-threads
+.PHONY: run run-rawsys run-plan9 run-9front run-bsdnet run-threads run-omnios

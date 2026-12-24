@@ -58,7 +58,14 @@ static const unsigned short illumos_errno[] = {
 
 static int illumos_decode(struct abi_ctx *ctx)
 {
-	if (ilctl_syscall_entry(ctx)) {
+	int stop = ilctl_syscall_entry(ctx);
+
+	if (stop == 2) {
+		/* PCRUN's PRSABORT: the call fails without running */
+		ctx->nr = ctx->regs->orig_ax;
+		return -EINTR;
+	}
+	if (stop) {
 		/* stopped at the entry: a debugger may have changed them */
 		struct pt_regs *r = ctx->regs;
 
@@ -148,7 +155,7 @@ static int illumos_probe_elf(struct linux_binprm *bprm, const struct elfhdr *eh)
 #define AT_SUN_AUXFLAGS	2017
 #define AF_SUN_SETUGID	0x1
 
-static void illumos_auxv(struct abi_auxv *av, unsigned long uaddr, void *arg)
+void illumos_auxv(struct abi_auxv *av, unsigned long uaddr, void *arg)
 {
 	unsigned long platform = *(unsigned long *)arg;
 
@@ -217,6 +224,7 @@ static void illumos_exec_setup(struct pt_regs *regs)
 	}
 	abi_auxv_rewrite(regs->sp, illumos_auxv, &plat);
 	regs->dx = 0;		/* no atexit() handler from a loader */
+	ilctl_exec_exit();
 }
 
 /*
