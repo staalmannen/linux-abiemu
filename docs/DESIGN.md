@@ -703,10 +703,13 @@ libproc's `execute_wapt()` steps over them like a breakpoint: clear,
 `PRSTEP`, set again. The handler runs in the debug exception, so it only
 records the hit (`TRAP_[RWX]WATCH`) and sends a SIGTRAP/`TRAP_HWBKPT`,
 which the signal stop code turns into a `FLTWATCH` stop. The debug
-registers also trap the kernel's own accesses to the address (the
-handler's read of the watched bytes among them), so hits in kernel mode
-are ignored: a `read()` into a watched buffer goes unnoticed, where
-illumos stops. A thread created later gets the watchpoints on its first
+registers also trap the kernel's accesses, in the context of the thread
+it works for: a `read()` into a watched buffer, a `write()` from one.
+Such a hit only sets a bit in the thread (no lock, no read: the module's
+own reads of the watched bytes run under the lock and are marked, so
+they don't count); at the system call's exit a value changed since the
+call's entry was written, else read, and the stop comes then, as on
+illumos. A thread created later gets the watchpoints on its first
 way out to user mode (`ilctl_watch_thread()`), before it runs any code of
 its own. They go at
 the last close of the ctl files and at exec, as on illumos.

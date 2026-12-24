@@ -22,8 +22,16 @@
  * (ilctl_watch_thread(), from illumos_lwp_fork_return()), before it
  * runs any code of its own; the agent LWP does not.
  *
- * Not here: accesses by the kernel (a read() into a watched buffer),
- * areas larger than the debug registers cover.  Watchpoints go at the last close of the
+ * The debug registers trap the kernel's accesses too, in the context of
+ * the thread it works for (a read() into a watched buffer, a write()
+ * from one).  Those hits are only noted; at the system call's exit
+ * ilctl_watch_syscall() tells a write (the value changed since the
+ * call's entry) from a read and reports it then, as illumos does.  Our
+ * own reads of the watched bytes (wp_peek()) are not counted.
+ *
+ * Not here: areas larger than the debug registers cover, and the
+ * kernel's accesses outside system calls (a signal frame being written
+ * onto a watched stack).  Watchpoints go at the last close of the
  * process's ctl files and at exec, as on illumos.
  */
 #include <linux/kernel.h>
@@ -48,6 +56,20 @@
 #define IL_TRAP_XWATCH	5
 
 /* a hardware breakpoint hit in the current thread */
+/* read a watched piece without counting it as the kernel's access */
+static int wp_peek(struct ilthr *th, const struct ilwpiece *p, u64 *v)
+{
+	int r;
+
+	*v = 0;
+	th->wself = true;
+	barrier();
+	r = copy_from_user_nofault(v, (void __user *)p->addr, p->len);
+	barrier();
+	th->wself = false;
+	return r;
+}
+
 static void wp_hit(struct perf_event *bp, struct perf_sample_data *d,
 		   struct pt_regs *regs)
 {
@@ -60,21 +82,30 @@ static void wp_hit(struct perf_event *bp, struct perf_sample_data *d,
 	bool after = true;
 	int i, code = 0;
 
-	/*
-	 * The debug registers also trap the kernel's own accesses to the
-	 * address, among them the read below of a read-watched one: only
-	 * the thread's accesses count.
-	 */
-	if (!user_mode(regs))
-		return;
 	c = ilctl_find(current);
 	if (!c)
 		return;
+	th = ilctl_thr(c, current, false);
+	if (!user_mode(regs)) {
+		/*
+		 * The kernel, for this thread (a system call's copy to or
+		 * from the area): noted for ilctl_watch_syscall(), which
+		 * decides at the call's exit.  Nothing is read here, and no
+		 * lock taken: our own reads (wp_peek()) hold c->lock.
+		 */
+		if (th && !READ_ONCE(th->wself))
+			for (i = 0; i < READ_ONCE(c->nwp) && i < IL_NWP; i++)
+				if (c->wp[i].addr == addr &&
+				    c->wp[i].type == bp->attr.bp_type)
+					set_bit(i, &th->kbits);
+		ilctl_put(c);
+		return;
+	}
 	spin_lock_irqsave(&c->lock, fl);
 	for (i = 0; i < c->nwp; i++)
 		if (c->wp[i].addr == addr && c->wp[i].type == bp->attr.bp_type)
 			p = &c->wp[i];
-	if (!p)
+	if (!p || !th)
 		goto out;
 	if (p->type == HW_BREAKPOINT_X) {
 		code = IL_TRAP_XWATCH;
@@ -84,7 +115,7 @@ static void wp_hit(struct perf_event *bp, struct perf_sample_data *d,
 		int flags = c->wa[p->wa].flags;
 		bool changed;
 
-		if (copy_from_user_nofault(&v, (void __user *)addr, p->len))
+		if (wp_peek(th, p, &v))
 			v = p->val;
 		changed = v != p->val;
 		p->val = v;
@@ -94,11 +125,6 @@ static void wp_hit(struct perf_event *bp, struct perf_sample_data *d,
 			code = IL_TRAP_RWATCH;
 		else
 			goto out;	/* a write, and only reads are watched */
-	}
-	th = ilctl_thr(c, current, false);
-	if (!th) {
-		code = 0;
-		goto out;
 	}
 	th->wcode = code;
 	th->wafter = after;
@@ -171,7 +197,6 @@ static struct perf_event *wp_register(const struct ilwpiece *p,
 	attr.bp_type = p->type;
 	/* x86 wants an execute breakpoint's length as a long */
 	attr.bp_len = p->type == HW_BREAKPOINT_X ? sizeof(long) : p->len;
-	attr.exclude_kernel = 1;
 	return register_user_hw_breakpoint(&attr, wp_hit, NULL, t);
 }
 
@@ -290,6 +315,7 @@ int ilctl_watch(struct ilctl *c, struct task_struct *t, u64 vaddr, u64 size,
 	c->nwa = nwa;
 	memcpy(c->wp, pc, sizeof(pc));
 	c->nwp = np;
+	c->wgen++;
 	spin_unlock_irq(&c->lock);
 	err = wp_arm(c, t);
 	if (err) {
@@ -308,6 +334,7 @@ void ilctl_watch_clear(struct ilctl *c)
 	wp_unregister_all(c);
 	spin_lock_irq(&c->lock);
 	c->nwa = c->nwp = 0;
+	c->wgen++;
 	spin_unlock_irq(&c->lock);
 	mutex_unlock(&c->wmutex);
 }
@@ -338,4 +365,84 @@ void ilctl_watch_thread(void)
 	}
 	mutex_unlock(&c->wmutex);
 	ilctl_put(c);
+}
+
+/*
+ * At the entry of a system call: note the watched values, to tell the
+ * kernel's writes from its reads at the exit.
+ */
+void ilctl_watch_entry(struct ilctl *c, struct ilthr *th)
+{
+	int i;
+
+	th->wsok = false;
+	th->kbits = 0;
+	if (likely(!READ_ONCE(c->nwp)))
+		return;
+	spin_lock_irq(&c->lock);
+	for (i = 0; i < c->nwp; i++) {
+		struct ilwpiece *p = &c->wp[i];
+
+		if (p->type == HW_BREAKPOINT_X ||
+		    wp_peek(th, p, &th->wsval[i]))
+			th->wsval[i] = p->val;
+	}
+	th->wsgen = c->wgen;
+	th->wsok = true;
+	spin_unlock_irq(&c->lock);
+}
+
+/*
+ * After a system call: the pieces the kernel touched for this thread
+ * (the debug registers trap its accesses too, in the thread's context).
+ * A changed value was written, else read; a write-only breakpoint traps
+ * only writes.  Reported as a data watchpoint is, after the access.
+ */
+void ilctl_watch_syscall(struct ilctl *c, struct abi_ctx *ctx)
+{
+	u64 addr = 0;
+	kernel_siginfo_t info;
+	struct ilthr *th;
+	int i, code = 0;
+	bool ok;
+
+	th = ilctl_thr(c, current, false);
+	if (!th || likely(!READ_ONCE(th->kbits)))
+		return;
+	spin_lock_irq(&c->lock);
+	ok = th->wsok && th->wsgen == c->wgen;
+	for (i = 0; i < c->nwp && !code; i++) {
+		struct ilwpiece *p = &c->wp[i];
+		int flags = c->wa[p->wa].flags;
+		bool changed;
+		u64 v;
+
+		if (!test_bit(i, &th->kbits) || p->type == HW_BREAKPOINT_X ||
+		    wp_peek(th, p, &v))
+			continue;
+		changed = v != (ok ? th->wsval[i] : p->val);
+		p->val = v;
+		if (p->type == HW_BREAKPOINT_W || (changed && (flags & WA_WRITE)))
+			code = IL_TRAP_WWATCH;
+		else if (!changed && (flags & WA_READ))
+			code = IL_TRAP_RWATCH;
+		else
+			continue;
+		addr = p->addr;
+	}
+	th->kbits = 0;
+	th->wsok = false;
+	if (code) {
+		th->wcode = code;
+		th->wafter = true;
+		th->wpc = 0;
+	}
+	spin_unlock_irq(&c->lock);
+	if (!code)
+		return;
+	clear_siginfo(&info);
+	info.si_signo = SIGTRAP;
+	info.si_code = TRAP_HWBKPT;
+	info.si_addr = (void __user *)addr;
+	send_sig_info(SIGTRAP, &info, current);
 }

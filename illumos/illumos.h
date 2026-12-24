@@ -40,6 +40,8 @@ extern const unsigned int illumos_nsysent;
 #define IL_PRSABORT	0x08
 #define IL_PRSTOP	0x10
 
+#define IL_NWP		4
+
 struct ilthr {
 	bool	stopped;		/* blocked in il_stop() */
 	bool	dstop;			/* a directed stop is pending */
@@ -61,11 +63,16 @@ struct ilthr {
 	s16	wcode;			/* TRAP_[RWX]WATCH */
 	bool	wafter;			/* trapped after the access */
 	u64	wpc;			/* si_pc */
+	/* at the entry of the current system call (the kernel's writes) */
+	u64	wsval[IL_NWP];		/* the watched values */
+	u32	wsgen;			/* of this watch setting */
+	bool	wsok;
+	unsigned long kbits;		/* pieces the kernel touched for it */
+	bool	wself;			/* our own reads: not the program's */
 };
 
 /* PCWATCH areas, and the debug register pieces covering them */
 #define IL_NWATCH	4
-#define IL_NWP		4
 struct ilwapt {
 	u64	vaddr, size;
 	int	flags;			/* WA_* */
@@ -101,6 +108,7 @@ struct ilctl {
 	/* watchpoints (watch.c); changed under wmutex, read under lock */
 	struct mutex		wmutex;
 	int			nwa, nwp;
+	u32			wgen;		/* watch settings made */
 	struct ilwapt		wa[IL_NWATCH];
 	struct ilwpiece		wp[IL_NWP];
 };
@@ -124,6 +132,8 @@ int ilctl_watch(struct ilctl *c, struct task_struct *t, u64 vaddr, u64 size,
 		int flags);
 void ilctl_watch_clear(struct ilctl *c);
 void ilctl_watch_thread(void);
+void ilctl_watch_syscall(struct ilctl *c, struct abi_ctx *ctx);
+void ilctl_watch_entry(struct ilctl *c, struct ilthr *th);
 void ilctl_lwp_state(struct ilctl *c, struct task_struct *t, int *flags,
 		     int *why, int *what, int *sysnr);
 struct task_struct *ilctl_stopped_lwp(struct ilctl *c);

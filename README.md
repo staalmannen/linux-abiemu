@@ -381,7 +381,7 @@ Working (tested):
 Not done yet (roughly in order of importance):
 * illumos: stops for signals that are blocked or ignored when sent,
   `PCUNKILL`, watchpoints on larger areas than the debug registers cover
-  or on accesses by the kernel (a `read()` into a watched buffer), floating
+  or on the kernel's accesses outside system calls, floating
   point registers through `ctl`; `usage`, `xmap`; 32-bit programs; door
   unreferenced notifications (`DOOR_UNREF`),
   setting privileges (accepted, no effect), event ports, `lwp_sema_*` and `lwp_rwlock`

@@ -247,8 +247,10 @@ int ilctl_syscall_entry(struct abi_ctx *ctx)
 		return 0;
 	th = ilctl_thr(c, current, true);
 	nr = entry_nr(ctx->regs);
-	if (th)
+	if (th) {
 		WRITE_ONCE(th->sysnr, nr);
+		ilctl_watch_entry(c, th);
+	}
 	if (th && READ_ONCE(th->dstop)) {
 		il_stop(c, IL_PR_REQUESTED, 0);
 		stopped = 1;
@@ -276,6 +278,7 @@ void ilctl_syscall_exit(struct abi_ctx *ctx)
 
 	if (likely(!c))
 		return;
+	ilctl_watch_syscall(c, ctx);	/* the stop comes on the way out */
 	if (set_has(c->sysexit, 16, ctx->nr))
 		il_stop(c, IL_PR_SYSEXIT, ctx->nr);
 	ilctl_put(c);

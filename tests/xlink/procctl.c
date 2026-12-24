@@ -77,6 +77,8 @@ extern int open(const char *, int, ...);
 extern int close(int);
 extern ssize_t write(int, const void *, size_t);
 extern ssize_t pread(int, void *, size_t, off_t);
+extern ssize_t read(int, void *, size_t);
+extern int pipe(int *);
 extern pid_t fork(void);
 extern pid_t getpid(void);
 extern pid_t waitpid(pid_t, int *, int);
@@ -87,6 +89,7 @@ extern int usleep(unsigned int);
 extern int nanosleep(const struct timespec *, struct timespec *);
 extern void *memset(void *, int, size_t);
 extern void *memcpy(void *, const void *, size_t);
+extern int memcmp(const void *, const void *, size_t);
 extern int pthread_create(pthread_t *, const void *, void *(*)(void *), void *);
 extern int _lwp_self(void);
 extern long long gethrtime(void);
@@ -216,6 +219,23 @@ static void child_loop(void)
 			shm[8]++;
 		}
 		tick();
+		if (shm[15]) {	/* the kernel writes shm[20] or reads shm[21] */
+			long m = shm[15];
+			int pp[2];
+			char b[8];
+
+			shm[15] = 0;	/* taken: the parent may ask again */
+			pipe(pp);
+			if (m == 1) {
+				write(pp[1], "abcdefgh", 8);
+				read(pp[0], (char *)&shm[20], 8);
+			} else {
+				write(pp[1], (char *)&shm[21], 8);
+				read(pp[0], b, 8);
+			}
+			close(pp[0]);
+			close(pp[1]);
+		}
 		if (shm[13] == 1) {
 			pthread_t w;
 
@@ -410,6 +430,26 @@ int main(void)
 	   LWPS(LW_WHAT) == FLTWATCH && LWPI(LW_INFO + 4) == TRAP_WWATCH &&
 	   LWPL(LW_INFO + 16) == (long)&shm[14] && LWPI(4) != 1);
 	ok("PCWATCH off", ctl_watch(fd, &shm[14], 8, 0));
+	/* accesses by the kernel, in system calls */
+	ok("PCWATCH write shm[20], the child read()s into it",
+	   ctl_watch(fd, &shm[20], 8, WA_WRITE));
+	shm[15] = 1;
+	/* in the LWP that read(), not the writer thread asleep meanwhile */
+	ok("PCRUN, stops after read(): TRAP_WWATCH at shm[20], LWP 1",
+	   ctl2(fd, PCRUN, PRCFAULT) && ctl1(fd, PCWSTOP) && status(a) &&
+	   LWPS(LW_WHAT) == FLTWATCH && LWPI(LW_INFO + 4) == TRAP_WWATCH &&
+	   LWPI(4) == 1 &&
+	   LWPL(LW_INFO + 16) == (long)&shm[20] && LWPI(LW_INFO + 24) == 1 &&
+	   !memcmp((char *)&shm[20], "abcdefgh", 8));
+	ok("PCWATCH off", ctl_watch(fd, &shm[20], 8, 0));
+	ok("PCWATCH read shm[21], the child write()s it",
+	   ctl_watch(fd, &shm[21], 8, WA_READ));
+	shm[15] = 2;
+	ok("PCRUN, stops after write(): TRAP_RWATCH at shm[21]",
+	   ctl2(fd, PCRUN, PRCFAULT) && ctl1(fd, PCWSTOP) && status(a) &&
+	   LWPS(LW_WHAT) == FLTWATCH && LWPI(LW_INFO + 4) == TRAP_RWATCH &&
+	   LWPL(LW_INFO + 16) == (long)&shm[21]);
+	ok("PCWATCH off", ctl_watch(fd, &shm[21], 8, 0));
 	ok("PCWATCH: 40 bytes (5 debug registers) refused",
 	   !ctl_watch(fd, &shm[16], 40, WA_WRITE));
 	ok("PCWATCH: overlapping areas refused",
