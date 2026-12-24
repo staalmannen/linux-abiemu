@@ -67,6 +67,7 @@ const char *p9_errno_str(long err, char *buf)
 	case ETIMEDOUT:		return "connection timed out";
 	case ECONNREFUSED:	return "connection refused";
 	case EADDRINUSE:	return "network port not available";
+	case EADDRNOTAVAIL:	return "not a local IP address";
 	case EINTR:		return "interrupted";
 	case ENOTEMPTY:		return "directory not empty";
 	case EROFS:		return "file system is read only";
