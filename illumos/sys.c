@@ -20,6 +20,7 @@
 #include <linux/resource.h>
 #include <linux/sched/signal.h>
 #include <asm/unistd.h>
+#include <asm/unistd_32_ia32.h>
 #include <asm/prctl.h>
 #include <asm/ioctls.h>
 
@@ -509,6 +510,152 @@ static long il_statvfs(struct abi_ctx *ctx)
 	ret = il_put_statvfs(&path, (void __user *)ctx->args[1]);
 	path_put(&path);
 	return ret;
+}
+
+/*
+ * acl()/facl(): Linux file systems here have no illumos ACLs, so as on
+ * an illumos file system without them the kernel answers with the
+ * trivial ACL made from the mode bits (owner, group, class, other).
+ * Setting one is allowed when it is trivial too: it becomes a chmod.
+ * The ACE (NFSv4) commands are not supported, as on UFS.
+ */
+#define IL_GETACL	1
+#define IL_SETACL	2
+#define IL_GETACLCNT	3
+#define IL_USER_OBJ	0x01
+#define IL_GROUP_OBJ	0x04
+#define IL_CLASS_OBJ	0x10
+#define IL_OTHER_OBJ	0x20
+
+struct il_aclent { s32 type; u32 id; u16 perm; u16 pad; };
+
+static long il_acl_do(struct abi_ctx *ctx, struct inode *ino, bool by_fd)
+{
+	int cmd = ctx->args[1], n = ctx->args[2], i;
+	void __user *u = (void __user *)ctx->args[3];
+	umode_t m = ino->i_mode, nm = 0, grp = 0;
+	struct il_aclent e[4], in[16];
+	bool cls = false;
+
+	switch (cmd) {
+	case IL_GETACLCNT:
+		return 4;
+	case IL_GETACL:
+		if (n < 4)
+			return -ENOSPC;
+		memset(e, 0, sizeof(e));
+		e[0].type = IL_USER_OBJ;
+		e[0].id = from_kuid_munged(current_user_ns(), ino->i_uid);
+		e[0].perm = (m >> 6) & 7;
+		e[1].type = IL_GROUP_OBJ;
+		e[1].id = from_kgid_munged(current_user_ns(), ino->i_gid);
+		e[1].perm = (m >> 3) & 7;
+		e[2].type = IL_CLASS_OBJ;
+		e[2].perm = (m >> 3) & 7;
+		e[3].type = IL_OTHER_OBJ;
+		e[3].perm = m & 7;
+		return copy_to_user(u, e, sizeof(e)) ? -EFAULT : 4;
+	case IL_SETACL:
+		if (n < 3 || n > ARRAY_SIZE(in))
+			return -EINVAL;
+		if (copy_from_user(in, u, n * sizeof(in[0])))
+			return -EFAULT;
+		for (i = 0; i < n; i++) {
+			u16 p = in[i].perm & 7;
+
+			switch (in[i].type) {
+			case IL_USER_OBJ:	nm |= p << 6; break;
+			case IL_GROUP_OBJ:	grp = p; break;
+			case IL_CLASS_OBJ:	cls = true; nm |= p << 3; break;
+			case IL_OTHER_OBJ:	nm |= p; break;
+			default:		return -ENOSYS;	/* not trivial */
+			}
+		}
+		if (!cls)
+			nm |= grp << 3;
+		nm |= m & ~0777;
+		if (by_fd)
+			return abi_native2(ctx, __NR_fchmod, ctx->args[0], nm);
+		return abi_native2(ctx, __NR_chmod, ctx->args[0], nm);
+	}
+	return -ENOSYS;
+}
+
+static long il_acl(struct abi_ctx *ctx)
+{
+	struct path path;
+	long ret = user_path_at(AT_FDCWD, (const char __user *)ctx->args[0],
+				LOOKUP_FOLLOW, &path);
+
+	if (ret)
+		return ret;
+	ret = il_acl_do(ctx, d_inode(path.dentry), false);
+	path_put(&path);
+	return ret;
+}
+
+static long il_facl(struct abi_ctx *ctx)
+{
+	CLASS(fd, f)(ctx->args[0]);
+
+	if (fd_empty(f))
+		return -EBADF;
+	return il_acl_do(ctx, file_inode(fd_file(f)), true);
+}
+
+/*
+ * utimesys(0, fd, times) is futimens(), utimesys(1, dirfd, path, times,
+ * flag) utimensat().  illumos' UTIME_NOW and UTIME_OMIT are -1 and -2;
+ * a 32-bit program's timespecs are two 32-bit words, and it goes to the
+ * i386 utimensat_time64(), which takes 64-bit ones.
+ */
+static long il_utimesys(struct abi_ctx *ctx)
+{
+	bool is32 = abi_user32(ctx->regs);
+	struct __kernel_timespec ts[2], __user *g = NULL;
+	unsigned long dfd, path = 0, flag = 0, uts;
+	int i, nr;
+
+	switch ((int)ctx->args[0]) {
+	case 0:
+		dfd = ctx->args[1];
+		uts = ctx->args[2];
+		break;
+	case 1:
+		dfd = illumos_dirfd(ctx->args[1]);
+		path = ctx->args[2];
+		uts = ctx->args[3];
+		if (ctx->args[4] & ~0x1000UL)
+			return -EINVAL;
+		if (ctx->args[4] & 0x1000)	/* AT_SYMLINK_NOFOLLOW */
+			flag = AT_SYMLINK_NOFOLLOW;
+		break;
+	default:
+		return -EINVAL;
+	}
+	if (uts) {
+		for (i = 0; i < 2; i++) {
+			if (is32) {
+				s32 t[2];
+
+				if (copy_from_user(t, (void __user *)uts + 8 * i, 8))
+					return -EFAULT;
+				ts[i].tv_sec = t[0];
+				ts[i].tv_nsec = t[1];
+			} else if (copy_from_user(&ts[i], (void __user *)uts + 16 * i, 16)) {
+				return -EFAULT;
+			}
+			if (ts[i].tv_nsec == -1)
+				ts[i].tv_nsec = UTIME_NOW;
+			else if (ts[i].tv_nsec == -2)
+				ts[i].tv_nsec = UTIME_OMIT;
+		}
+		g = abi_gap(ctx, sizeof(ts));
+		if (copy_to_user(g, ts, sizeof(ts)))
+			return -EFAULT;
+	}
+	nr = is32 ? ABI_NR_I386 + __NR_ia32_utimensat_time64 : __NR_utimensat;
+	return abi_native4(ctx, nr, dfd, path, (unsigned long)g, flag);
 }
 
 static long il_fstatvfs(struct abi_ctx *ctx)
@@ -1005,6 +1152,526 @@ const struct abi_sysent illumos_sysent[] = {
 	S(clock_gettime) = ABI_EMUL("clock_gettime", 2, il_clock_gettime),
 	S(nanosleep)	= ABI_PASS("nanosleep", 2, __NR_nanosleep),
 	S(pollsys)	= ABI_EMUL("pollsys", 4, il_pollsys),
+	S(acl)		= ABI_EMUL("acl", 4, il_acl),
+	S(facl)		= ABI_EMUL("facl", 4, il_facl),
+	S(utimesys)	= ABI_EMUL("utimesys", 5, il_utimesys),
 };
 
 const unsigned int illumos_nsysent = ARRAY_SIZE(illumos_sysent);
+
+/*
+ * 32-bit programs (see compat32.c).  The calls whose arguments mean the
+ * same in both models share the handlers above; these are the ones that
+ * pass 32-bit structures or split 64-bit values in two words.
+ */
+#define I386(n)		(ABI_NR_I386 + __NR_ia32_##n)
+#define IL_RLIM32_INFINITY	0x7fffffffU
+
+/* illumos' 32-bit dev_t: major << 18 | minor */
+static u32 il_dev32(dev_t d)
+{
+	return ((MAJOR(d) & 0x3fff) << 18) | (MINOR(d) & 0x3ffff);
+}
+
+/* struct stat32: everything 32 bits */
+struct il_stat32 {
+	u32	st_dev, st_pad1[3], st_ino, st_mode, st_nlink, st_uid, st_gid;
+	u32	st_rdev, st_pad2[2];
+	s32	st_size, st_pad3;
+	s32	st_atim[2], st_mtim[2], st_ctim[2];
+	s32	st_blksize, st_blocks;
+	char	st_fstype[16];
+	s32	st_pad4[8];
+};
+
+/* struct stat64 of a 32-bit program: 64-bit members 4-byte aligned */
+struct il_stat64_32 {
+	u32	st_dev, st_pad1[3];
+	u64	st_ino;
+	u32	st_mode, st_nlink, st_uid, st_gid, st_rdev, st_pad2[2];
+	s64	st_size;
+	s32	st_atim[2], st_mtim[2], st_ctim[2];
+	s32	st_blksize;
+	s64	st_blocks;
+	char	st_fstype[16];
+	s32	st_pad4[8];
+} __packed;
+
+static long il32_put_stat(const struct kstat *k, void __user *u, bool big)
+{
+	u32 mode = k->mode, uid, gid;
+
+	if (illumos_is_door_dev(k->dev))
+		mode = (mode & ~S_IFMT) | 0xd000;	/* S_IFDOOR */
+	uid = from_kuid_munged(current_user_ns(), k->uid);
+	gid = from_kgid_munged(current_user_ns(), k->gid);
+	if (big) {
+		struct il_stat64_32 st = {
+			.st_dev = il_dev32(k->dev), .st_ino = k->ino,
+			.st_mode = mode, .st_nlink = k->nlink,
+			.st_uid = uid, .st_gid = gid,
+			.st_rdev = il_dev32(k->rdev), .st_size = k->size,
+			.st_atim = { k->atime.tv_sec, k->atime.tv_nsec },
+			.st_mtim = { k->mtime.tv_sec, k->mtime.tv_nsec },
+			.st_ctim = { k->ctime.tv_sec, k->ctime.tv_nsec },
+			.st_blksize = k->blksize, .st_blocks = k->blocks,
+		};
+
+		strscpy(st.st_fstype, il_fstype(k->dev), sizeof(st.st_fstype));
+		return copy_to_user(u, &st, sizeof(st)) ? -EFAULT : 0;
+	} else {
+		struct il_stat32 st = {
+			.st_dev = il_dev32(k->dev), .st_ino = k->ino,
+			.st_mode = mode, .st_nlink = k->nlink,
+			.st_uid = uid, .st_gid = gid,
+			.st_rdev = il_dev32(k->rdev), .st_size = k->size,
+			.st_atim = { k->atime.tv_sec, k->atime.tv_nsec },
+			.st_mtim = { k->mtime.tv_sec, k->mtime.tv_nsec },
+			.st_ctim = { k->ctime.tv_sec, k->ctime.tv_nsec },
+			.st_blksize = k->blksize, .st_blocks = k->blocks,
+		};
+
+		/* what does not fit is an error, as on illumos */
+		if (k->size > S32_MAX || k->ino > U32_MAX ||
+		    k->blocks > S32_MAX)
+			return -EOVERFLOW;
+		strscpy(st.st_fstype, il_fstype(k->dev), sizeof(st.st_fstype));
+		return copy_to_user(u, &st, sizeof(st)) ? -EFAULT : 0;
+	}
+}
+
+static long il32_stat_path(int dfd, unsigned long path, bool follow,
+			   unsigned long buf, bool big)
+{
+	struct kstat k;
+	int err = abi_stat_path(dfd, (void __user *)path, follow, false, &k);
+
+	return err ?: il32_put_stat(&k, (void __user *)buf, big);
+}
+
+static long il32_stat_fd(unsigned int fd, unsigned long buf, bool big)
+{
+	struct kstat k;
+	int err = abi_stat_fd(fd, &k);
+
+	return err ?: il32_put_stat(&k, (void __user *)buf, big);
+}
+
+static long il32_fstatat_common(struct abi_ctx *ctx, bool big)
+{
+	if (!ctx->args[1])
+		return il32_stat_fd(ctx->args[0], ctx->args[2], big);
+	return il32_stat_path(illumos_dirfd(ctx->args[0]), ctx->args[1],
+			      !(ctx->args[3] & 0x1000), ctx->args[2], big);
+}
+
+static long il32_fstatat(struct abi_ctx *ctx)
+{
+	return il32_fstatat_common(ctx, false);
+}
+
+static long il32_fstatat64(struct abi_ctx *ctx)
+{
+	return il32_fstatat_common(ctx, true);
+}
+
+static long il32_stat(struct abi_ctx *ctx)
+{
+	return il32_stat_path(AT_FDCWD, ctx->args[0], true, ctx->args[1], false);
+}
+
+static long il32_lstat(struct abi_ctx *ctx)
+{
+	return il32_stat_path(AT_FDCWD, ctx->args[0], false, ctx->args[1], false);
+}
+
+static long il32_fstat(struct abi_ctx *ctx)
+{
+	return il32_stat_fd(ctx->args[0], ctx->args[1], false);
+}
+
+static long il32_stat64(struct abi_ctx *ctx)
+{
+	return il32_stat_path(AT_FDCWD, ctx->args[0], true, ctx->args[1], true);
+}
+
+static long il32_lstat64(struct abi_ctx *ctx)
+{
+	return il32_stat_path(AT_FDCWD, ctx->args[0], false, ctx->args[1], true);
+}
+
+static long il32_fstat64(struct abi_ctx *ctx)
+{
+	return il32_stat_fd(ctx->args[0], ctx->args[1], true);
+}
+
+/* struct dirent32 { ino32_t d_ino; off32_t d_off; u16 d_reclen; d_name } */
+static size_t il32_emit_dirent(void *buf, size_t room, const char *name,
+			       int namlen, u64 ino, unsigned int type,
+			       loff_t next)
+{
+	size_t reclen = ALIGN(10 + namlen + 1, 4);
+	u8 *d = buf;
+
+	if (reclen > room)
+		return 0;
+	memset(d, 0, reclen);
+	*(u32 *)d = ino;
+	*(s32 *)(d + 4) = next;
+	*(u16 *)(d + 8) = reclen;
+	memcpy(d + 10, name, namlen);
+	return reclen;
+}
+
+static long il32_getdents(struct abi_ctx *ctx)
+{
+	return abi_getdents(ctx->args[0], (void __user *)ctx->args[1],
+			    ctx->args[2], NULL, il32_emit_dirent);
+}
+
+/* open64(), openat64(): the same, large files allowed */
+static long il32_open(struct abi_ctx *ctx)
+{
+	return abi_native4(ctx, __NR_openat, AT_FDCWD, ctx->args[0],
+			   il_oflags_to_linux(ctx->args[1]) | O_LARGEFILE,
+			   ctx->args[2]);
+}
+
+static long il32_openat(struct abi_ctx *ctx)
+{
+	return abi_native4(ctx, __NR_openat, illumos_dirfd(ctx->args[0]),
+			   ctx->args[1],
+			   il_oflags_to_linux(ctx->args[2]) | O_LARGEFILE,
+			   ctx->args[3]);
+}
+
+/* llseek(fd, off_lo, off_hi, whence): the offset in %eax:%edx */
+static long il32_llseek(struct abi_ctx *ctx)
+{
+	loff_t off = (loff_t)((u64)ctx->args[2] << 32 | (u32)ctx->args[1]);
+	CLASS(fd, f)(ctx->args[0]);
+	loff_t r;
+
+	if (fd_empty(f))
+		return -EBADF;
+	r = vfs_llseek(fd_file(f), off, ctx->args[3]);
+	if (r < 0)
+		return r;
+	illumos_retval2(ctx, (u64)r >> 32);
+	return (u32)r;
+}
+
+/* lseek(fd, off32, whence) */
+static long il32_lseek(struct abi_ctx *ctx)
+{
+	return abi_native3(ctx, I386(lseek), ctx->args[0], (s32)ctx->args[1],
+			   ctx->args[2]);
+}
+
+/* pread(fd, buf, n, off32), pread64(fd, buf, n, off_lo, off_hi) */
+static long il32_pread(struct abi_ctx *ctx)
+{
+	return abi_native5(ctx, I386(pread64), ctx->args[0], ctx->args[1],
+			   ctx->args[2], ctx->args[3], 0);
+}
+
+static long il32_pwrite(struct abi_ctx *ctx)
+{
+	return abi_native5(ctx, I386(pwrite64), ctx->args[0], ctx->args[1],
+			   ctx->args[2], ctx->args[3], 0);
+}
+
+static long il32_pread64(struct abi_ctx *ctx)
+{
+	return abi_native5(ctx, I386(pread64), ctx->args[0], ctx->args[1],
+			   ctx->args[2], ctx->args[3], ctx->args[4]);
+}
+
+static long il32_pwrite64(struct abi_ctx *ctx)
+{
+	return abi_native5(ctx, I386(pwrite64), ctx->args[0], ctx->args[1],
+			   ctx->args[2], ctx->args[3], ctx->args[4]);
+}
+
+/* mmap(..., off32), mmap64(addr, len, prot, flags, fd, off_lo, off_hi) */
+static long il32_mmap64(struct abi_ctx *ctx)
+{
+	ctx->args[5] = (u64)ctx->args[6] << 32 | (u32)ctx->args[5];
+	return il_mmap(ctx);
+}
+
+/*
+ * getrlimit(r, struct rlimit32 *), getrlimit64(r, struct rlimit64 *),
+ * and set: through the i386 prlimit64(), which has 64-bit limits.
+ */
+static long il32_getrlimit_post(struct abi_ctx *ctx, long ret)
+{
+	struct rlimit64 r;
+
+	if (ret)
+		return ret;
+	if (copy_from_user(&r, (void __user *)ctx->priv[0], sizeof(r)))
+		return -EFAULT;
+	if (ctx->priv[1]) {			/* rlimit64 */
+		u64 v[2] = { r.rlim_cur, r.rlim_max };
+		int i;
+
+		for (i = 0; i < 2; i++)
+			if (v[i] == RLIM64_INFINITY)
+				v[i] = IL_RLIM_INFINITY;
+		return copy_to_user((void __user *)ctx->args[1], v,
+				    sizeof(v)) ? -EFAULT : 0;
+	} else {
+		u32 v[2];
+		u64 w[2] = { r.rlim_cur, r.rlim_max };
+		int i;
+
+		for (i = 0; i < 2; i++)
+			v[i] = w[i] >= IL_RLIM32_INFINITY ?
+			       IL_RLIM32_INFINITY : w[i];
+		return copy_to_user((void __user *)ctx->args[1], v,
+				    sizeof(v)) ? -EFAULT : 0;
+	}
+}
+
+static long il32_getrlimit_common(struct abi_ctx *ctx, bool big)
+{
+	int r = il_rlimit(ctx->args[0]);
+	void __user *g;
+
+	if (r < 0)
+		return -EINVAL;
+	g = abi_gap(ctx, sizeof(struct rlimit64));
+	ctx->priv[0] = (unsigned long)g;
+	ctx->priv[1] = big;
+	ctx->post = il32_getrlimit_post;
+	return abi_native4(ctx, I386(prlimit64), 0, r, 0, (unsigned long)g);
+}
+
+static long il32_getrlimit(struct abi_ctx *ctx)
+{
+	return il32_getrlimit_common(ctx, false);
+}
+
+static long il32_getrlimit64(struct abi_ctx *ctx)
+{
+	return il32_getrlimit_common(ctx, true);
+}
+
+static long il32_setrlimit_common(struct abi_ctx *ctx, bool big)
+{
+	int r = il_rlimit(ctx->args[0]), i;
+	struct rlimit64 rl;
+	void __user *g;
+	u64 v[2];
+
+	if (r < 0)
+		return -EINVAL;
+	if (big) {
+		if (copy_from_user(v, (void __user *)ctx->args[1], sizeof(v)))
+			return -EFAULT;
+		for (i = 0; i < 2; i++)
+			if (v[i] == IL_RLIM_INFINITY)
+				v[i] = RLIM64_INFINITY;
+	} else {
+		u32 w[2];
+
+		if (copy_from_user(w, (void __user *)ctx->args[1], sizeof(w)))
+			return -EFAULT;
+		for (i = 0; i < 2; i++)
+			v[i] = w[i] == IL_RLIM32_INFINITY ? RLIM64_INFINITY : w[i];
+	}
+	rl.rlim_cur = v[0];
+	rl.rlim_max = v[1];
+	g = abi_gap(ctx, sizeof(rl));
+	if (copy_to_user(g, &rl, sizeof(rl)))
+		return -EFAULT;
+	return abi_native4(ctx, I386(prlimit64), 0, r, (unsigned long)g, 0);
+}
+
+static long il32_setrlimit(struct abi_ctx *ctx)
+{
+	return il32_setrlimit_common(ctx, false);
+}
+
+static long il32_setrlimit64(struct abi_ctx *ctx)
+{
+	return il32_setrlimit_common(ctx, true);
+}
+
+/* lwp_private(op, which, base): %gs is the 32-bit thread pointer */
+static long il32_lwp_private(struct abi_ctx *ctx)
+{
+	if (ctx->args[1] != 1)		/* _LWP_GSBASE only */
+		return -EINVAL;
+	if (ctx->args[0] == 0)		/* _LWP_SETPRIVATE */
+		return il32_set_gs((u32)ctx->args[2]);
+	if (ctx->args[0] == 1)		/* _LWP_GETPRIVATE */
+		return put_user((u32)current->thread.gsbase,
+				(u32 __user *)ctx->args[2]) ? -EFAULT : 0;
+	return -EINVAL;
+}
+
+static long il32_getpagesizes(struct abi_ctx *ctx)
+{
+	if (!ctx->args[0] || !ctx->args[1])
+		return 1;
+	return put_user((u32)PAGE_SIZE, (u32 __user *)ctx->args[0]) ?
+	       -EFAULT : 1;
+}
+
+/*
+ * sysi86(SI86FPSTART, &_fp_hw, fcw, mxcsr): 32-bit libc's start-up
+ * asks for the FPU kind (FP_387) and whether there is SSE (1), and must
+ * get an answer.  The control words it asks for are Linux's defaults.
+ */
+static long il32_sysi86(struct abi_ctx *ctx)
+{
+	if (ctx->args[0] != 0x29)		/* SI86FPSTART */
+		return il_sysi86(ctx);
+	return put_user(3, (u32 __user *)ctx->args[1]) ? -EFAULT : 1;
+}
+
+const struct abi_sysent illumos_sysent32[] = {
+	/* the same in both models */
+	S(exit)		= ABI_EMUL("exit", 1, il_exit),
+	S(getpid)	= ABI_EMUL("getpid", 0, il_getpid),
+	S(getuid)	= ABI_EMUL("getuid", 0, il_getuid),
+	S(getgid)	= ABI_EMUL("getgid", 0, il_getgid),
+	S(umask)	= ABI_PASS("umask", 1, __NR_umask),
+	S(read)		= ABI_PASS("read", 3, __NR_read),
+	S(write)	= ABI_PASS("write", 3, __NR_write),
+	S(readv)	= ABI_PASS("readv", 3, __NR_readv),
+	S(writev)	= ABI_PASS("writev", 3, __NR_writev),
+	S(close)	= ABI_PASS("close", 1, __NR_close),
+	S(pipe)		= ABI_EMUL("pipe", 2, il_pipe),
+	S(fdsync)	= ABI_PASS("fdsync", 1, __NR_fsync),
+	S(access)	= ABI_PASS("access", 2, __NR_access),
+	S(faccessat)	= ABI_EMUL("faccessat", 4, il_faccessat),
+	S(readlink)	= ABI_PASS("readlink", 3, __NR_readlink),
+	S(readlinkat)	= ABI_EMUL("readlinkat", 4, il_readlinkat),
+	S(chdir)	= ABI_PASS("chdir", 1, __NR_chdir),
+	S(fchdir)	= ABI_PASS("fchdir", 1, __NR_fchdir),
+	S(getcwd)	= ABI_EMUL("getcwd", 2, il_getcwd),
+	S(unlink)	= ABI_PASS("unlink", 1, __NR_unlink),
+	S(unlinkat)	= ABI_EMUL("unlinkat", 3, il_unlinkat),
+	S(rmdir)	= ABI_PASS("rmdir", 1, __NR_rmdir),
+	S(mkdir)	= ABI_PASS("mkdir", 2, __NR_mkdir),
+	S(mkdirat)	= ABI_EMUL("mkdirat", 3, il_mkdirat),
+	S(rename)	= ABI_PASS("rename", 2, __NR_rename),
+	S(renameat)	= ABI_EMUL("renameat", 4, il_renameat),
+	S(link)		= ABI_PASS("link", 2, __NR_link),
+	S(symlink)	= ABI_PASS("symlink", 2, __NR_symlink),
+	S(symlinkat)	= ABI_EMUL("symlinkat", 3, il_symlinkat),
+	S(chmod)	= ABI_PASS("chmod", 2, __NR_chmod),
+	S(fchmod)	= ABI_PASS("fchmod", 2, __NR_fchmod),
+	S(chown)	= ABI_PASS("chown", 3, __NR_chown),
+	S(fchown)	= ABI_PASS("fchown", 3, __NR_fchown),
+	S(fchownat)	= ABI_EMUL("fchownat", 5, il_fchownat),
+	S(munmap)	= ABI_PASS("munmap", 2, __NR_munmap),
+	S(mprotect)	= ABI_PASS("mprotect", 3, __NR_mprotect),
+	S(brk)		= ABI_EMUL("brk", 1, il_brk),
+	S(mmap)		= ABI_EMUL("mmap", 6, il_mmap),
+	S(mmapobj)	= ABI_EMUL("mmapobj", 5, il_mmapobj),
+	S(memcntl)	= ABI_EMUL("memcntl", 6, il_zero),
+	S(resolvepath)	= ABI_EMUL("resolvepath", 3, il_resolvepath),
+	S(uname)	= ABI_EMUL("uname", 1, il_uname),
+	S(systeminfo)	= ABI_EMUL("systeminfo", 3, il_systeminfo),
+	S(sysconfig)	= ABI_EMUL("sysconfig", 1, il_sysconfig),
+	S(lwp_self)	= ABI_EMUL("lwp_self", 0, il_lwp_self),
+	S(yield)	= ABI_EMUL("yield", 0, il_yield),
+	S(time)		= ABI_EMUL("time", 0, il_time),
+	S(gettimeofday)	= ABI_PASS("gettimeofday", 1, __NR_gettimeofday),
+	S(clock_gettime) = ABI_EMUL("clock_gettime", 2, il_clock_gettime),
+	S(nanosleep)	= ABI_PASS("nanosleep", 2, __NR_nanosleep),
+	S(getrandom)	= ABI_PASS("getrandom", 3, __NR_getrandom),
+	S(execve)	= ABI_PASS("execve", 3, __NR_execve),
+	S(lwp_sigmask)	= ABI_EMUL("lwp_sigmask", 4, illumos_sys_lwp_sigmask),
+	S(open)		= ABI_EMUL("open", 3, il32_open),
+	S(context)	= ABI_EMUL("context", 2, il32_sys_context),
+	S(sigaltstack)	= ABI_EMUL("sigaltstack", 2, il32_sys_sigaltstack),
+	S(sigsuspend)	= ABI_EMUL("sigsuspend", 1, illumos_sys_sigsuspend),
+	S(pollsys)	= ABI_EMUL("pollsys", 4, il_pollsys),
+	S(privsys)	= ABI_EMUL("privsys", 6, il_privsys),
+	S(zone)		= ABI_EMUL("zone", 5, il_zone),
+	S(uucopy)	= ABI_EMUL("uucopy", 3, il_uucopy),
+	S(umount2)	= ABI_EMUL("umount2", 2, il_umount2),
+	/* sockets: the calls without pointer-sized fields */
+	S(so_socket)	= ABI_EMUL("so_socket", 5, il_so_socket),
+	S(so_socketpair) = ABI_EMUL("so_socketpair", 1, il_so_socketpair),
+	S(bind)		= ABI_EMUL("bind", 4, il_so_bind),
+	S(connect)	= ABI_EMUL("connect", 4, il_so_connect),
+	S(listen)	= ABI_EMUL("listen", 3, il_so_listen),
+	S(accept)	= ABI_EMUL("accept", 5, il_so_accept),
+	S(shutdown)	= ABI_EMUL("shutdown", 3, il_so_shutdown),
+	S(getsockname)	= ABI_EMUL("getsockname", 4, il_so_getsockname),
+	S(getpeername)	= ABI_EMUL("getpeername", 4, il_so_getpeername),
+	S(getsockopt)	= ABI_EMUL("getsockopt", 6, il_so_getsockopt),
+	S(setsockopt)	= ABI_EMUL("setsockopt", 6, il_so_setsockopt),
+	S(send)		= ABI_EMUL("send", 4, il_so_send),
+	S(recv)		= ABI_EMUL("recv", 4, il_so_recv),
+	S(sendto)	= ABI_EMUL("sendto", 6, il_so_sendto),
+	S(recvfrom)	= ABI_EMUL("recvfrom", 6, il_so_recvfrom),
+	S(acl)		= ABI_EMUL("acl", 4, il_acl),
+	S(facl)		= ABI_EMUL("facl", 4, il_facl),
+	S(utimesys)	= ABI_EMUL("utimesys", 5, il_utimesys),
+	S(forksys)	= ABI_EMUL("forksys", 2, il_forksys),
+	S(vfork)	= ABI_EMUL("vfork", 0, il_vfork),
+	S(waitid)	= ABI_EMUL("waitsys", 4, il32_sys_waitsys),
+	S(pgrpsys)	= ABI_EMUL("pgrpsys", 3, il_pgrpsys),
+	S(setuid)	= ABI_PASS("setuid", 1, __NR_setuid),
+	S(setgid)	= ABI_PASS("setgid", 1, __NR_setgid),
+	S(kill)		= ABI_EMUL("kill", 2, illumos_sys_kill),
+	S(lwp_kill)	= ABI_EMUL("lwp_kill", 2, illumos_sys_lwp_kill),
+	S(sigprocmask)	= ABI_EMUL("sigprocmask", 3, illumos_sys_sigprocmask),
+	S(sigpending)	= ABI_EMUL("sigpending", 2, illumos_sys_sigpending),
+	S(ioctl)	= ABI_EMUL("ioctl", 3, il_ioctl),
+	S(fcntl)	= ABI_EMUL("fcntl", 3, il_fcntl),
+	S(mknod)	= ABI_PASS("mknod", 3, __NR_mknod),
+	S(mknodat)	= ABI_EMUL("mknodat", 4, il_mknodat),
+	S(chroot)	= ABI_PASS("chroot", 1, __NR_chroot),
+	S(times)	= ABI_PASS("times", 1, __NR_times),
+	S(pause)	= ABI_PASS("pause", 0, __NR_pause),
+	S(sysi86)	= ABI_EMUL("sysi86", 4, il32_sysi86),
+	S(schedctl)	= ABI_EMUL("schedctl", 0, il_schedctl),
+	S(lwp_park)	= ABI_EMUL("lwp_park", 3, il_lwp_park),
+	S(lwp_cond_signal) = ABI_EMUL("lwp_cond_signal", 1, il_lwp_cond_signal),
+	S(lwp_cond_broadcast) = ABI_EMUL("lwp_cond_broadcast", 1, il_lwp_cond_broadcast),
+	S(lwp_cond_wait) = ABI_EMUL("lwp_cond_wait", 4, il_lwp_cond_wait),
+	S(lwp_mutex_timedlock) = ABI_EMUL("lwp_mutex_timedlock", 3, il_lwp_mutex_timedlock),
+	S(lwp_mutex_wakeup) = ABI_EMUL("lwp_mutex_wakeup", 2, il_lwp_mutex_wakeup),
+	S(lwp_mutex_trylock) = ABI_EMUL("lwp_mutex_trylock", 2, il_lwp_mutex_trylock),
+	S(lwp_mutex_unlock) = ABI_EMUL("lwp_mutex_unlock", 1, il_lwp_mutex_unlock),
+	S(lwp_mutex_register) = ABI_EMUL("lwp_mutex_register", 2, il_lwp_mutex_register),
+	S(openat)	= ABI_EMUL("openat", 4, il32_openat),
+	/* 32-bit layouts */
+	S(open64)	= ABI_EMUL("open64", 3, il32_open),
+	S(openat64)	= ABI_EMUL("openat64", 4, il32_openat),
+	S(fstatat)	= ABI_EMUL("fstatat", 4, il32_fstatat),
+	S(fstatat64)	= ABI_EMUL("fstatat64", 4, il32_fstatat64),
+	S(stat)		= ABI_EMUL("stat", 2, il32_stat),
+	S(lstat)	= ABI_EMUL("lstat", 2, il32_lstat),
+	S(fstat)	= ABI_EMUL("fstat", 2, il32_fstat),
+	S(stat64)	= ABI_EMUL("stat64", 2, il32_stat64),
+	S(lstat64)	= ABI_EMUL("lstat64", 2, il32_lstat64),
+	S(fstat64)	= ABI_EMUL("fstat64", 2, il32_fstat64),
+	S(getdents)	= ABI_EMUL("getdents", 3, il32_getdents),
+	S(getdents64)	= ABI_EMUL("getdents64", 3, il_getdents),
+	S(lseek)	= ABI_EMUL("lseek", 3, il32_lseek),
+	S(llseek)	= ABI_EMUL("llseek", 4, il32_llseek),
+	S(pread)	= ABI_EMUL("pread", 4, il32_pread),
+	S(pwrite)	= ABI_EMUL("pwrite", 4, il32_pwrite),
+	S(pread64)	= ABI_EMUL("pread64", 5, il32_pread64),
+	S(pwrite64)	= ABI_EMUL("pwrite64", 5, il32_pwrite64),
+	S(mmap64)	= ABI_EMUL("mmap64", 7, il32_mmap64),
+	S(getrlimit)	= ABI_EMUL("getrlimit", 2, il32_getrlimit),
+	S(setrlimit)	= ABI_EMUL("setrlimit", 2, il32_setrlimit),
+	S(getrlimit64)	= ABI_EMUL("getrlimit64", 2, il32_getrlimit64),
+	S(setrlimit64)	= ABI_EMUL("setrlimit64", 2, il32_setrlimit64),
+	S(lwp_private)	= ABI_EMUL("lwp_private", 3, il32_lwp_private),
+	S(getpagesizes)	= ABI_EMUL("getpagesizes", 2, il32_getpagesizes),
+	/* sigaction: SIG_DFL and SIG_IGN only (no 32-bit signal frames yet) */
+	S(sigaction)	= ABI_EMUL("sigaction", 3, il32_sys_sigaction),
+};
+
+const unsigned int illumos_nsysent32 = ARRAY_SIZE(illumos_sysent32);

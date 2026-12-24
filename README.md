@@ -91,10 +91,10 @@ sudo scripts/abiemu-chroot illumos /srv/roots/omnios /usr/bin/ksh93
 ```
 
 The OmniOS tree (`scripts/fetch-omnios.py`, which `fetch-roots.sh` runs)
-is a set of 64-bit packages from pkg.omnios.org rather than an installed
-system: many of OmniOS's own `/usr/bin` commands (`cat`, `grep`, `sh`
-itself) are 32-bit only and are left out, since the module runs 64-bit
-illumos programs only. For illumos, `abiemu-chroot` also mounts the
+is a set of packages from pkg.omnios.org rather than an installed
+system, with their 32-bit and 64-bit files (`-6` leaves the 32-bit ones
+out): many of OmniOS's own `/usr/bin` commands (`cat`, `ls`, `grep`,
+`tar`) are 32-bit only. For illumos, `abiemu-chroot` also mounts the
 binary `/proc` and puts an `/etc/mnttab` made from Linux's mounts in
 place, with the device numbers that `statvfs` reports.
 
@@ -310,6 +310,18 @@ Working (tested):
   (`NOTE_EXIT` with the status, `NOTE_FORK`, `NOTE_EXEC`); `EV_CLEAR`,
   `EV_ONESHOT`, `EV_DISPATCH`, `EV_RECEIPT`, `EV_DISABLE`; FreeBSD's
   `pwait` and NetBSD's `tail -F` use it.
+* illumos 32-bit (i386) programs: OmniOS's 32-bit `cat`, `ls`, `cp`,
+  `grep`, `sed`, `nawk`, `tar`, `pax`, `diff`, `find`, `xargs`, `date`,
+  `pgrep`, `getfacl`, `touch` and many more run alongside the 64-bit
+  ones. `libc`'s `int $0x91` system calls and `int $0xd2` fast traps are
+  rewritten to `int $0x80` as they are mapped; the 32-bit structures
+  (`stat32`, `stat64` packed, `dirent32`, `rlimit32`, `ucontext32_t`,
+  `siginfo32_t`, `stack32_t`, the split 64-bit offsets) are converted;
+  `%gs` is a Linux TLS segment. A 32-bit reader of `/proc` gets the
+  32-bit `auxv`, `psinfo` and `lwpsinfo`, and a 32-bit process shows as
+  `_ILP32` to the 64-bit tools (`pflags`, `pargs`, `ps`).
+  `acl()`/`facl()` answer with the trivial ACL made from the mode bits
+  (for 64-bit programs too), `utimesys` sets file times.
 * illumos: `mmapobj` (how `ld.so.1` maps libraries), fast traps
   (`int $0xd2`: `gethrtime`, `gettimeofday`), LWPs (`lwp_create` held
   until `lwp_continue`, park/unpark, `lwp_wait`), the kernel side of
@@ -382,7 +394,7 @@ Not done yet (roughly in order of importance):
 * illumos: stops for signals that are blocked or ignored when sent,
   `PCUNKILL`, watchpoints on larger areas than the debug registers cover
   or on the kernel's accesses outside system calls, floating
-  point registers through `ctl`; `usage`, `xmap`; 32-bit programs; door
+  point registers through `ctl`; `usage`, `xmap`; door
   unreferenced notifications (`DOOR_UNREF`),
   setting privileges (accepted, no effect), event ports, `lwp_sema_*` and `lwp_rwlock`
   (process-shared semaphores and rwlocks), `lwp_suspend` of a running
@@ -404,8 +416,15 @@ Not done yet (roughly in order of importance):
   Linux uid stays the same); TLS has no SSLv3 and no RC4 or 3DES; `/net/cs` reads only
   `/lib/ndb/local`; mothra (the browser in the default plumbing rules)
   is not in the test root.
+* illumos 32-bit programs: signal handlers (`sigaction` takes only
+  `SIG_DFL` and `SIG_IGN`: no 32-bit signal frames yet, so `dd` and
+  `csh` fail), threads (`lwp_create`), `sendmsg`/`recvmsg`, `statvfs`,
+  doors, and the 32-bit `/proc` files other than `auxv`, `psinfo`,
+  `lwpsinfo` and `lpsinfo` (refused with `EOVERFLOW`, so the 32-bit
+  `mdb` can examine a 32-bit file but not run a process; the 64-bit
+  tools debug 32-bit processes only as far as their 64-bit view goes).
 * `/dev/draw`: arcs; line end styles.
-* Other architectures, 32-bit binaries.
+* Other architectures; 32-bit binaries of the other personalities.
 
 ## History and references
 

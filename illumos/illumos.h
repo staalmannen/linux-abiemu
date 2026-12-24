@@ -17,6 +17,20 @@
 #define ILLUMOS_AT_FDCWD	0xffd19553U
 
 extern const struct abi_sysent illumos_sysent[];
+extern const struct abi_sysent illumos_sysent32[];
+extern const unsigned int illumos_nsysent32;
+
+/* compat32.c: 32-bit programs */
+int il32_patch(unsigned long start, unsigned long len);
+int il32_patch_image(unsigned long base, unsigned long bias);
+unsigned int il32_set_gs(unsigned long base);
+unsigned long il32_map_anon(unsigned long len);
+struct sigcontext;
+int illumos_fasttrap(struct sigcontext *sc);
+long il32_sys_context(struct abi_ctx *ctx);
+long il32_sys_waitsys(struct abi_ctx *ctx);
+long il32_sys_sigaction(struct abi_ctx *ctx);
+long il32_sys_sigaltstack(struct abi_ctx *ctx);
 extern const unsigned int illumos_nsysent;
 
 /* prctl.c: /proc ctl, stopping and tracing */

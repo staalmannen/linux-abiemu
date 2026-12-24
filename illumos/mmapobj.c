@@ -117,31 +117,79 @@ static int mmapobj_flat(struct file *file, struct il_mmapobj_result *mr,
 	return 0;
 }
 
+/*
+ * The ELF header and program headers of @file, a 32-bit x86 image for a
+ * 32-bit caller (@is32), else an x86-64 one; in the 64-bit form.
+ */
+static int read_elf(struct file *file, bool is32, struct elf64_hdr *eh,
+		    struct elf64_phdr **php)
+{
+	union { struct elf64_hdr h64; struct elf32_hdr h32; } u;
+	size_t esz = is32 ? sizeof(struct elf32_phdr) : sizeof(**php);
+	struct elf64_phdr *ph;
+	loff_t pos = 0;
+	int i;
+
+	if (kernel_read(file, &u, sizeof(u), &pos) < (ssize_t)sizeof(u.h32) ||
+	    memcmp(u.h32.e_ident, ELFMAG, SELFMAG))
+		return -EOPNOTSUPP;
+	if (is32) {
+		if (u.h32.e_ident[EI_CLASS] != ELFCLASS32 ||
+		    u.h32.e_machine != EM_386 ||
+		    u.h32.e_phentsize != sizeof(struct elf32_phdr))
+			return -EOPNOTSUPP;
+		memset(eh, 0, sizeof(*eh));
+		eh->e_type = u.h32.e_type;
+		eh->e_phoff = u.h32.e_phoff;
+		eh->e_phnum = u.h32.e_phnum;
+		eh->e_phentsize = sizeof(**php);
+	} else {
+		*eh = u.h64;
+		if (eh->e_ident[EI_CLASS] != ELFCLASS64 ||
+		    eh->e_machine != EM_X86_64 ||
+		    eh->e_phentsize != sizeof(**php))
+			return -EOPNOTSUPP;
+	}
+	if ((eh->e_type != ET_DYN && eh->e_type != ET_EXEC) ||
+	    !eh->e_phnum || eh->e_phnum > 64)
+		return -EOPNOTSUPP;
+	ph = kmalloc_array(eh->e_phnum, sizeof(*ph), GFP_KERNEL);
+	if (!ph)
+		return -ENOMEM;
+	pos = eh->e_phoff;
+	if (kernel_read(file, ph, eh->e_phnum * esz, &pos) != eh->e_phnum * esz) {
+		kfree(ph);
+		return -EOPNOTSUPP;
+	}
+	for (i = eh->e_phnum - 1; is32 && i >= 0; i--) {
+		struct elf32_phdr p = ((struct elf32_phdr *)ph)[i];
+
+		ph[i].p_type = p.p_type;
+		ph[i].p_flags = p.p_flags;
+		ph[i].p_offset = p.p_offset;
+		ph[i].p_vaddr = p.p_vaddr;
+		ph[i].p_paddr = p.p_paddr;
+		ph[i].p_filesz = p.p_filesz;
+		ph[i].p_memsz = p.p_memsz;
+		ph[i].p_align = p.p_align;
+	}
+	*php = ph;
+	return 0;
+}
+
 static int mmapobj_elf(struct file *file, struct il_mmapobj_result *mr,
-		       unsigned int *n, u64 pad)
+		       unsigned int *n, u64 pad, bool is32)
 {
 	struct elf64_hdr eh;
 	struct elf64_phdr *ph = NULL;
 	unsigned long lo = ~0UL, hi = 0, base = 0, bias, total;
-	loff_t pos = 0;
 	int i, nseg = 0, cur, ret;
 	bool hdr_seen = false;
 
-	if (kernel_read(file, &eh, sizeof(eh), &pos) != sizeof(eh) ||
-	    memcmp(eh.e_ident, ELFMAG, SELFMAG))
-		return -EOPNOTSUPP;
-	if (eh.e_ident[EI_CLASS] != ELFCLASS64 || eh.e_machine != EM_X86_64 ||
-	    (eh.e_type != ET_DYN && eh.e_type != ET_EXEC) ||
-	    eh.e_phentsize != sizeof(*ph) || !eh.e_phnum || eh.e_phnum > 64)
-		return -EOPNOTSUPP;
-	ph = kmalloc_array(eh.e_phnum, sizeof(*ph), GFP_KERNEL);
-	if (!ph)
-		return -ENOMEM;
-	pos = eh.e_phoff;
+	ret = read_elf(file, is32, &eh, &ph);
+	if (ret)
+		return ret;
 	ret = -EOPNOTSUPP;
-	if (kernel_read(file, ph, eh.e_phnum * sizeof(*ph), &pos) !=
-	    eh.e_phnum * sizeof(*ph))
-		goto out;
 
 	for (i = 0; i < eh.e_phnum; i++) {
 		if ((ph[i].p_type != PT_LOAD && ph[i].p_type != PT_SUNWBSS) ||
@@ -197,6 +245,8 @@ static int mmapobj_elf(struct file *file, struct il_mmapobj_result *mr,
 			      ph[i].p_offset, pf_prot(ph[i].p_flags));
 		if (ret)
 			goto unmap;
+		if (is32 && (ph[i].p_flags & PF_X))	/* see compat32.c */
+			il32_patch(addr, ph[i].p_filesz);
 		mr[cur].mr_addr = addr & PAGE_MASK;
 		mr[cur].mr_msize = ph[i].p_memsz + (addr & ~PAGE_MASK);
 		mr[cur].mr_fsize = ph[i].p_filesz;
@@ -249,6 +299,7 @@ long il_mmapobj(struct abi_ctx *ctx)
 	unsigned int flags = ctx->args[1], n;
 	unsigned int __user *up = (void __user *)ctx->args[3];
 	struct il_mmapobj_result mr[IL_MAX_SEGS];
+	bool is32 = abi_user32(ctx->regs);
 	struct file *file;
 	u64 pad = 0;
 	long ret;
@@ -258,8 +309,13 @@ long il_mmapobj(struct abi_ctx *ctx)
 	if (get_user(n, up))
 		return -EFAULT;
 	if (flags & MMOBJ_PADDING) {
-		if (get_user(pad, (u64 __user *)ctx->args[4]))
+		u32 p32;
+
+		if (is32 ? get_user(p32, (u32 __user *)ctx->args[4]) :
+		    get_user(pad, (u64 __user *)ctx->args[4]))
 			return -EFAULT;
+		if (is32)
+			pad = p32;
 		pad = PAGE_ALIGN(pad);
 		if (!pad)
 			return -EINVAL;
@@ -270,7 +326,7 @@ long il_mmapobj(struct abi_ctx *ctx)
 	if (!(file->f_mode & FMODE_READ))
 		ret = -EACCES;
 	else if (flags & MMOBJ_INTERPRET)
-		ret = mmapobj_elf(file, mr, &n, pad);
+		ret = mmapobj_elf(file, mr, &n, pad, is32);
 	else
 		ret = mmapobj_flat(file, mr, &n, pad);
 	fput(file);
@@ -278,9 +334,23 @@ long il_mmapobj(struct abi_ctx *ctx)
 		if (put_user(n, up))
 			return -EFAULT;
 	}
-	if (ret == 0 && copy_to_user((void __user *)ctx->args[2], mr,
-				     n * sizeof(mr[0])))
+	if (ret == 0 && is32) {
+		/* mmapobj_result32_t: the same fields, all 32 bits */
+		u32 __user *u = (void __user *)ctx->args[2];
+		unsigned int i;
+
+		for (i = 0; i < n && !ret; i++) {
+			u32 r[6] = { mr[i].mr_addr, mr[i].mr_msize,
+				     mr[i].mr_fsize, mr[i].mr_offset,
+				     mr[i].mr_prot, mr[i].mr_flags };
+
+			if (copy_to_user(u + 6 * i, r, sizeof(r)))
+				ret = -EFAULT;
+		}
+	} else if (ret == 0 && copy_to_user((void __user *)ctx->args[2], mr,
+					    n * sizeof(mr[0]))) {
 		ret = -EFAULT;
+	}
 	return ret;
 }
 

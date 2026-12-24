@@ -4,14 +4,15 @@
 fetch-omnios.py - an illumos user land for abiemu from OmniOS packages
 
 Reads OmniOS' IPS package repository (pkg.omnios.org) directly, no pkg(1)
-needed, and unpacks the 64-bit programs and libraries of a few packages
-(the core system, its libraries, ksh93, mdb, truss) into a directory that
-abiemu-chroot can enter.  32-bit files, manual pages, the kernel and
-drivers are left out.
+needed, and unpacks the programs and libraries of a few packages (the
+core system, its libraries, ksh93, mdb, truss) into a directory that
+abiemu-chroot can enter.  Manual pages, the kernel and drivers are left
+out.
 
-    fetch-omnios.py [-n] [-r RELEASE] DEST [PACKAGE...]
+    fetch-omnios.py [-n] [-6] [-r RELEASE] DEST [PACKAGE...]
 
 -n only prints what would be fetched and its size.
+-6 leaves the 32-bit files out too (most commands in /usr/bin are 32-bit).
 """
 import gzip, hashlib, json, os, sys, urllib.parse, urllib.request
 
@@ -36,6 +37,8 @@ def attrs(words):
             a[k] = v.strip('"')
     return a
 
+ONLY64 = False
+
 def wanted(a):
     p = a.get("path", "")
     if not p or p.startswith(SKIP):
@@ -43,7 +46,7 @@ def wanted(a):
     # each file comes in a normal and a debug build: take the normal one
     if a.get("variant.debug.illumos") == "true":
         return False
-    return a.get("elfbits") != "32"
+    return not (ONLY64 and a.get("elfbits") == "32")
 
 def main():
     args = sys.argv[1:]
@@ -52,6 +55,9 @@ def main():
         o = args.pop(0)
         if o == "-n":
             dry = True
+        elif o == "-6":
+            global ONLY64
+            ONLY64 = True
         elif o == "-r":
             rel = args.pop(0)
     if not args:

@@ -49,19 +49,65 @@ static bool abi_elf_ok(const struct elfhdr *eh)
 	       eh->e_phnum > 0 && eh->e_phnum <= 64;
 }
 
+/*
+ * A 32-bit x86 image: its header in the 64-bit form (class still
+ * ELFCLASS32), for the personalities that run 32-bit programs.
+ */
+static bool abi_elf32_ok(const void *buf, struct elfhdr *eh)
+{
+	const struct elf32_hdr *h = buf;
+
+	if (memcmp(h->e_ident, ELFMAG, SELFMAG) ||
+	    h->e_ident[EI_CLASS] != ELFCLASS32 ||
+	    h->e_ident[EI_DATA] != ELFDATA2LSB || h->e_machine != EM_386 ||
+	    (h->e_type != ET_EXEC && h->e_type != ET_DYN) ||
+	    h->e_phentsize != sizeof(struct elf32_phdr) ||
+	    !h->e_phnum || h->e_phnum > 64)
+		return false;
+	memset(eh, 0, sizeof(*eh));
+	memcpy(eh->e_ident, h->e_ident, EI_NIDENT);
+	eh->e_type = h->e_type;
+	eh->e_machine = h->e_machine;
+	eh->e_version = h->e_version;
+	eh->e_entry = h->e_entry;
+	eh->e_phoff = h->e_phoff;
+	eh->e_shoff = h->e_shoff;
+	eh->e_flags = h->e_flags;
+	eh->e_ehsize = h->e_ehsize;
+	eh->e_phentsize = sizeof(struct elf_phdr);
+	eh->e_phnum = h->e_phnum;
+	return true;
+}
+
+/* the program headers, in the 64-bit form for a 32-bit image too */
 static struct elf_phdr *abi_elf_phdrs(struct linux_binprm *bprm,
 				      const struct elfhdr *eh)
 {
-	size_t size = eh->e_phnum * sizeof(struct elf_phdr);
+	bool is32 = eh->e_ident[EI_CLASS] == ELFCLASS32;
+	size_t esize = is32 ? sizeof(struct elf32_phdr) : sizeof(struct elf_phdr);
+	size_t size = eh->e_phnum * esize;
 	struct elf_phdr *ph;
 	loff_t pos = eh->e_phoff;
+	int i;
 
-	ph = kmalloc(size, GFP_KERNEL);
+	ph = kmalloc_array(eh->e_phnum, sizeof(*ph), GFP_KERNEL);
 	if (!ph)
 		return NULL;
 	if (kernel_read(bprm->file, ph, size, &pos) != size) {
 		kfree(ph);
 		return NULL;
+	}
+	for (i = eh->e_phnum - 1; is32 && i >= 0; i--) {
+		struct elf32_phdr p = ((struct elf32_phdr *)ph)[i];
+
+		ph[i].p_type = p.p_type;
+		ph[i].p_flags = p.p_flags;
+		ph[i].p_offset = p.p_offset;
+		ph[i].p_vaddr = p.p_vaddr;
+		ph[i].p_paddr = p.p_paddr;
+		ph[i].p_filesz = p.p_filesz;
+		ph[i].p_memsz = p.p_memsz;
+		ph[i].p_align = p.p_align;
 	}
 	return ph;
 }
@@ -144,6 +190,37 @@ int abi_auxv_rewrite(unsigned long sp,
 	unsigned long v, argc;
 	int i;
 
+	if (abi_user32(current_pt_regs())) {
+		/* the same, with 32-bit words */
+		u32 __user *q = (u32 __user *)sp;
+		u32 w, a[2];
+
+		if (get_user(w, q))
+			return -EFAULT;
+		q += 1 + w + 1;
+		for (i = 0; i < 0x100000; i++) {
+			if (get_user(w, q++))
+				return -EFAULT;
+			if (!w)
+				break;
+		}
+		for (i = 0; i < 64; i++, q += 2) {
+			struct abi_auxv av;
+
+			if (copy_from_user(a, q, sizeof(a)))
+				return -EFAULT;
+			if (a[0] == AT_NULL)
+				break;
+			av.type = a[0];
+			av.val = a[1];
+			fn(&av, (unsigned long)q, arg);
+			a[0] = av.type;
+			a[1] = av.val;
+			if (copy_to_user(q, a, sizeof(a)))
+				return -EFAULT;
+		}
+		return 0;
+	}
 	if (get_user(argc, p))
 		return -EFAULT;
 	p += 1 + argc + 1;			/* argc, argv[], NULL */
@@ -172,6 +249,8 @@ static int abi_load_binary(struct linux_binprm *bprm)
 {
 	const struct elfhdr *eh = (const struct elfhdr *)bprm->buf;
 	bool elf = abi_elf_ok(eh);
+	struct elfhdr eh32;
+	bool elf32 = !elf && abi_elf32_ok(bprm->buf, &eh32);
 	const struct abi_personality *p;
 	struct abi_task *t;
 	unsigned int per;
@@ -190,6 +269,27 @@ static int abi_load_binary(struct linux_binprm *bprm)
 		if (!p)
 			continue;
 
+		if (elf32 && p->sysent32 && p->probe_elf &&
+		    p->probe_elf(bprm, &eh32) > 0) {
+			/* as below; the kernel's compat ELF loader maps it */
+			ret = abi_enable();
+			if (!ret && !t)
+				t = abi_task_current(true);
+			if (!ret && !t)
+				ret = -ENOMEM;
+			if (!ret) {
+				t->exec_pers = p;
+				t->exec_bprm = bprm;
+				t->exec_mm = bprm->mm;
+				ret = -ENOEXEC;
+			}
+			module_put(p->owner);
+			return ret;
+		}
+		if (elf32) {
+			module_put(p->owner);
+			continue;
+		}
 		if (!elf && p->load_binary) {
 			struct mm_struct *mm = bprm->mm;
 

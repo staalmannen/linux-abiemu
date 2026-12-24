@@ -17,9 +17,10 @@
 # illumos: the 64-bit libraries of the illumos sysroot release (ld.so.1,
 #          libc, libsocket, ...); enough to run programs linked against
 #          them, no commands.  The test programs are cross-linked.
-# omnios:  the 64-bit commands and libraries of a few OmniOS packages
-#          (ksh93, the process tools, truss, mdb), from pkg.omnios.org
-#          with scripts/fetch-omnios.py; about 50 MB.
+# omnios:  the 32- and 64-bit commands and libraries of a few OmniOS
+#          packages (ksh93, the core commands, the process tools, truss,
+#          mdb), from pkg.omnios.org with scripts/fetch-omnios.py;
+#          about 100 MB.
 set -e
 TOP=$(cd "$(dirname "$0")/.." && pwd)
 DEST=${1:-$TOP/tests/roots}

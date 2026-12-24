@@ -514,6 +514,48 @@ connected to each other in place, and for stream ones `sv[0]` listens,
 (the next free descriptor), whose change tells libsocket to close the
 listener. So the descriptors come out as on illumos.
 
+## illumos 32-bit programs
+
+32-bit illumos `libc` enters the kernel with `int $0x91` (the number in
+`%eax`, the arguments on the stack above the stub's return address, the
+error in `%eax` with the carry flag set) and does fast traps with
+`int $0xd2`. On Linux both are general protection faults. Rather than
+take a signal for every call, `illumos/compat32.c` rewrites them in the
+program's mapped code to `int $0x80`, the i386 system call gate, which
+is the same length: in `ld.so.1` at exec (from `AT_BASE`) and in every
+library as `mmapobj` maps it, through `access_process_vm()` and so in
+private copies of the pages. Only the exact stubs are touched: `mov
+$N,%eax; int $0x91`, the indirect `syscall()` stubs (`pop %edx; pop
+%eax; push %edx; int $0x91` and its `%ecx` variant), and `mov $T,%eax;
+int $0xd2`, whose number becomes `0x1000 + T` so the decoder can tell a
+fast trap. The calls then arrive at `sys_enter` like any compat call,
+and `illumos_decode` reads the arguments from the user stack.
+
+`abi_native()` for a 32-bit task translates the x86-64 call number it
+is given to the i386 one (`core/nr32.h`, made by `scripts/gen-nr32.py`
+from the kernel's two `unistd` headers), and puts the arguments in
+`%ebx`, `%ecx`, `%edx`, `%esi`, `%edi`, `%ebp`. The calls whose i386
+version takes different structures are left out of that table, so a
+handler must name them: `ABI_NR_I386 + __NR_ia32_x` asks for an i386
+call directly (`pread64` with its split offset, `prlimit64`,
+`utimensat_time64`, `lseek`). A personality gives a second table
+(`sysent32`) for its 32-bit programs; in illumos it shares every
+handler whose arguments mean the same in both models.
+
+The thread pointer is `%gs`: `lwp_private` fills Linux's first TLS
+descriptor (`GDT_ENTRY_TLS_MIN`) and loads its selector, as
+`set_thread_area()` would. At exec `%gs` points at a zeroed page, as
+`%fs` does for 64-bit programs. Mappings must stay below 4 GiB: the
+module maps with the task's `TS_COMPAT` set for the duration.
+
+`/proc` answers in the reader's data model, as illumos does: a 32-bit
+reader gets `auxv32_t` (Linux keeps a 32-bit process's saved aux vector
+as 32-bit words), `psinfo32_t` and `lwpsinfo32_t`; the files with no
+32-bit version here yet are refused with `EOVERFLOW` rather than
+misread. A 32-bit process has `pr_dmodel` `PR_MODEL_ILP32` and 32-bit
+`pr_argv`/`pr_envp`. Signal frames, threads and the rest of `/proc` for
+32-bit programs are still to come.
+
 ## illumos doors
 
 `illumos/door.c` does doors in the module. A door is a file of a small

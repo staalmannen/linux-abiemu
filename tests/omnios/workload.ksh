@@ -82,4 +82,34 @@ check "truss -u" "$(/usr/bin/truss -t!all -u a.out /usr/bin/ksh93 -c 'print trac
 
 kill $P
 check "target still killable" "$(wait $P; print $?)" "+([0-9])"
+
+# 32-bit (i386) programs: libc's int $0x91 stubs rewritten, %gs TLS,
+# the 32-bit structures (compat32.c, sys.c, the 32-bit /proc layouts)
+cd /tmp
+check "32-bit echo" "$(/usr/bin/echo hello 32 2>&1)" "hello 32"
+check "32-bit uname -p" "$(/usr/bin/uname -p 2>&1)" "i386"
+check "32-bit file" "$(/usr/bin/file /usr/bin/cat 2>&1)" "*ELF 32-bit LSB executable 80386*"
+check "32-bit date" "$(/usr/bin/date +%Y 2>&1)" "+([0-9])"
+check "32-bit expr" "$(/usr/bin/expr 6 + 7 2>&1)" "13"
+/usr/bin/mkdir /tmp/d32
+check "32-bit cp, ls -l" "$(/usr/bin/cp /etc/passwd /tmp/d32/p && /usr/bin/ls -l /tmp/d32 2>&1)" "total *-rw-r--r--*1 root*root*p"
+check "32-bit getfacl (trivial ACL)" "$(/usr/bin/getfacl /tmp/d32/p 2>&1)" "*user::rw-*mask:r--*other:r--*"
+/usr/bin/chmod 640 /tmp/d32/p
+check "32-bit chmod, ls -lV" "$(/usr/bin/ls -lV /tmp/d32/p 2>&1)" "-rw-r-----*user::rw-*other:---*"
+/usr/bin/touch -t 202001020304 /tmp/d32/p
+check "32-bit touch -t" "$(/usr/bin/ls -l /tmp/d32/p 2>&1)" "*Jan  2  2020*"
+check "32-bit wc" "$(/usr/bin/wc -l < /tmp/d32/p 2>&1)" "*([[:space:]])+([0-9])"
+check "32-bit sort, diff" "$(print 'b\na' | /usr/bin/sort > /tmp/d32/s; print 'a\nc' | /usr/bin/diff /tmp/d32/s - 2>&1)" "*< b*> c*"
+check "32-bit tar" "$(cd /tmp/d32 && /usr/bin/tar cf t.tar p && /usr/bin/tar tf t.tar 2>&1)" "p"
+check "32-bit xargs (fork, exec, wait)" "$(print a b | /usr/bin/xargs /usr/bin/echo X 2>&1)" "X a b"
+/usr/bin/rm -r /tmp/d32
+check "32-bit mdb on a 32-bit file" "$(/usr/bin/mdb -e 'main::dis -n 1' /usr/bin/cat < /dev/null 2>&1)" "main:*%esp*"
+/usr/bin/sleep 60 &
+P=$!
+sleep 0.5
+check "32-bit pgrep (psinfo32)" "$(/usr/bin/pgrep -l -x sleep 2>&1)" "*$P sleep*"
+check "ps of a 32-bit process" "$(/usr/bin/ps -o pid,args -p $P 2>&1)" "*$P /usr/bin/sleep 60*"
+check "pflags: _ILP32" "$(/usr/bin/pflags $P 2>&1)" "*data model = _ILP32*"
+check "pargs of a 32-bit process" "$(/usr/bin/pargs $P 2>&1)" "*argv\[0\]: /usr/bin/sleep*argv\[1\]: 60*"
+kill $P
 print "omnios fails: $fails"

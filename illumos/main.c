@@ -56,9 +56,53 @@ static const unsigned short illumos_errno[] = {
 	[ENOTSUPP] = 48, [EUCLEAN] = 5, [ENOTNAM] = 22, [EREMOTEIO] = 5,
 };
 
+/*
+ * A 32-bit call: the number in %eax, the arguments on the user stack
+ * above the return address of the libc stub; 0 is syscall(nr, ...).
+ * Numbers from 0x1000 on are rewritten fast traps (compat32.c).
+ */
+static int il32_decode(struct abi_ctx *ctx)
+{
+	struct pt_regs *regs = ctx->regs;
+	u32 a[ABI_MAXARGS + 2] = { 0 };
+	int i, skip = 0;
+
+	ctx->nr = (u32)regs->orig_ax;
+	if (ctx->nr >= 0x1000 && ctx->nr < 0x1010) {
+		struct sigcontext sc = { .ax = ctx->nr - 0x1000 };
+
+		if (!illumos_fasttrap(&sc))
+			return -ENOSYS;
+		regs->ax = (u32)sc.ax;
+		regs->dx = (u32)sc.dx;
+		ctx->flags |= ABI_F_NORESULT;
+		return 1;
+	}
+	/* what can be read: the stack may end just above the arguments */
+	for (i = 0; i < ARRAY_SIZE(a); i++)
+		if (get_user(a[i], (u32 __user *)regs->sp + 1 + i))
+			break;
+	if (ctx->nr == 0) {
+		ctx->nr = a[0];
+		skip = 1;
+	}
+	for (i = 0; i < ABI_MAXARGS; i++)
+		ctx->args[i] = a[i + skip];
+	return 0;
+}
+
 static int illumos_decode(struct abi_ctx *ctx)
 {
-	int stop = ilctl_syscall_entry(ctx);
+	int stop;
+
+	if (abi_user32(ctx->regs)) {
+		int r = il32_decode(ctx);
+
+		if (r || ilctl_syscall_entry(ctx) != 2)
+			return r;
+		return -EINTR;		/* PRSABORT */
+	}
+	stop = ilctl_syscall_entry(ctx);
 
 	if (stop == 2) {
 		/* PCRUN's PRSABORT: the call fails without running */
@@ -105,7 +149,10 @@ static void illumos_set_result(struct abi_ctx *ctx, long ret)
 		regs->ax = ret;
 		regs->flags &= ~X86_EFLAGS_CF;
 	}
-	regs->r11 = regs->flags;
+	if (abi_user32(regs))
+		regs->ax = (u32)regs->ax;
+	else
+		regs->r11 = regs->flags;
 	ilctl_syscall_exit(ctx);	/* a traced exit stops here */
 }
 
@@ -135,11 +182,13 @@ static int illumos_probe_elf(struct linux_binprm *bprm, const struct elfhdr *eh)
 		return 1;
 	if (eh->e_ident[EI_OSABI] != ELFOSABI_NONE)
 		return 0;
-	if (abi_elf_interp(bprm, eh, interp, sizeof(interp)) &&
-	    (!strcmp(interp, "/usr/lib/amd64/ld.so.1") ||
-	     !strcmp(interp, "/lib/amd64/ld.so.1")))
-		return 1;
-	return 0;
+	if (!abi_elf_interp(bprm, eh, interp, sizeof(interp)))
+		return 0;
+	if (eh->e_ident[EI_CLASS] == ELFCLASS32)	/* see compat32.c */
+		return !strcmp(interp, "/usr/lib/ld.so.1") ||
+		       !strcmp(interp, "/lib/ld.so.1");
+	return !strcmp(interp, "/usr/lib/amd64/ld.so.1") ||
+	       !strcmp(interp, "/lib/amd64/ld.so.1");
 }
 
 /*
@@ -213,9 +262,48 @@ static void illumos_set_fsbase(unsigned long base)
 /* The page: zeroes at 0 (the NULL thread pointer), the platform name at 64. */
 #define IL_PLATFORM_OFF	64
 
+struct il32_aux {
+	unsigned long plat;	/* first: illumos_auxv() reads only this */
+	unsigned long base;	/* AT_BASE: where ld.so.1 is */
+};
+
+static void il32_auxv(struct abi_auxv *av, unsigned long uaddr, void *arg)
+{
+	struct il32_aux *x = arg;
+
+	if (av->type == AT_BASE)
+		x->base = av->val;
+	illumos_auxv(av, uaddr, arg);
+}
+
+/* a 32-bit image: %gs at the zeroed page, ld.so.1's traps rewritten */
+static void il32_exec_setup(struct pt_regs *regs)
+{
+	struct il32_aux x = { 0 };
+	unsigned long page;
+
+	page = il32_map_anon(PAGE_SIZE);
+	if (!IS_ERR_VALUE(page)) {
+		il32_set_gs(page);
+		if (!copy_to_user((void __user *)page + IL_PLATFORM_OFF,
+				  "i86pc", 6))
+			x.plat = page + IL_PLATFORM_OFF;
+	}
+	abi_auxv_rewrite(regs->sp, il32_auxv, &x);
+	if (x.base)
+		il32_patch_image(x.base, x.base);
+	regs->dx = 0;
+	ilctl_exec_exit();
+}
+
 static void illumos_exec_setup(struct pt_regs *regs)
 {
 	unsigned long page, plat = 0;
+
+	if (abi_user32(regs)) {
+		il32_exec_setup(regs);
+		return;
+	}
 
 	page = abi_map_anon(0, PAGE_SIZE, PROT_READ | PROT_WRITE, 0);
 	if (!IS_ERR_VALUE(page)) {
@@ -247,14 +335,11 @@ bool illumos_is_fasttrap(unsigned long ip)
 	       insn[0] == 0xcd && insn[1] == T_FASTTRAP;
 }
 
-static int illumos_trap(struct abi_ctx *ctx, struct sigcontext *sc)
+/* fast trap sc->ax: the results in sc->ax and sc->dx; 0 if unknown */
+int illumos_fasttrap(struct sigcontext *sc)
 {
-	u8 insn[2];
 	u64 v;
 
-	if (copy_from_user(insn, (void __user *)sc->ip, 2) ||
-	    insn[0] != 0xcd || insn[1] != T_FASTTRAP)
-		return 0;
 	switch ((u32)sc->ax) {
 	case T_FNULL:
 	case T_FGETFP:
@@ -285,6 +370,17 @@ static int illumos_trap(struct abi_ctx *ctx, struct sigcontext *sc)
 	default:
 		return 0;
 	}
+	return 1;
+}
+
+static int illumos_trap(struct abi_ctx *ctx, struct sigcontext *sc)
+{
+	u8 insn[2];
+
+	if (copy_from_user(insn, (void __user *)sc->ip, 2) ||
+	    insn[0] != 0xcd || insn[1] != T_FASTTRAP ||
+	    !illumos_fasttrap(sc))
+		return 0;
 	sc->ip += 2;
 	return 1;
 }
@@ -294,6 +390,7 @@ static struct abi_personality illumos_personality = {
 	.per		= PER_ABI_ILLUMOS,
 	.owner		= THIS_MODULE,
 	.sysent		= illumos_sysent,
+	.sysent32	= illumos_sysent32,
 	.errno_map	= illumos_errno,
 	.nerrno		= ARRAY_SIZE(illumos_errno),
 	.decode		= illumos_decode,
@@ -314,6 +411,7 @@ static int __init abi_illumos_init(void)
 	int err;
 
 	illumos_personality.nsysent = illumos_nsysent;
+	illumos_personality.nsysent32 = illumos_nsysent32;
 	err = illumos_door_init();
 	if (err)
 		return err;

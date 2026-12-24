@@ -200,6 +200,32 @@ static int il_unpark(u32 id)
  * lwp_park(0, timespec *rel, id): unpark id, then park until unparked;
  * the time left is written back.  1: unpark(id), 2: unpark_all(ids, n).
  */
+/* a timespec of the caller's model (two 32-bit words for 32-bit code) */
+static int il_get_ts(unsigned long uaddr, struct __kernel_timespec *k)
+{
+	if (abi_user32(current_pt_regs())) {
+		s32 t[2];
+
+		if (copy_from_user(t, (void __user *)uaddr, sizeof(t)))
+			return -EFAULT;
+		k->tv_sec = t[0];
+		k->tv_nsec = t[1];
+		return 0;
+	}
+	return copy_from_user(k, (void __user *)uaddr, sizeof(*k)) ? -EFAULT : 0;
+}
+
+static int il_put_ts(unsigned long uaddr, const struct __kernel_timespec *k)
+{
+	if (abi_user32(current_pt_regs())) {
+		s32 t[2] = { k->tv_sec, k->tv_nsec };
+
+		return copy_to_user((void __user *)uaddr, t, sizeof(t)) ?
+		       -EFAULT : 0;
+	}
+	return copy_to_user((void __user *)uaddr, k, sizeof(*k)) ? -EFAULT : 0;
+}
+
 long il_lwp_park(struct abi_ctx *ctx)
 {
 	struct __kernel_timespec __user *uts;
@@ -215,7 +241,7 @@ long il_lwp_park(struct abi_ctx *ctx)
 		uts = (void __user *)ctx->args[1];
 		if (!uts)
 			return abi_lwp_park(NULL, false, CLOCK_MONOTONIC);
-		if (copy_from_user(&kts, uts, sizeof(kts)))
+		if (il_get_ts((unsigned long)uts, &kts))
 			return -EFAULT;
 		ts.tv_sec = kts.tv_sec;
 		ts.tv_nsec = kts.tv_nsec;
@@ -235,7 +261,7 @@ long il_lwp_park(struct abi_ctx *ctx)
 				kts.tv_nsec = ts.tv_nsec;
 			}
 		}
-		if (copy_to_user(uts, &kts, sizeof(kts)))
+		if (il_put_ts((unsigned long)uts, &kts))
 			return -EFAULT;
 		return ret;
 	case 1:
@@ -315,7 +341,7 @@ static int il_rel_ts(unsigned long uts, struct timespec64 *ts)
 {
 	struct __kernel_timespec k;
 
-	if (copy_from_user(&k, (void __user *)uts, sizeof(k)))
+	if (il_get_ts(uts, &k))
 		return -EFAULT;
 	ts->tv_sec = k.tv_sec;
 	ts->tv_nsec = k.tv_nsec;

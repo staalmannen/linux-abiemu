@@ -27,6 +27,7 @@
 #include <linux/signal.h>
 #include <linux/uaccess.h>
 #include <linux/errno.h>
+#include <asm/unistd_32_ia32.h>
 
 #include <abiemu/abiemu.h>
 #include "core.h"
@@ -55,6 +56,9 @@ static void abi_save_regs(struct abi_ctx *ctx, struct pt_regs *regs)
 	ctx->sv_r10 = regs->r10;
 	ctx->sv_r8 = regs->r8;
 	ctx->sv_r9 = regs->r9;
+	ctx->sv_bx = regs->bx;
+	ctx->sv_cx = regs->cx;
+	ctx->sv_bp = regs->bp;
 }
 
 static void abi_restore_regs(struct abi_ctx *ctx, struct pt_regs *regs)
@@ -65,7 +69,27 @@ static void abi_restore_regs(struct abi_ctx *ctx, struct pt_regs *regs)
 	regs->r10 = ctx->sv_r10;
 	regs->r8 = ctx->sv_r8;
 	regs->r9 = ctx->sv_r9;
+	regs->bx = ctx->sv_bx;
+	regs->cx = ctx->sv_cx;
+	regs->bp = ctx->sv_bp;
 }
+
+/* x86-64 Linux call numbers -> i386 ones + 1 (0: none), see nr32.h */
+static const short abi_nr32_tab[] = {
+#define NR32(n)		[__NR_##n] = __NR_ia32_##n + 1,
+#define NR32_AS(n, m)	[__NR_##n] = __NR_ia32_##m + 1,
+#include "nr32.h"
+#undef NR32
+#undef NR32_AS
+};
+
+/* the i386 number of x86-64 call @nr, or -1 */
+int abi_nr32(int nr)
+{
+	return nr >= 0 && nr < ARRAY_SIZE(abi_nr32_tab) ?
+	       abi_nr32_tab[nr] - 1 : -1;
+}
+EXPORT_SYMBOL_GPL(abi_nr32);
 
 long abi_native(struct abi_ctx *ctx, int nr, unsigned long a0,
 		unsigned long a1, unsigned long a2, unsigned long a3,
@@ -73,6 +97,22 @@ long abi_native(struct abi_ctx *ctx, int nr, unsigned long a0,
 {
 	struct pt_regs *regs = ctx->regs;
 
+	if (abi_user32(regs)) {
+		/* the i386 call of that name, arguments in the i386 registers */
+		int n32 = nr >= ABI_NR_I386 ? nr - ABI_NR_I386 : abi_nr32(nr);
+
+		if (n32 < 0)
+			return -ENOSYS;
+		regs->orig_ax = n32;
+		regs->bx = a0;
+		regs->cx = a1;
+		regs->dx = a2;
+		regs->si = a3;
+		regs->di = a4;
+		regs->bp = a5;
+		ctx->state = ABI_ST_NATIVE;
+		return 0;
+	}
 	regs->orig_ax = nr;
 	regs->di = a0;
 	regs->si = a1;
@@ -179,7 +219,10 @@ void abi_sys_enter(void *data, struct pt_regs *regs, long id)
 	if (ret)
 		goto done;
 
-	ent = ctx->nr < p->nsysent ? &p->sysent[ctx->nr] : NULL;
+	if (abi_user32(regs))
+		ent = ctx->nr < p->nsysent32 ? &p->sysent32[ctx->nr] : NULL;
+	else
+		ent = ctx->nr < p->nsysent ? &p->sysent[ctx->nr] : NULL;
 	if (!ent || !ent->name) {
 		if (abi_trace >= ABI_TRACE_UNIMPL)
 			pr_info("%s[%d:%s] unimplemented system call %u\n",
@@ -281,7 +324,9 @@ void abi_sys_exit(void *data, struct pt_regs *regs, long ret)
 			p = abi_task_bind(t, per);
 			if (p && setup && p->exec_setup)
 				p->exec_setup(regs);
-			if (p && (p->trap || p->catch_sigs))
+			/* (no 32-bit signal frames yet) */
+			if (p && (p->trap || p->catch_sigs) &&
+			    !abi_user32(regs))
 				abi_trap_setup(p);
 			return;
 		}

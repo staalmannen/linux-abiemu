@@ -96,8 +96,19 @@ struct abi_ctx {
 	unsigned long			gap;	  /* stack gap cursor */
 	/* user registers saved at entry */
 	unsigned long			sv_nr, sv_di, sv_si, sv_dx,
-					sv_r10, sv_r8, sv_r9;
+					sv_r10, sv_r8, sv_r9,
+					sv_bx, sv_cx, sv_bp;	/* 32-bit */
 };
+
+/*
+ * Is the task running 32-bit code?  (Its system calls then come in
+ * through "int $0x80", with the personality's sysent32 table, and
+ * abi_native() runs the i386 Linux call of the same name.)
+ */
+static inline bool abi_user32(struct pt_regs *regs)
+{
+	return !user_64bit_mode(regs);
+}
 
 /**
  * struct abi_personality - description of a foreign ABI
@@ -118,6 +129,9 @@ struct abi_personality {
 	struct module		*owner;
 	const struct abi_sysent	*sysent;
 	unsigned int		nsysent;
+	/* for 32-bit programs; without it they are not this personality's */
+	const struct abi_sysent	*sysent32;
+	unsigned int		nsysent32;
 	const unsigned short	*errno_map;	/* Linux errno -> foreign */
 	unsigned int		nerrno;
 	const void		*data;		/* for helper libraries */
@@ -191,6 +205,13 @@ void *abi_task_priv(size_t size);
 long abi_native(struct abi_ctx *ctx, int nr, unsigned long a0,
 		unsigned long a1, unsigned long a2, unsigned long a3,
 		unsigned long a4, unsigned long a5);
+
+/*
+ * For a 32-bit program @nr is translated to the i386 call of the same
+ * name (-ENOSYS if there is none); ABI_NR_I386 + n names i386 call n.
+ */
+#define ABI_NR_I386			0x10000
+int abi_nr32(int nr);
 
 #define abi_native0(c, nr)		abi_native(c, nr, 0, 0, 0, 0, 0, 0)
 #define abi_native1(c, nr, a)		abi_native(c, nr, a, 0, 0, 0, 0, 0)

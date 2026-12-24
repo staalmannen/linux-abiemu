@@ -9,6 +9,7 @@
 #include <linux/sched.h>
 #include <linux/wait.h>
 #include <uapi/linux/wait.h>
+#include <asm/segment.h>
 #include <asm/unistd.h>
 #include <asm/sigcontext.h>
 
@@ -758,4 +759,227 @@ long illumos_sys_context(struct abi_ctx *ctx)
 		return 0;
 	}
 	return -ENOSYS;
+}
+
+/*
+ * context() of a 32-bit program: ucontext32_t, 512 bytes.  uc_flags,
+ * uc_link, uc_sigmask (16 bytes), uc_stack (12), then mcontext32_t:
+ * 19 registers in the i386 order and the 380 byte FPU area (fnsave
+ * image, status, mxcsr, ...), and filler.  No 32-bit signal frames yet,
+ * so setcontext() is always a plain load.
+ */
+enum { G32_GS, G32_FS, G32_ES, G32_DS, G32_EDI, G32_ESI, G32_EBP, G32_ESP,
+       G32_EBX, G32_EDX, G32_ECX, G32_EAX, G32_TRAPNO, G32_ERR, G32_EIP,
+       G32_CS, G32_EFL, G32_UESP, G32_SS, G32_NREG };
+
+struct il_ucontext32 {
+	u32	uc_flags, uc_link, uc_sigmask[4];
+	u32	ss_sp, ss_size, ss_flags;
+	u32	gregs[G32_NREG];
+	u32	fpregs[95];
+	u32	filler[5];
+};
+
+static long il32_getcontext(struct abi_ctx *ctx, unsigned long uaddr)
+{
+	struct pt_regs *r = ctx->regs;
+	struct il_ucontext32 uc;
+	u32 *g = uc.gregs;
+
+	memset(&uc, 0, sizeof(uc));
+	uc.uc_flags = UC_SIGMASK | UC_STACK | UC_CPU | UC_FPU;
+	illumos_sigset_from_linux(current->blocked.sig[0], uc.uc_sigmask);
+	if (current->sas_ss_size) {
+		uc.ss_sp = current->sas_ss_sp;
+		uc.ss_size = current->sas_ss_size;
+		uc.ss_flags = on_sig_stack(r->sp) ? 1 : 0;
+	} else {
+		uc.ss_flags = 2;			/* SS_DISABLE */
+	}
+	g[G32_GS] = current->thread.gsindex;
+	g[G32_ES] = g[G32_DS] = __USER_DS;
+	g[G32_EDI] = r->di; g[G32_ESI] = r->si; g[G32_EBP] = r->bp;
+	g[G32_EBX] = r->bx; g[G32_EDX] = r->dx; g[G32_ECX] = r->cx;
+	g[G32_EAX] = 0;
+	g[G32_EIP] = r->ip; g[G32_CS] = r->cs; g[G32_EFL] = r->flags;
+	g[G32_ESP] = g[G32_UESP] = r->sp; g[G32_SS] = r->ss;
+	uc.fpregs[0] = 0x37f;			/* fnsave control word */
+	uc.fpregs[28] = 0x1f80;			/* mxcsr */
+	return copy_to_user((void __user *)uaddr, &uc, sizeof(uc)) ?
+	       -EFAULT : 0;
+}
+
+static long il32_setcontext(struct abi_ctx *ctx, unsigned long uaddr)
+{
+	struct pt_regs *r = ctx->regs;
+	struct il_ucontext32 uc;
+	u32 *g = uc.gregs;
+
+	if (copy_from_user(&uc, (void __user *)uaddr, sizeof(uc)))
+		return -EFAULT;
+	if (uc.uc_flags & UC_SIGMASK) {
+		sigset_t set = { .sig[0] = illumos_sigset_to_linux(uc.uc_sigmask) };
+
+		sigdelsetmask(&set, sigmask(SIGKILL) | sigmask(SIGSTOP));
+		sigprocmask(SIG_SETMASK, &set, NULL);
+	}
+	if (uc.uc_flags & UC_CPU) {
+		r->di = g[G32_EDI]; r->si = g[G32_ESI]; r->bp = g[G32_EBP];
+		r->bx = g[G32_EBX]; r->dx = g[G32_EDX]; r->cx = g[G32_ECX];
+		r->ax = g[G32_EAX]; r->ip = g[G32_EIP]; r->sp = g[G32_UESP];
+		r->flags = (r->flags & ~0xdd5UL) | (g[G32_EFL] & 0xdd5UL);
+		ctx->flags |= ABI_F_NORESULT;
+	}
+	return 0;
+}
+
+long il32_sys_context(struct abi_ctx *ctx)
+{
+	switch ((int)ctx->args[0]) {
+	case 0:
+		return il32_getcontext(ctx, ctx->args[1]);
+	case 1:
+		return il32_setcontext(ctx, ctx->args[1]);
+	case 2:		/* no user level thread stack recorded */
+		return put_user(0U, (u32 __user *)ctx->args[1]) ? -EFAULT : 0;
+	case 3:
+		return 0;
+	}
+	return -ENOSYS;
+}
+
+/*
+ * waitsys() of a 32-bit program: the i386 waitid() fills in Linux's
+ * 32-bit siginfo (pid 12, uid 16, status 20, utime 24, stime 28), and
+ * illumos' siginfo32_t has the pid at 12 and utime, status, stime at
+ * 16, 20, 24 (128 bytes).
+ */
+static long il32_waitsys_post(struct abi_ctx *ctx, long ret)
+{
+	s32 l[8], si[32];
+	int status;
+
+	if (ret || !ctx->args[2])
+		return ret;
+	if (copy_from_user(l, (void __user *)ctx->priv[0], sizeof(l)))
+		return -EFAULT;
+	memset(si, 0, sizeof(si));
+	if (l[3]) {			/* else WNOHANG and nobody ready */
+		status = l[2] == CLD_EXITED ? l[5] : illumos_sig_from_linux(l[5]);
+		si[0] = illumos_sig_from_linux(l[0]);
+		si[1] = l[2];		/* si_code */
+		si[2] = l[1];		/* si_errno */
+		si[3] = l[3];		/* pid */
+		si[4] = l[6];		/* utime */
+		si[5] = status;
+		si[6] = l[7];		/* stime */
+	}
+	return copy_to_user((void __user *)ctx->args[2], si, sizeof(si)) ?
+	       -EFAULT : 0;
+}
+
+long il32_sys_waitsys(struct abi_ctx *ctx)
+{
+	long ret = illumos_sys_waitsys(ctx);	/* the same call */
+
+	if (ctx->post)
+		ctx->post = il32_waitsys_post;
+	return ret;
+}
+
+/*
+ * sigaction() of a 32-bit program: struct sigaction32 is { int
+ * sa_flags; u32 handler; u32 sa_mask[4]; int resv[2]; }.  Only SIG_DFL
+ * and SIG_IGN for now (they need no signal frame), through the i386
+ * rt_sigaction() and its struct { handler, flags, restorer, mask[2] }.
+ */
+static long il32_sigaction_post(struct abi_ctx *ctx, long ret)
+{
+	u32 l[5], isa[8] = { 0 };
+
+	if (ret || !ctx->args[2])
+		return ret;
+	if (copy_from_user(l, (void __user *)ctx->priv[0], sizeof(l)))
+		return -EFAULT;
+	isa[0] = il_saflags_conv(l[1], false);
+	isa[1] = l[0];
+	illumos_sigset_from_linux((u64)l[4] << 32 | l[3], &isa[2]);
+	return copy_to_user((void __user *)ctx->args[2], isa, sizeof(isa)) ?
+	       -EFAULT : 0;
+}
+
+long il32_sys_sigaction(struct abi_ctx *ctx)
+{
+	int lsig = illumos_sig_to_linux(ctx->args[0]);
+	u32 __user *gact = NULL, *gold = NULL;
+
+	if (lsig <= 0)
+		return -EINVAL;
+	if (ctx->args[1]) {
+		u32 isa[8], l[5];
+		u64 mask;
+
+		if (copy_from_user(isa, (void __user *)ctx->args[1], sizeof(isa)))
+			return -EFAULT;
+		if (isa[1] > 1)		/* a handler: no 32-bit frames yet */
+			return -ENOSYS;
+		mask = illumos_sigset_to_linux(&isa[2]);
+		l[0] = isa[1];
+		l[1] = il_saflags_conv(isa[0], true) & ~SA_RESTORER;
+		l[2] = 0;
+		l[3] = mask;
+		l[4] = mask >> 32;
+		gact = abi_gap(ctx, sizeof(l));
+		if (copy_to_user(gact, l, sizeof(l)))
+			return -EFAULT;
+	}
+	if (ctx->args[2]) {
+		gold = abi_gap(ctx, 5 * sizeof(u32));
+		ctx->priv[0] = (unsigned long)gold;
+		ctx->post = il32_sigaction_post;
+	}
+	return abi_native4(ctx, __NR_rt_sigaction, lsig, (unsigned long)gact,
+			   (unsigned long)gold, 8);
+}
+
+/*
+ * sigaltstack() of a 32-bit program: illumos' stack32_t is { sp, size,
+ * flags }, the i386 stack_t { sp, flags, size }.
+ */
+static long il32_sigaltstack_post(struct abi_ctx *ctx, long ret)
+{
+	u32 l[3], s[3];
+
+	if (ret || !ctx->args[1])
+		return ret;
+	if (copy_from_user(l, (void __user *)ctx->priv[0], sizeof(l)))
+		return -EFAULT;
+	s[0] = l[0];
+	s[1] = l[2];
+	s[2] = ((l[1] & SS_ONSTACK) ? 1 : 0) | ((l[1] & SS_DISABLE) ? 2 : 0);
+	return copy_to_user((void __user *)ctx->args[1], s, sizeof(s)) ?
+	       -EFAULT : 0;
+}
+
+long il32_sys_sigaltstack(struct abi_ctx *ctx)
+{
+	u32 __user *gss = NULL, *goss = NULL;
+	u32 s[3], l[3];
+
+	if (ctx->args[0]) {
+		if (copy_from_user(s, (void __user *)ctx->args[0], sizeof(s)))
+			return -EFAULT;
+		l[0] = s[0];
+		l[1] = (s[2] & 2) ? SS_DISABLE : 0;
+		l[2] = s[1];
+		gss = abi_gap(ctx, sizeof(l));
+		if (copy_to_user(gss, l, sizeof(l)))
+			return -EFAULT;
+	}
+	if (ctx->args[1])
+		goss = abi_gap(ctx, sizeof(l));
+	ctx->priv[0] = (unsigned long)goss;
+	ctx->post = il32_sigaltstack_post;
+	return abi_native2(ctx, __NR_sigaltstack, (unsigned long)gss,
+			   (unsigned long)goss);
 }
