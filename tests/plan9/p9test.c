@@ -423,6 +423,16 @@ int main(int argc, char **argv)
 	      p9sys(SYS(open), "/tmp", 3L) < 0,
 	      "open with OEXEC asks for execute permission");
 
+	/* ORCLOSE, 0x40: gone with the last descriptor */
+	fd = p9sys(SYS(create), "/tmp/p9rclose", 0x40L | OWRITE, 0644L);
+	n = p9sys(SYS(dup), (long)fd, -1L);
+	p9sys(SYS(close), fd);
+	fd = p9sys(SYS(open), "/tmp/p9rclose", OREAD);
+	p9sys(SYS(close), fd);
+	p9sys(SYS(close), (long)n);
+	check(fd >= 0 && n >= 0 && p9sys(SYS(open), "/tmp/p9rclose", OREAD) < 0,
+	      "ORCLOSE");
+
 	puts_(nfail ? "# FAILED " : "# all passed ");
 	putnum(ntest - nfail);
 	puts_("/");

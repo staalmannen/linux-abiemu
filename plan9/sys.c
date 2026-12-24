@@ -404,8 +404,72 @@ out:
 	fput(file);
 }
 
+/*
+ * ORCLOSE: the file goes when its last descriptor does, by close or by
+ * exit, whoever has it by then.  Linux has O_TMPFILE, which has no name,
+ * and nothing for this; so the file gets operations of its own, which
+ * are those it had but for release.
+ */
+struct p9_rclose {
+	struct file_operations fops;
+	const struct file_operations *orig;
+};
+
+static int p9_rclose_release(struct inode *inode, struct file *file)
+{
+	struct p9_rclose *rc = container_of(file->f_op, struct p9_rclose, fops);
+	struct dentry *dentry = file->f_path.dentry, *parent;
+	struct mnt_idmap *idmap = mnt_idmap(file->f_path.mnt);
+	struct inode *dir;
+	int err = 0;
+
+	file->f_op = rc->orig;
+	kfree(rc);
+	if (file->f_op->release)
+		err = file->f_op->release(inode, file);
+	if (!mnt_want_write(file->f_path.mnt)) {
+		parent = dget_parent(dentry);
+		dir = d_inode(parent);
+		inode_lock_nested(dir, I_MUTEX_PARENT);
+		if (dentry->d_parent == parent && !d_unhashed(dentry)) {
+			if (d_is_dir(dentry))
+				vfs_rmdir(idmap, dir, dentry);
+			else
+				vfs_unlink(idmap, dir, dentry, NULL);
+		}
+		inode_unlock(dir);
+		dput(parent);
+		mnt_drop_write(file->f_path.mnt);
+	}
+	module_put(THIS_MODULE);
+	return err;
+}
+
+static long p9_rclose(struct abi_ctx *ctx, long fd)
+{
+	struct p9_rclose *rc;
+	struct file *file;
+
+	if (fd < 0 || !(ctx->args[1] & P9_ORCLOSE))
+		return fd;
+	file = fget(fd);
+	if (!file)
+		return fd;
+	rc = kmalloc(sizeof(*rc), GFP_KERNEL);
+	if (rc) {
+		rc->orig = file->f_op;
+		rc->fops = *file->f_op;
+		rc->fops.release = p9_rclose_release;
+		__module_get(THIS_MODULE);
+		file->f_op = &rc->fops;
+	}
+	fput(file);
+	return fd;
+}
+
 static long p9_open_post(struct abi_ctx *ctx, long ret)
 {
+	p9_rclose(ctx, ret);
 	if (ret >= 0)
 		p9_mark_name((const char __user *)ctx->args[0], ret);
 	return ret;
@@ -416,6 +480,8 @@ static long p9_sys_create(struct abi_ctx *ctx)
 {
 	unsigned long perm = ctx->args[2];
 	unsigned int fd;
+
+	ctx->post = p9_rclose;
 
 	/* of a file that exists, create is an open: rc's >/fd/1 */
 	if (!(perm & P9_DMDIR) &&

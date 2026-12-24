@@ -43,6 +43,7 @@
 #include <linux/nsproxy.h>
 #include <linux/utsname.h>
 #include <linux/vmalloc.h>
+#include <net/ipv6.h>
 #include <net/sock.h>
 #include <net/net_namespace.h>
 
@@ -71,6 +72,7 @@ struct conv {
 	int		state;
 	struct mutex	lock;
 	struct socket	*sock;
+	bool		bound;		/* sock has got a local address */
 	struct dentry	*dir;
 };
 
@@ -114,10 +116,10 @@ static int parse_addr(const char *s, struct sockaddr_storage *ss, int *len)
 	if (kstrtouint(bang + 1, 10, &port) || port > 65535)
 		return -EINVAL;
 	if (!strcmp(host, "*") || !host[0]) {
-		sin->sin_family = AF_INET;
-		sin->sin_addr.s_addr = htonl(INADDR_ANY);
-		sin->sin_port = htons(port);
-		*len = sizeof(*sin);
+		/* both kinds; conv_bind() makes it IPv4 if there is no other */
+		sin6->sin6_family = AF_INET6;
+		sin6->sin6_port = htons(port);
+		*len = sizeof(*sin6);
 		return 0;
 	}
 	if (in4_pton(host, -1, (u8 *)&sin->sin_addr, -1, NULL)) {
@@ -140,6 +142,11 @@ static int format_addr(struct sockaddr_storage *ss, char *buf, size_t n)
 	if (ss->ss_family == AF_INET6) {
 		struct sockaddr_in6 *s6 = (struct sockaddr_in6 *)ss;
 
+		/* Plan 9 has only the long ones and prints these so */
+		if (ipv6_addr_v4mapped(&s6->sin6_addr))
+			return scnprintf(buf, n, "%pI4!%u\n",
+					 &s6->sin6_addr.s6_addr32[3],
+					 ntohs(s6->sin6_port));
 		return scnprintf(buf, n, "%pI6c!%u\n", &s6->sin6_addr,
 				 ntohs(s6->sin6_port));
 	}
@@ -269,6 +276,7 @@ static struct conv *conv_alloc(struct p9proto *p)
 		if (c->ref == 0) {
 			c->ref = 1;
 			c->state = S_IDLE;
+			c->bound = false;
 			mutex_unlock(&c->lock);
 			return c;
 		}
@@ -313,12 +321,27 @@ static int conv_bind(struct conv *c, char *arg)
 	if (c->sock) {
 		sock_release(c->sock);
 		c->sock = NULL;
+		c->bound = false;
 	}
 	err = conv_socket(c, ss.ss_family);
+	if (err == -EAFNOSUPPORT && ss.ss_family == AF_INET6 &&
+	    ipv6_addr_any(&((struct sockaddr_in6 *)&ss)->sin6_addr)) {
+		struct sockaddr_in *sin = (struct sockaddr_in *)&ss;
+
+		len = ((struct sockaddr_in6 *)&ss)->sin6_port;
+		memset(&ss, 0, sizeof(ss));
+		sin->sin_family = AF_INET;
+		sin->sin_port = len;
+		len = sizeof(*sin);
+		err = conv_socket(c, AF_INET);
+	}
 	if (err)
 		return err;
 	sock_set_reuseaddr(c->sock->sk);
-	return kernel_bind(c->sock, (struct sockaddr *)&ss, len);
+	err = kernel_bind(c->sock, (struct sockaddr *)&ss, len);
+	if (!err)
+		c->bound = true;
+	return err;
 }
 
 static int conv_ctl(struct conv *c, char *cmd)
@@ -349,19 +372,38 @@ static int conv_ctl(struct conv *c, char *cmd)
 	if (!strcmp(cmd, "connect") && arg) {
 		char *local = NULL, *bang;
 
-		/* connect addr!port[!r] [local]: drop the options */
+		/* connect addr!port[!r] [local]: "!r" is dropped */
 		local = strchr(arg, ' ');
 		if (local)
-			*local = 0;
+			*local++ = 0;
 		bang = strchr(arg, '!');
 		if (bang && strchr(bang + 1, '!'))
 			*strchr(bang + 1, '!') = 0;
 		err = parse_addr(arg, &ss, &len);
 		if (err)
 			return err;
-		err = conv_socket(c, ss.ss_family);
-		if (err)
-			return err;
+		if (local && *local && !c->bound) {
+			err = conv_bind(c, local);
+			if (err)
+				return err;
+		}
+		if (c->bound && ss.ss_family == AF_INET &&
+		    c->sock->sk->sk_family == AF_INET6) {
+			struct sockaddr_in *sin = (struct sockaddr_in *)&ss;
+			struct sockaddr_in6 *sin6 = (struct sockaddr_in6 *)&ss;
+			__be32 a = sin->sin_addr.s_addr;
+			__be16 p = sin->sin_port;
+
+			memset(&ss, 0, sizeof(ss));
+			sin6->sin6_family = AF_INET6;
+			sin6->sin6_port = p;
+			ipv6_addr_set_v4mapped(a, &sin6->sin6_addr);
+			len = sizeof(*sin6);
+		} else if (!c->bound) {
+			err = conv_socket(c, ss.ss_family);
+			if (err)
+				return err;
+		}
 		err = kernel_connect(c->sock, (struct sockaddr *)&ss, len, 0);
 		if (!err)
 			c->state = S_CONNECTED;
