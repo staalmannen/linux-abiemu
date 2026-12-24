@@ -710,3 +710,104 @@ long il_so_getsockopt(struct abi_ctx *ctx)
 	return abi_native5(ctx, __NR_getsockopt, ctx->args[0], level, name,
 			   ctx->args[3], ctx->args[4]);
 }
+
+/*
+ * /proc/N/fdinfo/M of a socket: the pr_misc items pfiles prints
+ * (PR_SOCKETNAME, PR_PEERSOCKNAME, PR_SOCKOPT_TYPE, the boolean options,
+ * PR_SOCKOPT_LINGER, PR_SOCKOPT_SNDBUF and PR_SOCKOPT_RCVBUF), written
+ * at @buf (@room bytes); returns their size, 0 for any other file.
+ */
+enum {
+	IL_PR_SOCKETNAME = 1, IL_PR_PEERSOCKNAME, IL_PR_SOCKOPTS_BOOL_OPTS,
+	IL_PR_SOCKOPT_LINGER, IL_PR_SOCKOPT_SNDBUF, IL_PR_SOCKOPT_RCVBUF,
+	IL_PR_SOCKOPT_TYPE = 9,
+};
+#define IL_PR_SO_DEBUG		(1 << 0)
+#define IL_PR_SO_REUSEADDR	(1 << 1)
+#define IL_PR_SO_REUSEPORT	(1 << 2)
+#define IL_PR_SO_KEEPALIVE	(1 << 3)
+#define IL_PR_SO_DONTROUTE	(1 << 4)
+#define IL_PR_SO_BROADCAST	(1 << 5)
+#define IL_PR_SO_OOBINLINE	(1 << 7)
+#define IL_PR_SO_ACCEPTCONN	(1 << 13)
+
+static size_t misc_put(u8 *buf, size_t room, size_t off, u32 type,
+		       const void *data, size_t len)
+{
+	size_t size = ALIGN(8 + len, 4);
+	u32 *h = (u32 *)(buf + off);
+
+	if (off + size > room)
+		return off;
+	h[0] = size;
+	h[1] = type;
+	memcpy(h + 2, data, len);
+	memset((u8 *)(h + 2) + len, 0, size - 8 - len);
+	return off + size;
+}
+
+/* a Linux address of @len bytes as illumos has it, as an item */
+static size_t misc_sa(u8 *buf, size_t room, size_t off, u32 type,
+		      struct sockaddr_storage *ss, int len)
+{
+	int olen = len;
+
+	if (len <= 0)
+		return off;
+	if (ss->ss_family == AF_INET6) {
+		olen = IL_SIN6_LEN;	/* with __sin6_src_id, zeroed */
+		memset((u8 *)ss + len, 0, olen > len ? olen - len : 0);
+	}
+	ss->ss_family = il_af_from_linux(ss->ss_family);
+	return misc_put(buf, room, off, type, ss, olen);
+}
+
+size_t il_sock_fdinfo(struct file *f, void *out, size_t room)
+{
+	struct socket *sock = sock_from_file(f);
+	struct sockaddr_storage ss;
+	struct sock *sk;
+	u8 *buf = out;
+	size_t off = 0;
+	u32 opts = 0;
+	int v, len;
+	struct { int l_onoff, l_linger; } lg;
+
+	if (!sock || !sock->sk)
+		return 0;
+	sk = sock->sk;
+	memset(&ss, 0, sizeof(ss));
+	len = kernel_getsockname(sock, (struct sockaddr *)&ss);
+	off = misc_sa(buf, room, off, IL_PR_SOCKETNAME, &ss, len);
+	memset(&ss, 0, sizeof(ss));
+	len = kernel_getpeername(sock, (struct sockaddr *)&ss);
+	off = misc_sa(buf, room, off, IL_PR_PEERSOCKNAME, &ss, len);
+	v = il_type_from_linux(sock->type);
+	off = misc_put(buf, room, off, IL_PR_SOCKOPT_TYPE, &v, sizeof(v));
+	if (sock_flag(sk, SOCK_DBG))
+		opts |= IL_PR_SO_DEBUG;
+	if (sk->sk_reuse)
+		opts |= IL_PR_SO_REUSEADDR;
+	if (sk->sk_reuseport)
+		opts |= IL_PR_SO_REUSEPORT;
+	if (sock_flag(sk, SOCK_KEEPOPEN))
+		opts |= IL_PR_SO_KEEPALIVE;
+	if (sock_flag(sk, SOCK_LOCALROUTE))
+		opts |= IL_PR_SO_DONTROUTE;
+	if (sock_flag(sk, SOCK_BROADCAST))
+		opts |= IL_PR_SO_BROADCAST;
+	if (sock_flag(sk, SOCK_URGINLINE))
+		opts |= IL_PR_SO_OOBINLINE;
+	if (READ_ONCE(sk->sk_state) == TCP_LISTEN)
+		opts |= IL_PR_SO_ACCEPTCONN;
+	off = misc_put(buf, room, off, IL_PR_SOCKOPTS_BOOL_OPTS, &opts,
+		       sizeof(opts));
+	lg.l_onoff = sock_flag(sk, SOCK_LINGER);
+	lg.l_linger = READ_ONCE(sk->sk_lingertime) / HZ;
+	off = misc_put(buf, room, off, IL_PR_SOCKOPT_LINGER, &lg, sizeof(lg));
+	v = READ_ONCE(sk->sk_sndbuf);
+	off = misc_put(buf, room, off, IL_PR_SOCKOPT_SNDBUF, &v, sizeof(v));
+	v = READ_ONCE(sk->sk_rcvbuf);
+	off = misc_put(buf, room, off, IL_PR_SOCKOPT_RCVBUF, &v, sizeof(v));
+	return off;
+}

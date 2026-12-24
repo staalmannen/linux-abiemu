@@ -161,6 +161,7 @@ void illumos_siginfo_fill_fault(const kernel_siginfo_t *info, int lsig,
 bool illumos_is_fasttrap(unsigned long ip);
 long il_mmapobj(struct abi_ctx *ctx);
 /* socket.c */
+size_t il_sock_fdinfo(struct file *f, void *out, size_t room);
 long il_so_socket(struct abi_ctx *ctx);
 long il_so_socketpair(struct abi_ctx *ctx);
 long il_so_bind(struct abi_ctx *ctx);

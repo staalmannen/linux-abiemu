@@ -651,7 +651,12 @@ Until it exits (`lwp_exit`, from `Pdestroy_agent()`), process-level
 names it, and `pstatus.pr_agentid` and the agent's `PR_AGENT` flag show
 it. `fdinfo/N` is a `prfdinfo_t` (mode, device, inode, size, offset,
 open flags, `FD_CLOEXEC`) with the path as a `PR_PATHNAME` item, which
-libproc's `proc_fdwalk()` and `pfiles` read.
+libproc's `proc_fdwalk()` and `pfiles` read. A socket has no path but
+items of its own (`il_sock_fdinfo()` in `socket.c`): its type, its name
+and its peer's (`kernel_getsockname()`/`kernel_getpeername()`, with the
+illumos address family and the 32-byte `sockaddr_in6`), the boolean
+options as `PR_SO_*` bits, `SO_LINGER`, `SO_SNDBUF` and `SO_RCVBUF`, read
+from the `struct sock` without its lock, as a snapshot.
 
 Getting `pfiles` to run also showed that illumos' LP64 `struct sigaction`
 is 32 bytes: `sa_resv[2]` exists only for 32-bit programs. The 40 bytes

@@ -64,7 +64,10 @@ ssize_t read(int, void *, size_t);
 int close(int);
 int memcmp(const void *, const void *, size_t);
 void *memset(void *, int, size_t);
+void *memcpy(void *, const void *, size_t);
 int fork(void);
+int open(const char *, int, ...);
+int snprintf(char *, size_t, const char *, ...);
 int getpid(void);
 unsigned int geteuid(void);
 int waitpid(int, int *, int);
@@ -89,6 +92,48 @@ static void check(const char *what, int ok)
 }
 
 static unsigned short be16(unsigned short v) { return v << 8 | v >> 8; }
+
+/*
+ * An item of /proc/self/fdinfo/@fd: a prfdinfo_t (196 bytes), then
+ * pr_misc items (size with the header, type), then one of size 0.
+ * Copies the item's data to @out; returns its size or -1.
+ */
+#define PR_SOCKETNAME		1
+#define PR_PEERSOCKNAME		2
+#define PR_SOCKOPTS_BOOL_OPTS	3
+#define PR_SOCKOPT_SNDBUF	5
+#define PR_SOCKOPT_TYPE		9
+#define PR_SO_REUSEADDR		(1 << 1)
+#define PR_SO_ACCEPTCONN	(1 << 13)
+
+static int fdinfo_item(int fd, unsigned int type, void *out, int room)
+{
+	static unsigned char b[4096];
+	char path[64];
+	unsigned int off = 196;
+	int f, n;
+
+	snprintf(path, sizeof(path), "/proc/self/fdinfo/%d", fd);
+	f = open(path, 0);
+	if (f < 0)
+		return -1;
+	n = read(f, b, sizeof(b));
+	close(f);
+	while (n > 0 && off + 8 <= (unsigned int)n) {
+		unsigned int size = *(unsigned int *)(b + off);
+		unsigned int t = *(unsigned int *)(b + off + 4);
+
+		if (size < 8 || off + size > (unsigned int)n)
+			break;
+		if (t == type) {
+			n = size - 8 < (unsigned int)room ? size - 8 : room;
+			memcpy(out, b + off + 8, n);
+			return size - 8;
+		}
+		off += size;
+	}
+	return -1;
+}
 
 static void test_tcp4(void)
 {
@@ -122,6 +167,28 @@ static void test_tcp4(void)
 	len = sizeof(b);
 	check("tcp: getpeername",
 	      getpeername(c, (void *)&b, &len) == 0 && b.sin_port == a.sin_port);
+	{
+		struct sockaddr_in n;
+		int v = 0;
+
+		check("fdinfo: SOCK_STREAM",
+		      fdinfo_item(s, PR_SOCKOPT_TYPE, &v, 4) == 4 &&
+		      v == SOCK_STREAM);
+		check("fdinfo: listener has SO_REUSEADDR, ACCEPTCONN",
+		      fdinfo_item(s, PR_SOCKOPTS_BOOL_OPTS, &v, 4) == 4 &&
+		      (v & PR_SO_REUSEADDR) && (v & PR_SO_ACCEPTCONN));
+		check("fdinfo: sockname is the bound address",
+		      fdinfo_item(s, PR_SOCKETNAME, &n, sizeof(n)) >= 16 &&
+		      n.sin_family == AF_INET && n.sin_port == a.sin_port &&
+		      n.sin_addr == 0x0100007f);
+		check("fdinfo: listener has no peername",
+		      fdinfo_item(s, PR_PEERSOCKNAME, &n, sizeof(n)) < 0);
+		check("fdinfo: connected peername is the listener",
+		      fdinfo_item(c, PR_PEERSOCKNAME, &n, sizeof(n)) >= 16 &&
+		      n.sin_port == a.sin_port);
+		check("fdinfo: SO_SNDBUF",
+		      fdinfo_item(c, PR_SOCKOPT_SNDBUF, &v, 4) == 4 && v > 0);
+	}
 	check("tcp: send", send(c, "hello", 5, 0) == 5);
 	memset(buf, 0, sizeof(buf));
 	check("tcp: recv MSG_PEEK", recv(d, buf, 5, MSG_PEEK) == 5);

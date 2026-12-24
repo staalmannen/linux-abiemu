@@ -331,7 +331,8 @@ Working (tested):
   stops with clearing or replacing the signal, setting registers and
   held signals, run- and kill-on-last-close, aborting a call with
   `PRSABORT`), the agent LWP (`PCAGENT`, `lwp/agent/`), `auxv`, `sigact`,
-  `priv`, `object/`, `fdinfo/`; libproc's `Pgrab` (also stopping the
+  `priv`, `object/`, `fdinfo/` (with a socket's type, addresses and
+  options, which `pfiles` prints); libproc's `Pgrab` (also stopping the
   process), `Pcreate`, `Pcreate_agent`, `Psyscall` and `Prelease` work on
   it, and with them OmniOS's `ps`, `pstack`, `pmap`, `pargs`, `pcred`,
   `pflags`, `psig`, `ptree`, `pwdx`, `pfiles`, `truss` (also `-c`, `-f`,

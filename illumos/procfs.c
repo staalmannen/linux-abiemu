@@ -908,7 +908,10 @@ struct genbuf {
 };
 
 /* the contents of file @n, made now */
-/* fdinfo/N: prfdinfo_t, then pr_misc items (a path), then an empty one */
+/*
+ * fdinfo/N: prfdinfo_t, then pr_misc items (a path, or a socket's: see
+ * il_sock_fdinfo()), then an empty one
+ */
 struct il_prfdinfo {
 	s32	pr_fd;
 	u32	pr_mode;
@@ -936,7 +939,7 @@ static ssize_t gen_fdinfo(struct task_struct *t, int fd, void **out)
 	struct file *f;
 	struct inode *ino;
 	char *buf, *path = NULL;
-	size_t plen = 0, len;
+	size_t plen = 0, len, slen = 0;
 	u32 *misc;
 	bool cloexec = false;
 
@@ -957,7 +960,10 @@ static ssize_t gen_fdinfo(struct task_struct *t, int fd, void **out)
 		else
 			plen = strlen(path) + 1;
 	}
-	len = sizeof(*p) + (path ? ALIGN(8 + plen, 4) : 0) + 8;
+	/* a socket's items go in the page after the path */
+	if (buf && !path)
+		slen = il_sock_fdinfo(f, buf, PAGE_SIZE);
+	len = sizeof(*p) + (path ? ALIGN(8 + plen, 4) : 0) + slen + 8;
 	p = kzalloc(len, GFP_KERNEL);
 	if (!p) {
 		free_page((unsigned long)buf);
@@ -998,7 +1004,8 @@ static ssize_t gen_fdinfo(struct task_struct *t, int fd, void **out)
 		misc[0] = ALIGN(8 + plen, 4);
 		misc[1] = IL_PR_PATHNAME;
 		memcpy(misc + 2, path, plen);
-	}					/* then the empty item */
+	}
+	memcpy(misc, buf, slen);		/* then the empty item */
 	free_page((unsigned long)buf);
 	fput(f);
 	*out = p;
