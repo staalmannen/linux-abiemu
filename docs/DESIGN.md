@@ -146,6 +146,7 @@ program's handler, or kills it as before.
   `RFNOWAIT` child is handed to the namespace's init in the same hook,
   as an orphan would be; otherwise every libthread proc and rio window
   would leave a zombie behind.
+* A process has 16 MB of stack, as on 9front: `exec` raises Linux's limit.
 * `RFMEM` shares data, bss and heap but not the stack. A Linux thread
   cannot do that, so the first `RFMEM` moves the data segment and heap
   into a sparse shmem mapping at the same address, and the child is an

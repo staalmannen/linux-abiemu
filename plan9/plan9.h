@@ -8,6 +8,7 @@
 
 #define P9_ERRMAX	128
 #define P9_UTZERO	0x200000UL
+#define P9_USTKSIZE	(16UL << 20)	/* the stack of a process */
 #define P9_S_MAGIC	0x8a97		/* amd64, with HDR_MAGIC */
 #define P9_HDRSZ	40
 

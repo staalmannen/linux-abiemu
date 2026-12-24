@@ -154,6 +154,15 @@ static long proc_io(long pid, const char *name, int mode, void *buf, long n)
 	return n;
 }
 
+/* n frames of a bit more than 1 KB */
+static __attribute__((noinline)) int deep(int n)
+{
+	volatile char b[1000];
+
+	b[0] = 1;
+	return n ? deep(n - 1) + b[0] : 0;
+}
+
 int main(int argc, char **argv)
 {
 	static uchar buf[8192];
@@ -304,6 +313,7 @@ int main(int argc, char **argv)
 		long me = _tos->pid;
 
 		p9sys(SYS(rfork), RFNOTEG);	/* one that we can go back to */
+		p9sys(SYS(sleep), 300L);	/* the child drops our handler */
 		check(proc_io(me, "noteid", OREAD, old, 12) == 12 &&
 		      proc_io(pid, "noteid", OREAD, new, 12) == 12, "read noteid");
 		n = proc_io(me, "noteid", OWRITE, new, 12);
@@ -394,6 +404,14 @@ int main(int argc, char **argv)
 	buf[n > 0 ? n : 0] = 0;
 	check(n > 0 && contains((char *)buf, n, "''"),
 	      "fd2path in a union: the name it was opened by");
+
+	/* 16 MB of stack, more than Linux gives */
+	pid = p9sys(SYS(rfork), RFPROC | RFFDG);
+	if (pid == 0)
+		p9sys(SYS(exits), deep(15 * 1024) == 15 * 1024 ? 0 : "deep");
+	n = p9sys(SYS(await), buf, sizeof(buf) - 1);
+	buf[n > 0 ? n : 0] = 0;
+	check(n > 0 && contains((char *)buf, n, "''"), "15 MB of stack");
 
 	puts_(nfail ? "# FAILED " : "# all passed ");
 	putnum(ntest - nfail);

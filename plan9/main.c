@@ -344,6 +344,11 @@ static int p9_load_binary(struct linux_binprm *bprm)
 	if (i_size_read(file_inode(bprm->file)) < P9_HDRSZ + text + data)
 		return -ENOEXEC;
 
+	/* finalize_exec() makes this the limit of the process */
+	if (bprm->rlim_stack.rlim_cur < P9_USTKSIZE)
+		bprm->rlim_stack.rlim_cur = min(bprm->rlim_stack.rlim_max,
+						P9_USTKSIZE);
+
 	err = begin_new_exec(bprm);
 	if (err)
 		return err;
