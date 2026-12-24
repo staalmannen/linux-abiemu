@@ -30,8 +30,8 @@
  * the last reference: the open ctl files, stopped LWPs and queued work.
  *
  * Not here: stops for signals that are blocked or ignored when sent
- * (illumos stops for them when they are taken), PCUNKILL, single steps
- * (PRSTEP), watchpoints (PCWATCH) and the agent LWP (PCAGENT).
+ * (illumos stops for them when they are taken), PCUNKILL and watchpoints
+ * (PCWATCH).
  */
 #include <linux/kernel.h>
 #include <linux/slab.h>
@@ -438,6 +438,28 @@ int ilctl_wstop(struct ilctl *c, struct task_struct *only, long msec)
 				all_stopped(c, only) != 0, HZ / 10) < 0)
 			return -EINTR;
 	}
+}
+
+/*
+ * PRSTEP: the stopped LWP @t runs one instruction.  The x86 trap flag
+ * makes the CPU raise a debug exception after it, which Linux sends as
+ * SIGTRAP/TRAP_TRACE: FLTTRACE, where il_sig_work() takes the flag off
+ * again.
+ */
+int ilctl_step(struct ilctl *c, struct task_struct *t)
+{
+	struct ilthr *th;
+
+	spin_lock_irq(&c->lock);
+	th = xa_load(&c->thr, task_pid_nr(t));
+	if (!th || !th->stopped) {
+		spin_unlock_irq(&c->lock);
+		return -EBUSY;
+	}
+	th->step = true;
+	task_pt_regs(t)->flags |= X86_EFLAGS_TF;
+	spin_unlock_irq(&c->lock);
+	return 0;
 }
 
 /* PCRUN: let the stopped LWPs (all, or @only) go */
@@ -951,9 +973,27 @@ static void il_sig_work(struct callback_head *cb)
 	th = ilctl_thr(c, current, true);
 	if (!th)
 		goto out;
+	if (w->sig == SIGTRAP && w->info.si_code == TRAP_TRACE && th->step) {
+		/* the single step we asked for is done */
+		task_pt_regs(current)->flags &= ~X86_EFLAGS_TF;
+		th->step = false;
+	} else if (w->flt == FLTBPT && w->info.si_code == SI_KERNEL &&
+		   (READ_ONCE(c->flags) & IL_PR_BPTADJ)) {
+		/* int3 leaves the pc after itself; illumos moves it back */
+		task_pt_regs(current)->ip--;
+	}
 	if (w->flt && set_has(c->flttrace, 4, w->flt)) {
+		kernel_siginfo_t fi = w->info;
+
+		/* pr_info at a fault stop: the trap's own details (mdb steps
+		 * over a breakpoint only if si_addr is the pc) */
+		if (w->sig == SIGTRAP) {
+			fi.si_code = w->flt == FLTTRACE ? TRAP_TRACE : TRAP_BRKPT;
+			fi.si_addr = (void __user *)task_pt_regs(current)->ip;
+		}
 		spin_lock_irq(&c->lock);
 		th->curflt = w->flt;
+		th->info = fi;
 		spin_unlock_irq(&c->lock);
 		il_stop(c, IL_PR_FAULTED, w->flt);
 		spin_lock_irq(&c->lock);
@@ -1042,6 +1082,24 @@ int ilctl_lwp_sig(struct ilctl *c, struct task_struct *t, kernel_siginfo_t *info
 	if (th->stopped && th->cursig) {
 		sig = th->cursig;
 		*info = th->info;
+	}
+	spin_unlock_irq(&c->lock);
+	return sig;
+}
+
+/* the Linux signal of the fault @t is stopped on, its details in @info */
+int ilctl_lwp_fault_info(struct ilctl *c, struct task_struct *t,
+			 kernel_siginfo_t *info)
+{
+	struct ilthr *th = ilctl_thr(c, t, false);
+	int sig = 0;
+
+	if (!th)
+		return 0;
+	spin_lock_irq(&c->lock);
+	if (th->stopped && th->curflt && th->why == IL_PR_FAULTED) {
+		*info = th->info;
+		sig = info->si_signo;
 	}
 	spin_unlock_irq(&c->lock);
 	return sig;

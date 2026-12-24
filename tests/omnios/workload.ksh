@@ -57,6 +57,23 @@ check "mdb stack" "$out" "*libc.so.1\`__nanosleep*main+*"
 check "mdb status" "$out" "*debugging PID $P (64-bit)*"
 check "mdb regs" "$out" "*%rip = 0x*libc.so.1\`__nanosleep*"
 
+# breakpoints: PCREAD/PCWRITE set them, PR_BPTADJ, PRSTEP steps over
+out=$(print 'main::bp\n::run -c "print hello from target"\n::step\n::step\n$c\n:c\n::quit' |
+    /usr/bin/amd64/mdb /usr/bin/ksh93 2>&1)
+check "mdb ::bp main, ::run" "$out" "*stop at main*main:*pushq*"
+check "mdb ::step" "$out" "*main+1:*main+4:*"
+check "mdb :c to the end" "$out" "*hello from target*"
+/usr/bin/ksh93 -c 'while true; do sleep 0.1; done' &
+L=$!
+sleep 0.5
+out=$(print 'libc.so.1`nanosleep::bp\n:c\n$c\n:c\n::delete all\n::quit' |
+    /usr/bin/amd64/mdb -p $L 2>&1)
+check "mdb -p breakpoint" "$out" "*stop at libc.so.1\`nanosleep*b_sleep*stop at libc.so.1\`nanosleep*"
+sleep 0.5
+check "mdb -p breakpoint removed" "$(/usr/bin/ps -o s= -p $L 2>&1)" "*S*"
+kill $L
+check "truss -u" "$(/usr/bin/truss -t!all -u a.out /usr/bin/ksh93 -c 'print traced' 2>&1)" "*-> main(*traced*<- *"
+
 kill $P
 check "target still killable" "$(wait $P; print $?)" "+([0-9])"
 print "omnios fails: $fails"

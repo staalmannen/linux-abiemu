@@ -276,8 +276,9 @@ Each suite boots the kernel in QEMU with a busybox initramfs:
   against illumos' libc and libproc (`tests/xlink`).
 * `omnios`: OmniOS's `ps`, process tools (`pfiles` through the agent
   LWP), `truss` (tracing a command, counting with `-c`, following with
-  `-f`, attaching with `-p`) and `mdb -p` (stack, status, registers) on
-  a live process.
+  `-f`, attaching with `-p`, function calls with `-u`) and `mdb`: stack,
+  status and registers of a live process, breakpoints in it, and
+  starting a program under a breakpoint at `main` and single-stepping.
 
 ## Status and limitations
 
@@ -330,8 +331,9 @@ Working (tested):
   `priv`, `object/`, `fdinfo/`; libproc's `Pgrab` (also stopping the
   process), `Pcreate`, `Pcreate_agent`, `Psyscall` and `Prelease` work on
   it, and with them OmniOS's `ps`, `pstack`, `pmap`, `pargs`, `pcred`,
-  `pflags`, `psig`, `ptree`, `pwdx`, `pfiles`, `truss` (also `-c`, `-f`
-  and `-p`) and `mdb -p`.
+  `pflags`, `psig`, `ptree`, `pwdx`, `pfiles`, `truss` (also `-c`, `-f`,
+  `-p` and `-u`) and `mdb` (breakpoints, `::step`, `-p`), through
+  breakpoints (`PCREAD`/`PCWRITE`, `PR_BPTADJ`) and single steps (`PRSTEP`).
   `statvfs`/`fstatvfs`, `pause`, `times` and `__sigresend` (how libc
   replays a signal it held back).
 * Plan 9: the a.out loader and `_tos`, all file system calls with
@@ -370,10 +372,9 @@ Working (tested):
 * `/proc/N/wait`, as `aux/listen1 -p` and APE's `wait4(WNOHANG)` use it.
 
 Not done yet (roughly in order of importance):
-* illumos: `mdb` breakpoints in a running process (`mdb -p` with `::bp`
-  waits for a stop that never comes), `getpeerucred()` (`pfiles` shows
-  no "peer:" lines), stops for signals that are blocked or ignored when
-  sent, `PCUNKILL`, single steps, watchpoints, floating
+* illumos: `getpeerucred()` (`pfiles` shows no "peer:" lines), stops for
+  signals that are blocked or ignored when sent, `PCUNKILL`, watchpoints
+  (`PCWATCH`, so `mdb`'s `::wp`), floating
   point registers through `ctl`; `usage`, `xmap`; 32-bit programs; door
   unreferenced notifications (`DOOR_UNREF`),
   setting privileges (accepted, no effect), event ports, `lwp_sema_*` and `lwp_rwlock`

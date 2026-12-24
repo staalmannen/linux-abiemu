@@ -27,6 +27,7 @@ extern const unsigned int illumos_nsysent;
 #define IL_PR_RLC	0x00200000
 #define IL_PR_KLC	0x00400000
 #define IL_PR_ASYNC	0x00800000
+#define IL_PR_BPTADJ	0x02000000	/* FLTBPT: pc back onto the int3 */
 #define IL_PR_REQUESTED	1
 #define IL_PR_SIGNALLED	2
 #define IL_PR_FAULTED	6
@@ -34,6 +35,7 @@ extern const unsigned int illumos_nsysent;
 #define IL_PR_SYSEXIT	4
 #define IL_PRCSIG	0x01
 #define IL_PRCFAULT	0x02
+#define IL_PRSTEP	0x04
 #define IL_PRSABORT	0x08
 #define IL_PRSTOP	0x10
 
@@ -52,6 +54,7 @@ struct ilthr {
 					   taken; its handler is skipped */
 	s16	sysnr;			/* stopped at the entry of this call */
 	bool	abort;			/* PRSABORT: it fails with EINTR */
+	bool	step;			/* PRSTEP: we set the trap flag */
 };
 
 struct ilctl {
@@ -92,6 +95,7 @@ void ilctl_syscall_exit(struct abi_ctx *ctx);
 int ilctl_dstop(struct ilctl *c, struct task_struct *only);
 int ilctl_wstop(struct ilctl *c, struct task_struct *only, long msec);
 int ilctl_run(struct ilctl *c, struct task_struct *only, unsigned long flags);
+int ilctl_step(struct ilctl *c, struct task_struct *t);
 void ilctl_lwp_state(struct ilctl *c, struct task_struct *t, int *flags,
 		     int *why, int *what, int *sysnr);
 struct task_struct *ilctl_stopped_lwp(struct ilctl *c);
@@ -104,6 +108,8 @@ void ilctl_agent_fork_task(struct abi_ctx *parent, struct task_struct *child);
 void ilctl_agent_fork_return(void);
 void ilctl_agent_exit(void);
 int ilctl_lwp_sig(struct ilctl *c, struct task_struct *t, kernel_siginfo_t *info);
+int ilctl_lwp_fault_info(struct ilctl *c, struct task_struct *t,
+			 kernel_siginfo_t *info);
 int ilctl_set_sig(struct ilctl *c, struct task_struct *t, int isig,
 		  const kernel_siginfo_t *info);
 int ilctl_clear(struct ilctl *c, struct task_struct *t, bool sig);

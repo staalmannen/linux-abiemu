@@ -650,9 +650,21 @@ we wrote back as the old action ran over the caller's saved registers
 the fast trap arrives as a SIGSEGV, Linux kills for a fault whose signal
 is blocked, and libc blocks nearly everything in its critical sections.
 
+Breakpoints: libproc writes the `int3` with `PCREAD` and `PCWRITE` (the
+target's memory through `ctl`, as the `as` file reads and writes it).
+Linux leaves the pc after the `int3`; with `PR_BPTADJ` set (debuggers on
+x86 set it) `il_sig_work()` moves it back onto the breakpoint, as
+illumos' `trap()` does. At a fault stop `pr_info` holds the trap's
+siginfo (`TRAP_BRKPT` or `TRAP_TRACE`, `si_addr` the pc), which mdb
+checks before it steps over a breakpoint. Stepping over is libproc's
+`execute_bkpt()`: put the instruction back, `PCRUN` with `PRSTEP`, wait,
+put the `int3` back. `PRSTEP` sets the x86 trap flag in the stopped
+LWP's registers; the CPU then raises a debug exception after one
+instruction, which Linux sends as SIGTRAP/`TRAP_TRACE`, that is
+`FLTTRACE`, and the flag comes off again at that stop.
+
 Not done: stops for signals blocked or ignored when sent (illumos stops
-when they are taken), breakpoints set by `mdb -p` in a running process
-(the stop never comes), `getpeerucred()`, `PRSTEP`, `PCWATCH`, `PCSFPREG`,
+when they are taken), `getpeerucred()`, `PCWATCH`, `PCSFPREG`,
 `PCUNKILL` (accepted, no effect), `PR_FORK`; `usage`, `xmap`, `pr_ttydev`.
 
 ## Adding a personality

@@ -308,13 +308,21 @@ echo rexport `{cat /usr/glenda/rexp.out}
 # hang up the TCP connection to aan's port while the command sleeps
 rcpu -p -h 'tcp!127.0.0.1!17019' -c 'echo before drop; sleep 5; echo after drop' >/usr/glenda/drop.out &
 apid=$apid
-sleep 2
+# wait (up to 10 s) for aan's own port to be listening
 known=(17019 17020 17022 567 564)
-for(c in /net/tcp/[0-9]*){
-	st=`{cat $c/status >[2]/dev/null}
-	lp=`{cat $c/local >[2]/dev/null | sed 's/.*!//'}
-	if(~ $st Listen && ! ~ $lp $known) aanport=$lp
+aanport=()
+for(i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20){
+	if(~ $#aanport 0){
+		sleep 0.5
+		for(c in /net/tcp/[0-9]*){
+			st=`{cat $c/status >[2]/dev/null}
+			lp=`{cat $c/local >[2]/dev/null | sed 's/.*!//'}
+			if(~ $st Listen && ! ~ $lp $known) aanport=$lp
+		}
+	}
 }
+if(~ $#aanport 0) aanport=none
+sleep 1
 for(c in /net/tcp/[0-9]*){
 	if(~ `{cat $c/status >[2]/dev/null} Established && ~ `{cat $c/remote >[2]/dev/null} *!$aanport){
 		echo aan cut

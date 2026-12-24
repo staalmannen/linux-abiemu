@@ -606,9 +606,15 @@ static void fill_lwpstatus(struct task_struct *t, struct il_lwpstatus *l)
 		if (READ_ONCE(c->ag_tid) == task_pid_nr(t))
 			l->pr_flags |= IL_PR_AGENT;
 		l->pr_cursig = ilctl_lwp_sig(c, t, &ki);
-		if (l->pr_cursig)
+		if (l->pr_cursig) {
 			illumos_siginfo_fill(&ki, illumos_sig_to_linux(l->pr_cursig),
 					     l->pr_info);
+		} else {
+			int fsig = ilctl_lwp_fault_info(c, t, &ki);
+
+			if (fsig)
+				illumos_siginfo_fill(&ki, fsig, l->pr_info);
+		}
 		ilctl_put(c);
 	}
 	l->ss_sp = t->sas_ss_sp;
@@ -1162,7 +1168,14 @@ enum {
 	PCSTOP = 1, PCDSTOP, PCWSTOP, PCTWSTOP, PCRUN, PCCSIG, PCCFAULT,
 	PCSSIG, PCKILL, PCUNKILL, PCSHOLD, PCSTRACE, PCSFAULT, PCSENTRY,
 	PCSEXIT, PCSET, PCUNSET, PCSREG, PCSFPREG, PCNICE = 21,
-	PCAGENT = 24,
+	PCAGENT = 24, PCREAD, PCWRITE,
+};
+
+/* PCREAD, PCWRITE: a priovec_t */
+struct il_priovec {
+	u64	pio_base;	/* in the controlling process */
+	u64	pio_len;
+	s64	pio_offset;	/* address in the target */
 };
 
 /* may the caller control @t? (ptrace_may_access is not exported) */
@@ -1254,8 +1267,51 @@ static int ctl_argsize(long code)
 	case PCSREG:
 	case PCAGENT:
 		return 28 * 8;
+	case PCREAD:
+	case PCWRITE:
+		return sizeof(struct il_priovec);
 	}
 	return -1;
+}
+
+/*
+ * PCREAD, PCWRITE: copy between the writer's buffer and the target's
+ * address space (as the as file does), as libproc sets breakpoints.
+ */
+static int ctl_rw(struct task_struct *t, const struct il_priovec *io,
+		  bool write)
+{
+	unsigned int flags = FOLL_FORCE | (write ? FOLL_WRITE : 0);
+	u64 done = 0;
+	char *k;
+	int err = 0;
+
+	if (io->pio_len > SZ_1M)
+		return -EINVAL;
+	k = (char *)__get_free_page(GFP_KERNEL);
+	if (!k)
+		return -ENOMEM;
+	while (done < io->pio_len) {
+		int n = min_t(u64, io->pio_len - done, PAGE_SIZE);
+		void __user *u = (void __user *)(io->pio_base + done);
+
+		if (write && copy_from_user(k, u, n)) {
+			err = -EFAULT;
+			break;
+		}
+		if (access_process_vm(t, io->pio_offset + done, k, n,
+				      flags) != n) {
+			err = -EIO;
+			break;
+		}
+		if (!write && copy_to_user(u, k, n)) {
+			err = -EFAULT;
+			break;
+		}
+		done += n;
+	}
+	free_page((unsigned long)k);
+	return err;
 }
 
 /* the LWP an operation is about: lwpctl's, or the representative one */
@@ -1306,7 +1362,7 @@ static int ctl_op(struct ctlfile *cf, long code, const void *arg)
 		t = only ? only : ilctl_stopped_lwp(c);
 		if (!t || !ilctl_is_stopped(c, t))
 			err = -EBUSY;
-		else
+		else if (!(a & IL_PRSTEP) || !(err = ilctl_step(c, t)))
 			err = ilctl_run(c, only, a);
 		if (t && !only)
 			put_task_struct(t);
@@ -1351,7 +1407,8 @@ static int ctl_op(struct ctlfile *cf, long code, const void *arg)
 		break;			/* not done: accepted */
 	case PCSET:
 	case PCUNSET:
-		a &= IL_PR_FORK | IL_PR_RLC | IL_PR_KLC | IL_PR_ASYNC;
+		a &= IL_PR_FORK | IL_PR_RLC | IL_PR_KLC | IL_PR_ASYNC |
+		     IL_PR_BPTADJ;
 		spin_lock_irq(&c->lock);
 		if (code == PCSET)
 			c->flags |= a;
@@ -1394,6 +1451,16 @@ static int ctl_op(struct ctlfile *cf, long code, const void *arg)
 			err = -EBUSY;
 		else
 			greg_to_regs(t, arg, why == IL_PR_SYSENTRY || sysnr);
+		put_task_struct(t);
+		break;
+	case PCREAD:
+	case PCWRITE:
+		t = ctl_lwp(cf);
+		if (!t) {
+			err = -ENOENT;
+			break;
+		}
+		err = ctl_rw(t, arg, code == PCWRITE);
 		put_task_struct(t);
 		break;
 	case PCAGENT: {
