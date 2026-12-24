@@ -413,6 +413,16 @@ int main(int argc, char **argv)
 	buf[n > 0 ? n : 0] = 0;
 	check(n > 0 && contains((char *)buf, n, "''"), "15 MB of stack");
 
+	/* OEXEC opens for reading what may be executed; root is no exception */
+	fd = p9sys(SYS(create), "/tmp/p9noexec", OWRITE, 0644L);
+	p9sys(SYS(close), fd);
+	fd = p9sys(SYS(create), "/tmp/p9exec", OWRITE, 0755L);
+	p9sys(SYS(close), fd);
+	check(p9sys(SYS(open), "/tmp/p9noexec", 3L) < 0 &&
+	      p9sys(SYS(open), "/tmp/p9exec", 3L) >= 0 &&
+	      p9sys(SYS(open), "/tmp", 3L) < 0,
+	      "open with OEXEC asks for execute permission");
+
 	puts_(nfail ? "# FAILED " : "# all passed ");
 	putnum(ntest - nfail);
 	puts_("/");

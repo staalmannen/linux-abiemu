@@ -258,6 +258,26 @@ static long p9_open_trunc(struct abi_ctx *ctx, unsigned int flags,
 
 static long p9_open_post(struct abi_ctx *ctx, long ret);
 
+/*
+ * OEXEC opens for reading and asks for execute permission; Linux has no
+ * open that does.  APE's access(X_OK) is such an open and nothing else.
+ */
+static int p9_may_exec(const char __user *uname)
+{
+	struct inode *inode;
+	struct path path;
+	int err;
+
+	err = user_path_at(AT_FDCWD, uname, LOOKUP_FOLLOW, &path);
+	if (err)
+		return err;
+	inode = d_inode(path.dentry);
+	err = S_ISDIR(inode->i_mode) ? -EACCES :
+	      inode_permission(mnt_idmap(path.mnt), inode, MAY_EXEC);
+	path_put(&path);
+	return err;
+}
+
 /* open(char *name, int mode) */
 static long p9_sys_open(struct abi_ctx *ctx)
 {
@@ -291,6 +311,13 @@ static long p9_sys_open(struct abi_ctx *ctx)
 
 		if (fd != -ENOENT)
 			return fd;
+	}
+
+	if ((ctx->args[1] & 3) == P9_OEXEC) {
+		int err = p9_may_exec((const char __user *)ctx->args[0]);
+
+		if (err)
+			return err;
 	}
 
 	ctx->post = p9_open_post;
