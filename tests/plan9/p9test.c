@@ -20,6 +20,7 @@ extern struct { char prof[40]; u64 cyclefreq; vlong kc, pc; unsigned pid, clock;
 #define OTRUNC	16
 #define DMDIR	0x80000000UL
 #define RFPROC	(1 << 4)
+#define RFNOTEG	(1 << 3)
 #define RFFDG	(1 << 2)
 #define RFNAMEG	(1 << 0)
 #define NCONT	0
@@ -91,6 +92,25 @@ static void dirname_(const uchar *d, char *out)
 static volatile int notes;
 static char lastnote[128];
 
+/* APE runs signal handlers so: NSAVE, the handler, NRSTR */
+enum { NSAVE = 2, NRSTR = 3, UPC = 18 };
+void aftersave(void);
+static volatile int saving, saved;
+static u64 savedpc;
+static int open_proc(long pid, const char *name, int mode);
+
+void aftersave1(u64 *u)
+{
+	u64 pc = savedpc;
+
+	saved++;
+	if (saving)		/* another, now that notes are let in again */
+		p9sys(SYS(pwrite), open_proc(_tos->pid, "note", OWRITE),
+		      "two", 3L, -1L);
+	u[UPC] = pc;
+	p9sys(SYS(noted), NRSTR);
+}
+
 void notehandler(void *ureg, char *note)
 {
 	int i;
@@ -99,6 +119,14 @@ void notehandler(void *ureg, char *note)
 		lastnote[i] = note[i];
 	lastnote[i] = 0;
 	notes++;
+	if (saving) {
+		u64 *u = ureg;
+
+		savedpc = u[UPC];
+		u[UPC] = (u64)aftersave;
+		saving--;
+		p9sys(SYS(noted), NSAVE);
+	}
 	p9sys(SYS(noted), NCONT);
 }
 
@@ -121,8 +149,8 @@ static int rename_to(const char *path, const char *nn)
 	return p9sys(SYS(wstat), path, d, (long)sz) == sz;
 }
 
-/* open /proc/pid/note, to write */
-static int open_note(long pid)
+/* open /proc/pid/name */
+static int open_proc(long pid, const char *name, int mode)
 {
 	char path[40] = "/p9proc/", num[12];
 	int i = 8, j = 0;
@@ -132,10 +160,34 @@ static int open_note(long pid)
 	while (pid /= 10);
 	while (j > 0)
 		path[i++] = num[--j];
-	for (j = 0; "/note"[j]; j++)
-		path[i++] = "/note"[j];
+	path[i++] = '/';
+	for (j = 0; name[j]; j++)
+		path[i++] = name[j];
 	path[i] = 0;
-	return p9sys(SYS(open), path, OWRITE);
+	return p9sys(SYS(open), path, mode);
+}
+
+static long proc_io(long pid, const char *name, int mode, void *buf, long n)
+{
+	int fd = open_proc(pid, name, mode);
+
+	if (fd < 0)
+		return -1;
+	if (mode == OWRITE)
+		n = p9sys(SYS(pwrite), fd, buf, n, -1L);
+	else
+		n = p9sys(SYS(pread), fd, buf, n, -1L);
+	p9sys(SYS(close), fd);
+	return n;
+}
+
+/* n frames of a bit more than 1 KB */
+static __attribute__((noinline)) int deep(int n)
+{
+	volatile char b[1000];
+
+	b[0] = 1;
+	return n ? deep(n - 1) + b[0] : 0;
 }
 
 int main(int argc, char **argv)
@@ -217,6 +269,20 @@ int main(int argc, char **argv)
 	check(p9sys(SYS(pipe), pfd) == 0, "pipe");
 	write(pfd[1], "back", 4);
 	check(read(pfd[0], buf, 4) == 4 && buf[0] == 'b', "pipe works backwards");
+	/* 256 kB in pieces of 4 kB fit; the alarm ends a write that waits */
+	{
+		static char piece[4096];
+		int n;
+
+		p9sys(SYS(alarm), 5000);
+		for (n = 0; n < 64; n++)
+			if (write(pfd[1], piece, sizeof(piece)) != sizeof(piece))
+				break;
+		p9sys(SYS(alarm), 0);
+		check(n == 64, "a pipe holds 256 kB");
+		while (n-- > 0)
+			read(pfd[0], piece, sizeof(piece));
+	}
 
 	/* rfork, exits and await */
 	pid = p9sys(SYS(rfork), RFPROC | RFFDG);
@@ -258,6 +324,15 @@ int main(int argc, char **argv)
 	p9sys(SYS(sleep), 500L);
 	check(notes == 1 && streq(lastnote, "alarm"), "alarm note delivered");
 
+	saving = 2;
+	fd = open_proc(_tos->pid, "note", OWRITE);
+	n = p9sys(SYS(pwrite), fd, "one", 3L, -1L);
+	p9sys(SYS(close), fd);
+	check(n == 3 && saved == 2 && notes == 3 && streq(lastnote, "two"),
+	      "noted: NSAVE, a note in between, NRSTR");
+	check(p9sys(SYS(noted), (long)NCONT) == -1, "noted outside a handler");
+	notes = 1;
+
 	/* as written: Go looks for "go: exit " and an exit message */
 	pid = p9sys(SYS(rfork), RFPROC | RFFDG);
 	if (pid == 0) {
@@ -267,14 +342,39 @@ int main(int argc, char **argv)
 		      0 : "wrong note");
 	}
 	p9sys(SYS(sleep), 200L);
-	fd = open_note(pid);
+	fd = open_proc(pid, "note", OWRITE);
 	check(p9sys(SYS(pwrite), fd, "go: exit ", 9L, -1L) == 9, "write a note");
 	p9sys(SYS(close), fd);
 	p9sys(SYS(sleep), 200L);
-	check(open_note(pid) < 0, "no /proc entry once it has exited");
+	check(open_proc(pid, "note", OWRITE) < 0, "no /proc entry once it has exited");
 	n = p9sys(SYS(await), buf, sizeof(buf) - 1);
 	check(n > 0 && contains((char *)buf, n, "''"),
 	      "a note is delivered with its spaces");
+
+	/* note groups: join the child's, write to it, and go back */
+	pid = p9sys(SYS(rfork), RFPROC | RFFDG | RFNOTEG);
+	if (pid == 0) {
+		p9sys(SYS(notify), 0L);
+		p9sys(SYS(sleep), 5000L);
+		p9sys(SYS(exits), "nobody wrote");
+	}
+	{
+		char old[16], new[16];
+		long me = _tos->pid;
+
+		p9sys(SYS(rfork), RFNOTEG);	/* one that we can go back to */
+		p9sys(SYS(sleep), 300L);	/* the child drops our handler */
+		check(proc_io(me, "noteid", OREAD, old, 12) == 12 &&
+		      proc_io(pid, "noteid", OREAD, new, 12) == 12, "read noteid");
+		n = proc_io(me, "noteid", OWRITE, new, 12);
+		check(n == 12, "join a note group");
+		/* else it would go to whoever runs this test */
+		check(n == 12 && proc_io(me, "notepg", OWRITE, "go: away", 8) == 8,
+		      "write notepg, and live");
+		check(proc_io(me, "noteid", OWRITE, old, 12) == 12, "go back");
+	}
+	n = p9sys(SYS(await), buf, sizeof(buf) - 1);
+	check(n > 0 && contains((char *)buf, n, ": go: away"), "the group got the note");
 
 	/* the words for a fault, and who died of it */
 	pid = p9sys(SYS(rfork), RFPROC | RFFDG);
@@ -331,6 +431,57 @@ int main(int argc, char **argv)
 	check(n > 0 && contains((char *)buf, n, "''"), "bind in a private name space");
 	fd = p9sys(SYS(open), "/tmp/bindtgt/marker", OREAD);
 	check(fd == -1, "the bind is not visible outside");
+
+	/* in a union fd2path gives the name that the file was opened by */
+	pid = p9sys(SYS(rfork), RFPROC | RFFDG | RFNAMEG);
+	if (pid == 0) {
+		static char names[][40] = {
+			"/tmp/bindsrc", "/tmp/bindtgt", "/tmp/bindsrc/marker",
+			"/tmp/bindtgt/marker", "/tmp/./bindtgt/../bindsrc//marker",
+		};
+
+		if (p9sys(SYS(bind), "/tmp/bindsrc", "/tmp/bindtgt", 1L) < 0)
+			p9sys(SYS(exits), "bind failed");
+		for (i = 0; i < 5; i++) {
+			fd = p9sys(SYS(open), names[i], OREAD);
+			if (p9sys(SYS(fd2path), fd, name, sizeof(name)) < 0 ||
+			    !streq(name, names[i == 4 ? 2 : i]))
+				p9sys(SYS(exits), name);
+		}
+		p9sys(SYS(exits), 0L);
+	}
+	n = p9sys(SYS(await), buf, sizeof(buf) - 1);
+	buf[n > 0 ? n : 0] = 0;
+	check(n > 0 && contains((char *)buf, n, "''"),
+	      "fd2path in a union: the name it was opened by");
+
+	/* 16 MB of stack, more than Linux gives */
+	pid = p9sys(SYS(rfork), RFPROC | RFFDG);
+	if (pid == 0)
+		p9sys(SYS(exits), deep(15 * 1024) == 15 * 1024 ? 0 : "deep");
+	n = p9sys(SYS(await), buf, sizeof(buf) - 1);
+	buf[n > 0 ? n : 0] = 0;
+	check(n > 0 && contains((char *)buf, n, "''"), "15 MB of stack");
+
+	/* OEXEC opens for reading what may be executed; root is no exception */
+	fd = p9sys(SYS(create), "/tmp/p9noexec", OWRITE, 0644L);
+	p9sys(SYS(close), fd);
+	fd = p9sys(SYS(create), "/tmp/p9exec", OWRITE, 0755L);
+	p9sys(SYS(close), fd);
+	check(p9sys(SYS(open), "/tmp/p9noexec", 3L) < 0 &&
+	      p9sys(SYS(open), "/tmp/p9exec", 3L) >= 0 &&
+	      p9sys(SYS(open), "/tmp", 3L) < 0,
+	      "open with OEXEC asks for execute permission");
+
+	/* ORCLOSE, 0x40: gone with the last descriptor */
+	fd = p9sys(SYS(create), "/tmp/p9rclose", 0x40L | OWRITE, 0644L);
+	n = p9sys(SYS(dup), (long)fd, -1L);
+	p9sys(SYS(close), fd);
+	fd = p9sys(SYS(open), "/tmp/p9rclose", OREAD);
+	p9sys(SYS(close), fd);
+	p9sys(SYS(close), (long)n);
+	check(fd >= 0 && n >= 0 && p9sys(SYS(open), "/tmp/p9rclose", OREAD) < 0,
+	      "ORCLOSE");
 
 	puts_(nfail ? "# FAILED " : "# all passed ");
 	putnum(ntest - nfail);

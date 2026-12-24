@@ -67,6 +67,7 @@ const char *p9_errno_str(long err, char *buf)
 	case ETIMEDOUT:		return "connection timed out";
 	case ECONNREFUSED:	return "connection refused";
 	case EADDRINUSE:	return "network port not available";
+	case EADDRNOTAVAIL:	return "not a local IP address";
 	case EINTR:		return "interrupted";
 	case ENOTEMPTY:		return "directory not empty";
 	case EROFS:		return "file system is read only";
@@ -246,6 +247,19 @@ static void p9_fork_child(struct abi_ctx *parent, struct pt_regs *child)
 static void p9_fork_return(struct pt_regs *regs)
 {
 	u32 pid = task_tgid_vnr(current);
+	struct p9_task *t = p9_task();
+
+	/* no handler, and in none: one that calls exec() blocks notes no more */
+	if (t) {
+		t->notified = false;
+		t->note_ureg = 0;
+		t->notify_idx = 0;
+		t->notify_fn = 0;
+	}
+	spin_lock_irq(&current->sighand->siglock);
+	sigemptyset(&current->blocked);
+	recalc_sigpending();
+	spin_unlock_irq(&current->sighand->siglock);
 
 	put_user(pid, (u32 __user *)(P9_TOS + P9_TOS_PID));
 	p9_mem_fork_return();
@@ -343,6 +357,11 @@ static int p9_load_binary(struct linux_binprm *bprm)
 	ebss = PAGE_ALIGN(adata + data + bss);
 	if (i_size_read(file_inode(bprm->file)) < P9_HDRSZ + text + data)
 		return -ENOEXEC;
+
+	/* finalize_exec() makes this the limit of the process */
+	if (bprm->rlim_stack.rlim_cur < P9_USTKSIZE)
+		bprm->rlim_stack.rlim_cur = min(bprm->rlim_stack.rlim_max,
+						P9_USTKSIZE);
 
 	err = begin_new_exec(bprm);
 	if (err)

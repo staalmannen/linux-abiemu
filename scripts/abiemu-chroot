@@ -66,6 +66,13 @@ esac
 # where there is flock(1), and what another has just mounted is fine.
 exec 9<"$ROOT"
 flock 9 2>/dev/null || true
+# p9setenv name value: in the /env that new sessions copy.  Not if it is there
+# already: another session could be starting, and would find it empty.
+p9setenv() {
+	[ -s "$ROOT/env/$1" ] && [ "$(cat "$ROOT/env/$1")" = "$2" ] ||
+		printf '%s' "$2" > "$ROOT/env/$1"
+}
+
 mountonce() {	# dir type source
 	mounted "$1" || mount -t "$2" "$3" "$1" 2>/dev/null ||
 		mounted "$1" || mount -t "$2" "$3" "$1"
@@ -118,16 +125,16 @@ if [ "$OS" = plan9 ]; then
 	done
 	# rc variables: the value, list elements NUL separated, no newline
 	u=${P9USER:-glenda}
-	printf '%s' "$u" > "$ROOT/env/user"
+	p9setenv user "$u"
 	if [ -d "$ROOT/usr/$u" ]; then
-		printf '%s' "/usr/$u" > "$ROOT/env/home"
+		p9setenv home "/usr/$u"
 	else
-		printf '/' > "$ROOT/env/home"
+		p9setenv home '/'
 	fi
-	printf '%s' "${P9SYSNAME:-$(hostname 2>/dev/null || echo plan9)}" > "$ROOT/env/sysname"
+	p9setenv sysname "${P9SYSNAME:-$(hostname 2>/dev/null || echo plan9)}"
 	# as Plan 9's boot does (/lib/namespace binds /$cputype/bin)
-	printf 'amd64' > "$ROOT/env/cputype"
-	printf 'amd64' > "$ROOT/env/objtype"
+	p9setenv cputype 'amd64'
+	p9setenv objtype 'amd64'
 	# as Plan 9's boot does: the local time zone for date(1) and ctime(2)
 	[ -e "$ROOT/env/timezone" ] || [ ! -e "$ROOT/adm/timezone/local" ] ||
 		cp "$ROOT/adm/timezone/local" "$ROOT/env/timezone"

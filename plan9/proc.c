@@ -13,7 +13,8 @@
  *	note	writing a note posts it (as the matching Linux signal)
  *	notepg	the same, for the whole note group (process group)
  *	ctl	kill, stop, start; the rest is accepted and ignored
- *	noteid, ppid
+ *	noteid	the note group; writing joins one
+ *	ppid
  *	fd	the current directory, then one line per descriptor
  *	ns	the name space as bind/mount commands, then "cd dir"
  *
@@ -65,7 +66,7 @@ static const struct {
 	[Qctl]		= { "ctl",	0222 },
 	[Qfd]		= { "fd",	0444, true },
 	[Qnote]		= { "note",	0666 },
-	[Qnoteid]	= { "noteid",	0444 },
+	[Qnoteid]	= { "noteid",	0644 },
 	[Qnotepg]	= { "notepg",	0222 },
 	[Qns]		= { "ns",	0444, true },
 	[Qppid]		= { "ppid",	0444 },
@@ -721,27 +722,31 @@ static int note_proc(struct pid *pid, const char *msg)
 	return err ?: kill_pid(pid, P9_SIGNOTE, 1);
 }
 
-/* a note for every process of the group */
+#define NOTE_GROUP_MAX	1024
+
+/* a note for every process of the group but the one that writes it */
 static int note_group(struct pid *pg, const char *msg)
 {
-	struct task_struct *t, *ts[64];
+	struct task_struct *t, **ts;
 	int sig = note_sig(msg), n = 0, i;
 
-	if (!sig) {
-		/* the text first, for each (the lists are RCU safe) */
-		rcu_read_lock();
-		do_each_pid_task(pg, PIDTYPE_PGID, t) {
-			if (n < ARRAY_SIZE(ts))
-				ts[n++] = get_task_struct(t);
-		} while_each_pid_task(pg, PIDTYPE_PGID, t);
-		rcu_read_unlock();
-		for (i = 0; i < n; i++) {
-			p9_note_post(ts[i], msg);
-			put_task_struct(ts[i]);
-		}
-		sig = P9_SIGNOTE;
+	ts = kmalloc_array(NOTE_GROUP_MAX, sizeof(*ts), GFP_KERNEL);
+	if (!ts)
+		return -ENOMEM;
+	rcu_read_lock();
+	do_each_pid_task(pg, PIDTYPE_PGID, t) {
+		if (n < NOTE_GROUP_MAX && !same_thread_group(t, current))
+			ts[n++] = get_task_struct(t);
+	} while_each_pid_task(pg, PIDTYPE_PGID, t);
+	rcu_read_unlock();
+	for (i = 0; i < n; i++) {
+		if (!sig)
+			p9_note_post(ts[i], msg);	/* the text first */
+		kill_pid(task_tgid(ts[i]), sig ?: P9_SIGNOTE, 1);
+		put_task_struct(ts[i]);
 	}
-	return kill_pgrp(pg, sig, 1);
+	kfree(ts);
+	return 0;
 }
 
 /*
@@ -902,6 +907,17 @@ static ssize_t proc_file_write(struct file *file, const char __user *ubuf,
 		put_task_struct(t);
 		err = note_group(pg, msg);
 		put_pid(pg);
+		break;
+	case Qnoteid:
+		/* join a note group, or have one of its own */
+		if (kstrtoint(skip_spaces(msg), 10, &sig) || sig <= 0)
+			return -EINVAL;
+		t = get_pid_task(pid, PIDTYPE_TGID);
+		if (!t)
+			return -ESRCH;
+		err = sig == pid_vnr(task_pgrp(t)) ? 0 :
+		      p9_setpgid_call(task_tgid_vnr(t), sig);
+		put_task_struct(t);
 		break;
 	case Qctl:
 		err = p9_dbg_ctl(pid, msg);
