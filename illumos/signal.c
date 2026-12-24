@@ -385,7 +385,7 @@ struct illumos_siginfo {
 	union {
 		struct { s32 pid; u32 uid; u64 value; } kill;
 		struct { s32 pid; s32 ctid; s64 utime; int status; s64 stime; } cld;
-		struct { u64 addr; int trapno; } fault;
+		struct { u64 addr; int trapno; u64 pc; } fault;
 		u8 _pad[240];
 	};
 };
@@ -422,6 +422,16 @@ void illumos_siginfo_fill(const kernel_siginfo_t *info, int lsig, void *out)
 {
 	static_assert(sizeof(struct illumos_siginfo) == 256);
 	illumos_siginfo_from_linux(info, out, lsig, 0);
+}
+
+/* ... of a fault: also si_trapno (si_trapafter) and si_pc */
+void illumos_siginfo_fill_fault(const kernel_siginfo_t *info, int lsig,
+				void *out, int trapno, u64 pc)
+{
+	struct illumos_siginfo *si = out;
+
+	illumos_siginfo_from_linux(info, si, lsig, trapno);
+	si->fault.pc = pc;
 }
 
 static long illumos_waitsys_post(struct abi_ctx *ctx, long ret)

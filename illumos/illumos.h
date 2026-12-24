@@ -7,6 +7,7 @@
 #include <linux/kref.h>
 #include <linux/xarray.h>
 #include <linux/wait.h>
+#include <linux/mutex.h>
 #include "syscall_nr.h"
 
 #ifndef ELFOSABI_SOLARIS
@@ -55,6 +56,24 @@ struct ilthr {
 	s16	sysnr;			/* stopped at the entry of this call */
 	bool	abort;			/* PRSABORT: it fails with EINTR */
 	bool	step;			/* PRSTEP: we set the trap flag */
+	/* watchpoints (watch.c): this thread's breakpoints, the last hit */
+	struct perf_event *wbp[4];
+	s16	wcode;			/* TRAP_[RWX]WATCH */
+	bool	wafter;			/* trapped after the access */
+	u64	wpc;			/* si_pc */
+};
+
+/* PCWATCH areas, and the debug register pieces covering them */
+#define IL_NWATCH	4
+#define IL_NWP		4
+struct ilwapt {
+	u64	vaddr, size;
+	int	flags;			/* WA_* */
+};
+struct ilwpiece {
+	u64	addr;
+	u8	len, type, wa;		/* bytes, HW_BREAKPOINT_*, area index */
+	u64	val;			/* last value seen (reads vs writes) */
 };
 
 struct ilctl {
@@ -79,6 +98,11 @@ struct ilctl {
 	struct pt_regs		ag_regs;	/* the agent's first ones */
 	unsigned long		ag_fsbase;
 	sigset_t		ag_mask;	/* the cloner's signal mask */
+	/* watchpoints (watch.c); changed under wmutex, read under lock */
+	struct mutex		wmutex;
+	int			nwa, nwp;
+	struct ilwapt		wa[IL_NWATCH];
+	struct ilwpiece		wp[IL_NWP];
 };
 
 enum { IL_AG_NONE, IL_AG_CLONING, IL_AG_READY, IL_AG_FAILED };
@@ -96,6 +120,9 @@ int ilctl_dstop(struct ilctl *c, struct task_struct *only);
 int ilctl_wstop(struct ilctl *c, struct task_struct *only, long msec);
 int ilctl_run(struct ilctl *c, struct task_struct *only, unsigned long flags);
 int ilctl_step(struct ilctl *c, struct task_struct *t);
+int ilctl_watch(struct ilctl *c, struct task_struct *t, u64 vaddr, u64 size,
+		int flags);
+void ilctl_watch_clear(struct ilctl *c);
 void ilctl_lwp_state(struct ilctl *c, struct task_struct *t, int *flags,
 		     int *why, int *what, int *sysnr);
 struct task_struct *ilctl_stopped_lwp(struct ilctl *c);
@@ -109,7 +136,7 @@ void ilctl_agent_fork_return(void);
 void ilctl_agent_exit(void);
 int ilctl_lwp_sig(struct ilctl *c, struct task_struct *t, kernel_siginfo_t *info);
 int ilctl_lwp_fault_info(struct ilctl *c, struct task_struct *t,
-			 kernel_siginfo_t *info);
+			 kernel_siginfo_t *info, int *trapno, u64 *pc);
 int ilctl_set_sig(struct ilctl *c, struct task_struct *t, int isig,
 		  const kernel_siginfo_t *info);
 int ilctl_clear(struct ilctl *c, struct task_struct *t, bool sig);
@@ -129,6 +156,8 @@ void illumos_auxv(struct abi_auxv *av, unsigned long uaddr, void *arg);
 u64 illumos_sigset_to_linux(const u32 *set);
 void illumos_sigset_from_linux(u64 lset, u32 *set);
 void illumos_siginfo_fill(const kernel_siginfo_t *info, int lsig, void *out);
+void illumos_siginfo_fill_fault(const kernel_siginfo_t *info, int lsig,
+				void *out, int trapno, u64 pc);
 bool illumos_is_fasttrap(unsigned long ip);
 long il_mmapobj(struct abi_ctx *ctx);
 /* socket.c */

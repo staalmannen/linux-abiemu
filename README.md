@@ -277,8 +277,9 @@ Each suite boots the kernel in QEMU with a busybox initramfs:
 * `omnios`: OmniOS's `ps`, process tools (`pfiles` through the agent
   LWP), `truss` (tracing a command, counting with `-c`, following with
   `-f`, attaching with `-p`, function calls with `-u`) and `mdb`: stack,
-  status and registers of a live process, breakpoints in it, and
-  starting a program under a breakpoint at `main` and single-stepping.
+  status and registers of a live process, breakpoints and watchpoints
+  in it, and starting a program under a breakpoint at `main` and
+  single-stepping.
 
 ## Status and limitations
 
@@ -334,8 +335,11 @@ Working (tested):
   process), `Pcreate`, `Pcreate_agent`, `Psyscall` and `Prelease` work on
   it, and with them OmniOS's `ps`, `pstack`, `pmap`, `pargs`, `pcred`,
   `pflags`, `psig`, `ptree`, `pwdx`, `pfiles`, `truss` (also `-c`, `-f`,
-  `-p` and `-u`) and `mdb` (breakpoints, `::step`, `-p`), through
-  breakpoints (`PCREAD`/`PCWRITE`, `PR_BPTADJ`) and single steps (`PRSTEP`).
+  `-p` and `-u`) and `mdb` (breakpoints, `::step`, `::wp`, `-p`), through
+  breakpoints (`PCREAD`/`PCWRITE`, `PR_BPTADJ`), single steps (`PRSTEP`)
+  and watchpoints (`PCWATCH`, with the x86 debug registers: up to 4
+  aligned pieces of 1 to 8 bytes, stopping after a read or write and
+  before an instruction runs).
   `statvfs`/`fstatvfs`, `pause`, `times` and `__sigresend` (how libc
   replays a signal it held back).
 * Plan 9: the a.out loader and `_tos`, all file system calls with
@@ -374,8 +378,9 @@ Working (tested):
 * `/proc/N/wait`, as `aux/listen1 -p` and APE's `wait4(WNOHANG)` use it.
 
 Not done yet (roughly in order of importance):
-* illumos: stops for signals that are blocked or ignored when sent, `PCUNKILL`, watchpoints
-  (`PCWATCH`, so `mdb`'s `::wp`), floating
+* illumos: stops for signals that are blocked or ignored when sent,
+  `PCUNKILL`, watchpoints on larger areas than the debug registers cover
+  or on accesses by the kernel (a `read()` into a watched buffer), floating
   point registers through `ctl`; `usage`, `xmap`; 32-bit programs; door
   unreferenced notifications (`DOOR_UNREF`),
   setting privileges (accepted, no effect), event ports, `lwp_sema_*` and `lwp_rwlock`

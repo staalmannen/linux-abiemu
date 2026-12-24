@@ -30,8 +30,8 @@
  * the last reference: the open ctl files, stopped LWPs and queued work.
  *
  * Not here: stops for signals that are blocked or ignored when sent
- * (illumos stops for them when they are taken), PCUNKILL and watchpoints
- * (PCWATCH).
+ * (illumos stops for them when they are taken) and PCUNKILL.  Watchpoints
+ * (PCWATCH) are in watch.c.
  */
 #include <linux/kernel.h>
 #include <linux/slab.h>
@@ -112,6 +112,7 @@ struct ilctl *ilctl_get(struct task_struct *t)
 	spin_lock_init(&c->lock);
 	init_waitqueue_head(&c->wq);
 	xa_init(&c->thr);
+	mutex_init(&c->wmutex);
 	mutex_lock(&ilctls_lock);
 	old = ilctl_find(t);
 	if (old) {
@@ -282,6 +283,7 @@ void ilctl_exec_exit(void)
 
 	if (likely(!c))
 		return;
+	ilctl_watch_clear(c);		/* watchpoints do not survive exec */
 	if (set_has(c->sysexit, 16, ILLUMOS_SYS_execve))
 		il_stop(c, IL_PR_SYSEXIT, ILLUMOS_SYS_execve);
 	ilctl_put(c);
@@ -830,6 +832,7 @@ void ilctl_last_close(struct ilctl *c)
 {
 	u32 flags = c->flags;
 
+	ilctl_watch_clear(c);
 	memset(c->sysentry, 0, sizeof(c->sysentry));
 	memset(c->sysexit, 0, sizeof(c->sysexit));
 	memset(c->sigtrace, 0, sizeof(c->sigtrace));
@@ -867,6 +870,7 @@ struct ilsigw {
 #define FLTIOVF		7
 #define FLTIZDIV	8
 #define FLTFPE		9
+#define FLTWATCH	12
 
 /* the illumos fault a signal from the kernel stands for, or 0 */
 static int fault_of(int sig, const kernel_siginfo_t *info)
@@ -877,7 +881,8 @@ static int fault_of(int sig, const kernel_siginfo_t *info)
 		return 0;			/* sent by a process */
 	switch (sig) {
 	case SIGTRAP:
-		return code == TRAP_TRACE ? FLTTRACE : FLTBPT;
+		return code == TRAP_TRACE ? FLTTRACE :
+		       code == TRAP_HWBKPT ? FLTWATCH : FLTBPT;
 	case SIGSEGV:
 		return code == SEGV_ACCERR ? FLTACCESS : FLTBOUNDS;
 	case SIGBUS:
@@ -987,7 +992,9 @@ static void il_sig_work(struct callback_head *cb)
 
 		/* pr_info at a fault stop: the trap's own details (mdb steps
 		 * over a breakpoint only if si_addr is the pc) */
-		if (w->sig == SIGTRAP) {
+		if (w->sig == SIGTRAP && w->flt == FLTWATCH) {
+			fi.si_code = th->wcode;	/* watch.c: si_addr is set */
+		} else if (w->sig == SIGTRAP) {
 			fi.si_code = w->flt == FLTTRACE ? TRAP_TRACE : TRAP_BRKPT;
 			fi.si_addr = (void __user *)task_pt_regs(current)->ip;
 		}
@@ -1089,7 +1096,7 @@ int ilctl_lwp_sig(struct ilctl *c, struct task_struct *t, kernel_siginfo_t *info
 
 /* the Linux signal of the fault @t is stopped on, its details in @info */
 int ilctl_lwp_fault_info(struct ilctl *c, struct task_struct *t,
-			 kernel_siginfo_t *info)
+			 kernel_siginfo_t *info, int *trapno, u64 *pc)
 {
 	struct ilthr *th = ilctl_thr(c, t, false);
 	int sig = 0;
@@ -1100,6 +1107,9 @@ int ilctl_lwp_fault_info(struct ilctl *c, struct task_struct *t,
 	if (th->stopped && th->curflt && th->why == IL_PR_FAULTED) {
 		*info = th->info;
 		sig = info->si_signo;
+		/* si_trapafter and si_pc of a watchpoint */
+		*trapno = th->curflt == FLTWATCH && th->wafter;
+		*pc = th->curflt == FLTWATCH ? th->wpc : 0;
 	}
 	spin_unlock_irq(&c->lock);
 	return sig;

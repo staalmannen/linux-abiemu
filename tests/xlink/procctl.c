@@ -25,7 +25,7 @@ struct timespec { long tv_sec, tv_nsec; };
 
 enum { PCSTOP = 1, PCDSTOP, PCWSTOP, PCTWSTOP, PCRUN, PCCSIG, PCCFAULT,
        PCSSIG, PCKILL, PCUNKILL, PCSHOLD, PCSTRACE, PCSFAULT, PCSENTRY,
-       PCSEXIT, PCSET, PCUNSET, PCSREG };
+       PCSEXIT, PCSET, PCUNSET, PCSREG, PCWATCH = 23 };
 #define PR_STOPPED	0x01
 #define PR_ISTOP	0x02
 #define PR_RLC		0x00200000
@@ -44,6 +44,16 @@ enum { PCSTOP = 1, PCDSTOP, PCWSTOP, PCTWSTOP, PCRUN, PCCSIG, PCCFAULT,
 #define FLTBPT		3
 #define FLTACCESS	5
 #define FLTBOUNDS	6
+#define FLTTRACE	4
+#define FLTWATCH	12
+#define PRSTEP		4
+#define WA_EXEC		1
+#define WA_WRITE	2
+#define WA_READ		4
+#define TRAP_RWATCH	3
+#define TRAP_WWATCH	4
+#define TRAP_XWATCH	5
+#define R_RIP		17
 #define LW_CURSIG	12
 #define LW_INFO		16		/* siginfo_t: signo, code, errno, pad, pid */
 
@@ -129,6 +139,14 @@ static int ctl_set(int fd, long code, int nr)
 	return write(fd, &m, sizeof(m)) == sizeof(m);
 }
 
+/* PCWATCH: a prwatch_t (pr_vaddr, pr_size, pr_wflags) */
+static int ctl_watch(int fd, const volatile void *a, long size, int flags)
+{
+	long m[4] = { PCWATCH, (long)a, size, flags };
+
+	return write(fd, m, sizeof(m)) == sizeof(m);
+}
+
 static char st[PSTATUS_SIZE];
 
 static int status(pid_t pid)
@@ -167,6 +185,12 @@ static int ctl_set4(int fd, long code, int a, int b, int c)
 	return write(fd, &m, sizeof(m)) == sizeof(m);
 }
 
+/* called each time round the loop: for an execute watchpoint */
+static __attribute__((noinline)) void tick(void)
+{
+	shm[12]++;
+}
+
 static void child_loop(void)
 {
 	signal(SIGUSR1, h1);
@@ -181,6 +205,7 @@ static void child_loop(void)
 			gethrtime();
 			shm[8]++;
 		}
+		tick();
 		shm[1] = getpid();
 		if (shm[1] == 12345)
 			shm[4] = 1;	/* seen once: PCSREG worked */
@@ -321,8 +346,60 @@ int main(void)
 	ok("tracing off", ctl_set4(fd, PCSFAULT, 0, 0, 0) &&
 	   ctl_set4(fd, PCSTRACE, 0, 0, 0));
 
-	/* run-on-last-close */
-	ok("PCSTOP, PCSET PR_RLC, close", ctl1(fd, PCSTOP) &&
+	/* watchpoints: written, read, executed */
+	ok("PCSFAULT FLTWATCH FLTTRACE",
+	   ctl_set4(fd, PCSFAULT, FLTWATCH, FLTTRACE, 0));
+	ok("PCWATCH write shm[0]", ctl_watch(fd, &shm[0], 8, WA_WRITE));
+	ok("PCWSTOP", ctl1(fd, PCWSTOP));
+	ok("status: faulted, FLTWATCH", status(a) &&
+	   LWPS(LW_WHY) == PR_FAULTED && LWPS(LW_WHAT) == FLTWATCH);
+	ok("pr_info: TRAP_WWATCH at shm[0], trapped after",
+	   LWPI(LW_INFO + 4) == TRAP_WWATCH &&
+	   LWPL(LW_INFO + 16) == (long)&shm[0] && LWPI(LW_INFO + 24) == 1);
+	c0 = shm[0];
+	ok("PCRUN PRCFAULT, PCWSTOP: the next write",
+	   ctl2(fd, PCRUN, PRCFAULT) && ctl1(fd, PCWSTOP) && status(a) &&
+	   LWPS(LW_WHAT) == FLTWATCH && shm[0] == c0 + 1);
+	ok("PCWATCH off", ctl_watch(fd, &shm[0], 8, 0));
+	ok("PCWATCH read shm[7]", ctl_watch(fd, &shm[7], 8, WA_READ));
+	ok("PCRUN, stops: TRAP_RWATCH at shm[7]",
+	   ctl2(fd, PCRUN, PRCFAULT) && ctl1(fd, PCWSTOP) && status(a) &&
+	   LWPS(LW_WHAT) == FLTWATCH && LWPI(LW_INFO + 4) == TRAP_RWATCH &&
+	   LWPL(LW_INFO + 16) == (long)&shm[7]);
+	ok("PCWATCH off", ctl_watch(fd, &shm[7], 8, 0));
+	ok("PCWATCH execute tick", ctl_watch(fd, (void *)tick, 1, WA_EXEC));
+	ok("PCRUN, stops on it: TRAP_XWATCH, pc there, before",
+	   ctl2(fd, PCRUN, PRCFAULT) && ctl1(fd, PCWSTOP) && status(a) &&
+	   LWPS(LW_WHAT) == FLTWATCH && LWPI(LW_INFO + 4) == TRAP_XWATCH &&
+	   LWPL(LW_REG + 8 * R_RIP) == (long)tick &&
+	   LWPL(LW_INFO + 32) == (long)tick && LWPI(LW_INFO + 24) == 0);
+	/* stepping over it, as libproc's Pxecwapt() does */
+	ok("off, PRSTEP: one instruction on (FLTTRACE)",
+	   ctl_watch(fd, (void *)tick, 1, 0) &&
+	   ctl2(fd, PCRUN, PRCFAULT | PRSTEP) && ctl1(fd, PCWSTOP) &&
+	   status(a) && LWPS(LW_WHAT) == FLTTRACE &&
+	   LWPL(LW_REG + 8 * R_RIP) != (long)tick);
+	ok("on again, PCRUN: stops at the next call",
+	   ctl_watch(fd, (void *)tick, 1, WA_EXEC) &&
+	   ctl2(fd, PCRUN, PRCFAULT) && ctl1(fd, PCWSTOP) && status(a) &&
+	   LWPS(LW_WHAT) == FLTWATCH &&
+	   LWPL(LW_REG + 8 * R_RIP) == (long)tick);
+	ok("PCWATCH off", ctl_watch(fd, (void *)tick, 1, 0));
+	ok("PCWATCH: 40 bytes (5 debug registers) refused",
+	   !ctl_watch(fd, &shm[16], 40, WA_WRITE));
+	ok("PCWATCH: overlapping areas refused",
+	   ctl_watch(fd, &shm[16], 8, WA_WRITE) &&
+	   !ctl_watch(fd, (char *)&shm[16] + 4, 8, WA_READ) &&
+	   ctl_watch(fd, &shm[16], 8, 0));
+	ok("PCRUN: runs on", ctl2(fd, PCRUN, PRCFAULT));
+	c0 = shm[0];
+	usleep(50000);
+	ok("no watchpoints: not stopped", shm[0] != c0);
+	ok("tracing off", ctl_set4(fd, PCSFAULT, 0, 0, 0));
+
+	/* run-on-last-close; it takes the watchpoint away (or SIGTRAP kills) */
+	ok("PCSTOP, PCWATCH left set, PCSET PR_RLC, close", ctl1(fd, PCSTOP) &&
+	   ctl_watch(fd, &shm[0], 8, WA_WRITE) &&
 	   ctl2(fd, PCSET, PR_RLC) && close(fd) == 0);
 	c0 = shm[0];
 	usleep(100000);

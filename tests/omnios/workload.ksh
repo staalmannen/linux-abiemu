@@ -71,6 +71,12 @@ out=$(print 'libc.so.1`nanosleep::bp\n:c\n$c\n:c\n::delete all\n::quit' |
 check "mdb -p breakpoint" "$out" "*stop at libc.so.1\`nanosleep*b_sleep*stop at libc.so.1\`nanosleep*"
 sleep 0.5
 check "mdb -p breakpoint removed" "$(/usr/bin/ps -o s= -p $L 2>&1)" "*S*"
+# watchpoints (debug registers): execute here, data ones in xlink/procctl
+out=$(print 'libc.so.1`nanosleep::wp -x\n:c\n::status\n:c\n::status\n::delete all\n::quit' |
+    /usr/bin/amd64/mdb -p $L 2>&1)
+check "mdb ::wp -x" "$out" "*on a watchpoint (execute access to*on a watchpoint (execute access to*"
+sleep 0.5
+check "mdb ::wp removed, runs on" "$(/usr/bin/ps -o s= -p $L 2>&1)" "*S*"
 kill $L
 check "truss -u" "$(/usr/bin/truss -t!all -u a.out /usr/bin/ksh93 -c 'print traced' 2>&1)" "*-> main(*traced*<- *"
 

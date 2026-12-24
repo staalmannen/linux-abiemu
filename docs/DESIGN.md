@@ -674,8 +674,30 @@ LWP's registers; the CPU then raises a debug exception after one
 instruction, which Linux sends as SIGTRAP/`TRAP_TRACE`, that is
 `FLTTRACE`, and the flag comes off again at that stop.
 
+Watchpoints (`illumos/watch.c`): illumos watches any range by taking
+away page permissions; here `PCWATCH` puts hardware breakpoints
+(`register_user_hw_breakpoint()`) on every thread of the process. The
+x86 debug registers give 4 per thread, each an aligned piece of 1, 2, 4
+or 8 bytes, so areas that need more pieces in all are refused
+(`ENOSPC`). Data breakpoints trap after the access, which is illumos'
+`WA_TRAPAFTER`: the stop sets `si_trapafter` and leaves `si_pc` 0, and
+mdb, seeing `si_pc` is not the pc, goes on without stepping the
+instruction again. Read watching needs a read/write breakpoint, so the
+handler compares the watched bytes with their last value to tell a write
+(not reported unless writes are watched) from a read. Execute
+breakpoints trap before the instruction, with `si_pc` the pc, and
+libproc's `execute_wapt()` steps over them like a breakpoint: clear,
+`PRSTEP`, set again. The handler runs in the debug exception, so it only
+records the hit (`TRAP_[RWX]WATCH`) and sends a SIGTRAP/`TRAP_HWBKPT`,
+which the signal stop code turns into a `FLTWATCH` stop. The debug
+registers also trap the kernel's own accesses to the address (the
+handler's read of the watched bytes among them), so hits in kernel mode
+are ignored: a `read()` into a watched buffer goes unnoticed, where
+illumos stops. Threads created later have no watchpoints. They go at
+the last close of the ctl files and at exec, as on illumos.
+
 Not done: stops for signals blocked or ignored when sent (illumos stops
-when they are taken), `PCWATCH`, `PCSFPREG`,
+when they are taken), `PCSFPREG`,
 `PCUNKILL` (accepted, no effect), `PR_FORK`; `usage`, `xmap`, `pr_ttydev`.
 
 ## Adding a personality

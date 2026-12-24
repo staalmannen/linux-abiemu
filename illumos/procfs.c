@@ -610,10 +610,13 @@ static void fill_lwpstatus(struct task_struct *t, struct il_lwpstatus *l)
 			illumos_siginfo_fill(&ki, illumos_sig_to_linux(l->pr_cursig),
 					     l->pr_info);
 		} else {
-			int fsig = ilctl_lwp_fault_info(c, t, &ki);
+			int trapno = 0, fsig;
+			u64 pc = 0;
 
+			fsig = ilctl_lwp_fault_info(c, t, &ki, &trapno, &pc);
 			if (fsig)
-				illumos_siginfo_fill(&ki, fsig, l->pr_info);
+				illumos_siginfo_fill_fault(&ki, fsig, l->pr_info,
+							   trapno, pc);
 		}
 		ilctl_put(c);
 	}
@@ -1168,7 +1171,7 @@ enum {
 	PCSTOP = 1, PCDSTOP, PCWSTOP, PCTWSTOP, PCRUN, PCCSIG, PCCFAULT,
 	PCSSIG, PCKILL, PCUNKILL, PCSHOLD, PCSTRACE, PCSFAULT, PCSENTRY,
 	PCSEXIT, PCSET, PCUNSET, PCSREG, PCSFPREG, PCNICE = 21,
-	PCAGENT = 24, PCREAD, PCWRITE,
+	PCWATCH = 23, PCAGENT, PCREAD, PCWRITE,
 };
 
 /* PCREAD, PCWRITE: a priovec_t */
@@ -1270,6 +1273,8 @@ static int ctl_argsize(long code)
 	case PCREAD:
 	case PCWRITE:
 		return sizeof(struct il_priovec);
+	case PCWATCH:
+		return 24;		/* prwatch_t */
 	}
 	return -1;
 }
@@ -1463,6 +1468,18 @@ static int ctl_op(struct ctlfile *cf, long code, const void *arg)
 		err = ctl_rw(t, arg, code == PCWRITE);
 		put_task_struct(t);
 		break;
+	case PCWATCH: {
+		const u64 *w = arg;	/* pr_vaddr, pr_size, pr_wflags */
+
+		t = ctl_lwp(cf);
+		if (!t) {
+			err = -ENOENT;
+			break;
+		}
+		err = ilctl_watch(c, t, w[0], w[1], (int)w[2]);
+		put_task_struct(t);
+		break;
+	}
 	case PCAGENT: {
 		struct pt_regs r;
 		const u64 *g = arg;
