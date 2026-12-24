@@ -17,6 +17,9 @@
 # illumos: the 64-bit libraries of the illumos sysroot release (ld.so.1,
 #          libc, libsocket, ...); enough to run programs linked against
 #          them, no commands.  The test programs are cross-linked.
+# omnios:  the 64-bit commands and libraries of a few OmniOS packages
+#          (ksh93, the process tools, truss, mdb), from pkg.omnios.org
+#          with scripts/fetch-omnios.py; about 50 MB.
 set -e
 TOP=$(cd "$(dirname "$0")/.." && pwd)
 DEST=${1:-$TOP/tests/roots}
@@ -27,7 +30,7 @@ DEST=$(cd "$DEST" && pwd)
 # without a list: fetch every system in its own process
 if [ $# -le 1 ]; then
 	failed=
-	for os in freebsd netbsd 9front illumos; do
+	for os in freebsd netbsd 9front illumos omnios; do
 		sh "$0" "$DEST" $os || failed="$failed $os"
 	done
 	[ -z "$failed" ] || { echo "fetch-roots: failed:$failed" >&2; exit 1; }
@@ -154,4 +157,9 @@ if want illumos && [ ! -e "$DEST/illumos/lib/amd64/ld.so.1" ]; then
 	ln -sfn ../../../lib/amd64/ld.so.1 $T/usr/lib/amd64/ld.so.1
 	find $T -name '*.so*' -type f -exec chmod 755 {} +
 	rm -rf "$TMP"
+fi
+if want omnios && [ ! -x "$DEST/omnios/usr/bin/ksh93" ]; then
+	echo "== omnios (IPS packages)"
+	python3 "$TOP/scripts/fetch-omnios.py" "$DEST/omnios"
+	mkdir -p "$DEST/omnios/tmp" "$DEST/omnios/dev" "$DEST/omnios/root"
 fi

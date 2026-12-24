@@ -26,11 +26,12 @@ operations, symlinks, traps and signal handlers, job control, `wait`
 statuses and here-documents. They also talk to each other over TCP
 (NetBSD's `httpd` serving FreeBSD's `fetch`), and their own thread
 libraries (FreeBSD libthr, NetBSD libpthread) run multithreaded programs.
-illumos programs run with the system's own dynamic linker and libraries
-(from the illumos sysroot release): a pthreads program and a sockets test
-linked against them pass. No illumos *commands* were available in the
-development environment, and no OpenBSD userland at all, so OpenBSD is
-only exercised by the freestanding test programs in `tests/rawsys`.
+illumos programs run with the system's own dynamic linker and libraries,
+and OmniOS's own commands run in a chroot of OmniOS packages: `ksh93`,
+`ps`, the process tools (`pstack`, `pmap`, `pargs`, `pcred`, `psig`,
+`ptree`, `pwdx`, ...), `truss` and `mdb`. No OpenBSD userland was available
+in the development environment, so OpenBSD is only exercised by the
+freestanding test programs in `tests/rawsys`.
 
 9front runs from the root archive of [nativix][7]: `rc`, the usual tools,
 `mk`, `ramfs` mounted over 9P, and graphical programs on `/dev/draw`:
@@ -82,11 +83,20 @@ Install the headers of each kernel you use (`linux-headers`,
 ## Running a foreign system in a chroot
 
 ```
-scripts/fetch-roots.sh /srv/roots      # FreeBSD 14.3, NetBSD 10.1, 9front
+scripts/fetch-roots.sh /srv/roots      # FreeBSD 14.3, NetBSD 10.1, 9front, OmniOS
 sudo scripts/abiemu-chroot freebsd /srv/roots/freebsd
 sudo scripts/abiemu-chroot netbsd /srv/roots/netbsd /bin/ls -l /
 sudo scripts/abiemu-chroot plan9 /srv/roots/9front     # rc
+sudo scripts/abiemu-chroot illumos /srv/roots/omnios /usr/bin/ksh93
 ```
+
+The OmniOS tree (`scripts/fetch-omnios.py`, which `fetch-roots.sh` runs)
+is a set of 64-bit packages from pkg.omnios.org rather than an installed
+system: many of OmniOS's own `/usr/bin` commands (`cat`, `grep`, `sh`
+itself) are 32-bit only and are left out, since the module runs 64-bit
+illumos programs only. For illumos, `abiemu-chroot` also mounts the
+binary `/proc` and puts an `/etc/mnttab` made from Linux's mounts in
+place, with the device numbers that `statvfs` reports.
 
 `abiemu-chroot` loads the modules, mounts `devtmpfs` and a `tmpfs` on
 `/tmp` inside the tree and chroots. For Plan 9 it also mounts `/net`,
@@ -245,7 +255,7 @@ See [docs/DESIGN.md](docs/DESIGN.md). In short:
 ## Testing
 
 ```
-scripts/fetch-roots.sh                  # optional: FreeBSD, NetBSD, 9front, illumos trees
+scripts/fetch-roots.sh                  # optional: FreeBSD, NetBSD, 9front, illumos, OmniOS trees
 make test KVER=6.17.0-42-generic        # needs qemu-system-x86_64 and busybox
 ```
 
@@ -264,6 +274,9 @@ Each suite boots the kernel in QEMU with a busybox initramfs:
   libc, a process-shared objects test for FreeBSD and NetBSD, a
   robust mutex test for FreeBSD, and doors and `/proc` tests linked
   against illumos' libc and libproc (`tests/xlink`).
+* `omnios`: OmniOS's `ps`, process tools, `truss` (tracing a command,
+  counting with `-c`, following with `-f`, attaching with `-p`) and
+  `mdb -p` (stack, status, registers) on a live process.
 
 ## Status and limitations
 
@@ -311,9 +324,13 @@ Working (tested):
   links, `cwd`, `root`, `self`, and `ctl`/`lwp/N/lwpctl` to stop and
   trace (stop, run, system call entry and exit stops, signal and fault
   stops with clearing or replacing the signal, setting registers and
-  held signals, run- and kill-on-last-close); libproc's `Pgrab`
-  (also stopping the process) and `Prelease`, `proc_arg_psinfo` and
-  `proc_get_cred` work on it.
+  held signals, run- and kill-on-last-close, aborting a call with
+  `PRSABORT`), `auxv`, `sigact`, `priv`, `object/`; libproc's `Pgrab`
+  (also stopping the process), `Pcreate` and `Prelease` work on it, and
+  with them OmniOS's `ps`, `pstack`, `pmap`, `pargs`, `pcred`, `pflags`,
+  `psig`, `ptree`, `pwdx`, `truss` (also `-c`, `-f` and `-p`) and `mdb -p`.
+  `statvfs`/`fstatvfs`, `pause`, `times` and `__sigresend` (how libc
+  replays a signal it held back).
 * Plan 9: the a.out loader and `_tos`, all file system calls with
   Plan 9 `Dir` records, 32 bit `int`/`long` arguments, `rfork` (name
   spaces, fd groups, and `RFMEM` with shared data and private stacks, as
@@ -350,13 +367,14 @@ Working (tested):
 * `/proc/N/wait`, as `aux/listen1 -p` and APE's `wait4(WNOHANG)` use it.
 
 Not done yet (roughly in order of importance):
-* illumos: `/proc` stops for signals that are blocked or ignored when
-  sent, `PCUNKILL`, single steps, watchpoints, the agent LWP, floating
-  point registers through `ctl`; `usage`, `xmap`, `auxv`, `object/`; door
+* illumos: the `/proc` agent LWP (so `pfiles` stops with "cannot control
+  process"), stops for signals that are blocked or ignored when
+  sent, `PCUNKILL`, single steps, watchpoints, floating
+  point registers through `ctl`; `usage`, `xmap`; 32-bit programs; door
   unreferenced notifications (`DOOR_UNREF`),
   setting privileges (accepted, no effect), event ports, `lwp_sema_*` and `lwp_rwlock`
   (process-shared semaphores and rwlocks), `lwp_suspend` of a running
-  LWP; untested beyond libc (no illumos commands to try).
+  LWP.
 * BSD kqueue: `EVFILT_AIO`, `EVFILT_FS`, `EVFILT_EMPTY`, OpenBSD's
   `EVFILT_DEVICE`/`EXCEPT`, `NOTE_TRACK`; files and vnodes are checked
   every 100 ms rather than notified; a kqueue is shared with a forked child

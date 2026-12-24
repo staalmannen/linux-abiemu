@@ -221,27 +221,38 @@ static unsigned int entry_nr(struct pt_regs *regs)
 }
 
 /*
- * From illumos_decode(), before the arguments are read.  Returns true
- * if the LWP stopped: the registers may have been changed.
+ * From illumos_decode(), before the arguments are read.  Returns 0, 1
+ * if the LWP stopped (the registers may have been changed), or 2 if it
+ * stopped and PCRUN's PRSABORT aborted the call: it fails with EINTR.
  */
-bool ilctl_syscall_entry(struct abi_ctx *ctx)
+int ilctl_syscall_entry(struct abi_ctx *ctx)
 {
 	struct ilctl *c = ilctl_find(current);
 	struct ilthr *th;
-	bool stopped = false;
+	int stopped = 0;
 	unsigned int nr;
 
 	if (likely(!c))
-		return false;
-	th = ilctl_thr(c, current, false);
+		return 0;
+	th = ilctl_thr(c, current, true);
 	nr = entry_nr(ctx->regs);
+	if (th)
+		WRITE_ONCE(th->sysnr, nr);
 	if (th && READ_ONCE(th->dstop)) {
 		il_stop(c, IL_PR_REQUESTED, 0);
-		stopped = true;
+		stopped = 1;
 	}
-	if (set_has(c->sysentry, 16, nr)) {
+	if (!(th && READ_ONCE(th->abort)) && set_has(c->sysentry, 16, nr)) {
 		il_stop(c, IL_PR_SYSENTRY, nr);
-		stopped = true;
+		stopped = 1;
+	}
+	if (th) {
+		spin_lock_irq(&c->lock);
+		th->sysnr = 0;
+		if (th->abort)
+			stopped = 2;
+		th->abort = false;
+		spin_unlock_irq(&c->lock);
 	}
 	ilctl_put(c);
 	return stopped;
@@ -256,6 +267,22 @@ void ilctl_syscall_exit(struct abi_ctx *ctx)
 		return;
 	if (set_has(c->sysexit, 16, ctx->nr))
 		il_stop(c, IL_PR_SYSEXIT, ctx->nr);
+	ilctl_put(c);
+}
+
+/*
+ * A successful execve() has no return into the old image: the stop at
+ * its exit, which libproc's Pcreate() waits for, happens here, on the
+ * way into the new one (from illumos_exec_setup()), with a 0 result.
+ */
+void ilctl_exec_exit(void)
+{
+	struct ilctl *c = ilctl_find(current);
+
+	if (likely(!c))
+		return;
+	if (set_has(c->sysexit, 16, ILLUMOS_SYS_execve))
+		il_stop(c, IL_PR_SYSEXIT, ILLUMOS_SYS_execve);
 	ilctl_put(c);
 }
 
@@ -432,6 +459,9 @@ int ilctl_run(struct ilctl *c, struct task_struct *only, unsigned long flags)
 			th->cursig = 0;
 		if (th->stopped && (flags & IL_PRCFAULT))
 			th->curflt = 0;
+		/* abort the call it stopped at the entry of: EINTR */
+		if (th->stopped && th->sysnr && (flags & IL_PRSABORT))
+			th->abort = true;
 		if (th->stopped) {
 			/* running from now on: a PCWSTOP that follows waits
 			 * for the next stop, not this one (the LWP may not
@@ -451,7 +481,7 @@ int ilctl_run(struct ilctl *c, struct task_struct *only, unsigned long flags)
 
 /* how @t stands, for lwpstatus */
 void ilctl_lwp_state(struct ilctl *c, struct task_struct *t, int *flags,
-		     int *why, int *what)
+		     int *why, int *what, int *sysnr)
 {
 	struct ilthr *th = ilctl_thr(c, t, false);
 
@@ -462,6 +492,7 @@ void ilctl_lwp_state(struct ilctl *c, struct task_struct *t, int *flags,
 		*flags = IL_PR_STOPPED | IL_PR_ISTOP;
 		*why = th->why;
 		*what = th->what;
+		*sysnr = th->sysnr;
 	}
 	if (th->dstop)
 		*flags |= IL_PR_DSTOP;

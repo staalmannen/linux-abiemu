@@ -257,6 +257,7 @@ struct abi_linux_sigframe {
 
 long abi_sigaction(struct abi_ctx *ctx, int lsig,
 		   const struct abi_sigact *act, bool want_old);
+int abi_sigaction_task(struct task_struct *t, int lsig, struct abi_sigact *out);
 int abi_sigaction_old(struct abi_ctx *ctx, struct abi_sigact *old);
 /* Leave a signal handler: unwind the Linux frame at @lframe. */
 long abi_sigreturn(struct abi_ctx *ctx, unsigned long lframe);

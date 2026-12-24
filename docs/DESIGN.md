@@ -597,10 +597,29 @@ putting back a one-shot handler that taking it reset. The fast trap
 replays a signal it held back in a critical section from its own copy)
 loads the registers and signal mask from it directly.
 
+libproc's `Pcreate()` (how `truss cmd` starts its command) needs three
+more things. The child calls `pause()` and the parent stops it at the
+entry and makes it fail: `PCRUN` with `PRSABORT` marks the stopped LWP,
+and `illumos_decode()` then returns `EINTR` without running the call. A
+successful `execve()` stops at its exit (`PR_SYSEXIT`) in the new image,
+from `illumos_exec_setup()`, since there is no return into the old one.
+And libproc sends `PCSET` and `PCRUN` in one `writev()`, so `ctl` takes
+its control messages through `write_iter`, as one write.
+
+`/proc/N/auxv` is the process's saved auxiliary vector mapped through
+`illumos_auxv()`, `sigact` the 73 handlers as illumos `sigaction`s
+(`abi_sigaction_task()` reads a handler that the core's trampoline
+covers from its slot), `priv` a `prpriv_t` as `privsys()` answers, and
+`object/` one link per mapped file, named as in `map`. Regular files
+report their generated size in `stat`, which libproc sizes its reads by.
+`statvfs` gives the illumos `fsid` (`major << 18 | minor`), which
+`Pcwd()` and `pwdx` match against the `dev=` option in `/etc/mnttab`;
+`abiemu-chroot` writes that file from `/proc/self/mountinfo`.
+
 Not done: stops for signals blocked or ignored when sent (illumos stops
-when they are taken), `PRSTEP`, `PCWATCH`, `PCAGENT`, `PCSFPREG`,
-`PCUNKILL` (accepted, no effect), `PR_FORK`; `usage`, `xmap`, `auxv`,
-`sigact`, `object/`, `pr_ttydev`.
+when they are taken), `PRSTEP`, `PCWATCH`, `PCAGENT` (the agent LWP,
+which `pfiles` and libproc's `Psyscall()` need), `PCSFPREG`,
+`PCUNKILL` (accepted, no effect), `PR_FORK`; `usage`, `xmap`, `pr_ttydev`.
 
 ## Adding a personality
 

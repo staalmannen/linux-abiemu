@@ -125,6 +125,8 @@ static const struct { const char *name; bool basic; } privs[] = {
 
 static const char setnames[] = "Effective\0Inheritable\0Permitted\0Limit";
 
+static_assert(ILLUMOS_PRPRIV_SIZE == 12 + 16 * PRIV_SETSIZE + 12);
+
 struct priv_impl_info {
 	u32 headersize, flags, nsets, setsize, max, infosize, globalinfosize;
 };
@@ -200,6 +202,33 @@ static size_t implinfo(u8 *p)
 		h->globalinfosize = len - sizeof(*h);
 	}
 	return len;
+}
+
+/*
+ * /proc/N/priv: a prpriv_t (nsets, setsize, infosize), the Effective,
+ * Inheritable, Permitted and Limit sets, then a PRIV_INFO_FLAGS item.
+ * As privsys() reports them: root holds every privilege, others the
+ * basic set.
+ */
+size_t illumos_fill_prpriv(struct task_struct *t, void *buf)
+{
+	u32 *p = buf, *set = p + 3;
+	bool root;
+	int i;
+
+	rcu_read_lock();
+	root = uid_eq(__task_cred(t)->euid, GLOBAL_ROOT_UID);
+	rcu_read_unlock();
+	p[0] = 4;
+	p[1] = PRIV_SETSIZE;
+	p[2] = 12;
+	for (i = 0; i < 4; i++)
+		set_fill(set + i * PRIV_SETSIZE, i == 3 || root);
+	set += 4 * PRIV_SETSIZE;
+	set[0] = PRIV_INFO_FLAGS;
+	set[1] = 12;
+	set[2] = 0;
+	return ILLUMOS_PRPRIV_SIZE;
 }
 
 /* privsys(code, op, type, buf, bufsize, itype) */

@@ -161,6 +161,53 @@ int abi_sigaction_old(struct abi_ctx *ctx, struct abi_sigact *old)
 }
 EXPORT_SYMBOL_GPL(abi_sigaction_old);
 
+/*
+ * The action of @lsig in task @t as the program set it: the kernel's,
+ * or, where that is our trampoline, the handler and flags kept for it
+ * in the task's trampoline page.  For /proc readers.
+ */
+int abi_sigaction_task(struct task_struct *t, int lsig, struct abi_sigact *out)
+{
+	struct k_sigaction ka;
+	unsigned long flags;
+	u64 v;
+
+	struct sighand_struct *sh;
+
+	if (lsig < 1 || lsig > _NSIG)
+		return -ESRCH;
+	/* lock_task_sighand() is not exported */
+	for (;;) {
+		rcu_read_lock();
+		sh = rcu_dereference(t->sighand);
+		if (!sh) {
+			rcu_read_unlock();
+			return -ESRCH;
+		}
+		spin_lock_irqsave(&sh->siglock, flags);
+		if (likely(sh == rcu_access_pointer(t->sighand)))
+			break;
+		spin_unlock_irqrestore(&sh->siglock, flags);
+		rcu_read_unlock();
+	}
+	ka = sh->action[lsig - 1];
+	spin_unlock_irqrestore(&sh->siglock, flags);
+	rcu_read_unlock();
+	out->handler = (unsigned long)ka.sa.sa_handler;
+	out->flags = ka.sa.sa_flags & ~SA_RESTORER;
+	out->mask = ka.sa.sa_mask.sig[0];
+	if (out->handler == ABI_TRAMP_ENTRY) {
+		if (access_process_vm(t, (unsigned long)TRAMP_SLOT(handler, lsig),
+				      &v, sizeof(v), FOLL_FORCE) == sizeof(v))
+			out->handler = v;
+		if (access_process_vm(t, (unsigned long)TRAMP_SLOT(flags, lsig),
+				      &v, sizeof(v), FOLL_FORCE) == sizeof(v))
+			out->flags = v;
+	}
+	return 0;
+}
+EXPORT_SYMBOL_GPL(abi_sigaction_task);
+
 long abi_sigreturn(struct abi_ctx *ctx, unsigned long lframe)
 {
 	/* rt_sigreturn expects the stack as it is after the handler's ret */

@@ -102,6 +102,7 @@ struct illumos_sigaction {
 	u32	sa_mask[4];
 	int	sa_resv[2];
 };
+static_assert(sizeof(struct illumos_sigaction) * 73 == ILLUMOS_SIGACT_SIZE);
 
 static const struct {
 	unsigned int il, lx;
@@ -137,6 +138,25 @@ static long illumos_sigaction_post(struct abi_ctx *ctx, long ret)
 	illumos_sigset_from_linux(old.mask, isa.sa_mask);
 	return copy_to_user((void __user *)ctx->args[2], &isa, sizeof(isa)) ?
 		-EFAULT : 0;
+}
+
+/* /proc/N/sigact: an illumos struct sigaction for each signal 1..NSIG-1 */
+size_t illumos_fill_sigact(struct task_struct *t, void *buf)
+{
+	struct illumos_sigaction *isa = buf;
+	struct abi_sigact a;
+	int sig, lsig;
+
+	for (sig = 1; sig < IL_NSIG; sig++, isa++) {
+		memset(isa, 0, sizeof(*isa));
+		lsig = illumos_sig_to_linux(sig);
+		if (lsig <= 0 || abi_sigaction_task(t, lsig, &a))
+			continue;
+		isa->handler = a.handler;
+		isa->sa_flags = il_saflags_conv(a.flags, false);
+		illumos_sigset_from_linux(a.mask, isa->sa_mask);
+	}
+	return (IL_NSIG - 1) * sizeof(*isa);
 }
 
 long illumos_sys_sigaction(struct abi_ctx *ctx)
@@ -243,6 +263,50 @@ static long illumos_sigpending_post(struct abi_ctx *ctx, long ret)
 }
 
 /* sigpending(int flag, sigset_t *set): flag 1 = pending, 2 = fillset */
+/*
+ * sigresend(int sig, siginfo_t *info, sigset_t *mask): libc holds a
+ * signal back while it is in a critical section, with every signal
+ * blocked, and then calls this to restore the mask and take the signal
+ * again with its siginfo; the handler runs as the call returns.
+ */
+long illumos_sys_sigresend(struct abi_ctx *ctx)
+{
+	int sig = ctx->args[0], lsig = illumos_sig_to_linux(sig);
+	struct { s32 signo, code, err, pad, pid, uid; u64 value; } si;
+	kernel_siginfo_t ki;
+	u32 mask[4];
+	sigset_t set;
+
+	if (sig <= 0 || lsig <= 0 || lsig == SIGKILL || lsig == SIGSTOP)
+		return -EINVAL;
+	clear_siginfo(&ki);
+	ki.si_signo = lsig;
+	ki.si_code = SI_USER;
+	if (ctx->args[1]) {
+		if (copy_from_user(&si, (void __user *)ctx->args[1], sizeof(si)))
+			return -EFAULT;
+		if (si.signo != sig)
+			return -EINVAL;
+		switch (si.code) {
+		case -2: ki.si_code = SI_QUEUE; break;
+		case -3: ki.si_code = SI_TIMER; break;
+		case -4: ki.si_code = SI_ASYNCIO; break;
+		case -5: ki.si_code = SI_MESGQ; break;
+		case -1: ki.si_code = SI_TKILL; break;
+		default: ki.si_code = si.code < 0 ? SI_USER : si.code;
+		}
+		ki.si_pid = si.pid;
+		ki.si_uid = si.uid;
+		ki.si_ptr = (void __user *)si.value;
+	}
+	if (copy_from_user(mask, (void __user *)ctx->args[2], sizeof(mask)))
+		return -EFAULT;
+	set.sig[0] = illumos_sigset_to_linux(mask);
+	sigdelsetmask(&set, sigmask(SIGKILL) | sigmask(SIGSTOP));
+	sigprocmask(SIG_SETMASK, &set, NULL);
+	return send_sig_info(lsig, &ki, current);
+}
+
 long illumos_sys_sigpending(struct abi_ctx *ctx)
 {
 	void __user *g = abi_gap(ctx, sizeof(u64));

@@ -7,6 +7,8 @@
 #include <linux/fs.h>
 #include <linux/file.h>
 #include <linux/stat.h>
+#include <linux/statfs.h>
+#include <linux/namei.h>
 #include <linux/mman.h>
 #include <linux/mm.h>
 #include <linux/slab.h>
@@ -423,6 +425,12 @@ static u64 il_dev(dev_t d)
 	return ((u64)MAJOR(d) << 32) | MINOR(d);
 }
 
+static const char *il_fstype(dev_t d)
+{
+	return illumos_is_proc_dev(d) ? "proc" :
+	       illumos_is_door_dev(d) ? "doorfs" : "zfs";
+}
+
 static long il_put_stat(const struct kstat *k, void __user *u)
 {
 	struct illumos_stat st;
@@ -443,10 +451,71 @@ static long il_put_stat(const struct kstat *k, void __user *u)
 	st.st_ctim = (struct __kernel_timespec){ k->ctime.tv_sec, k->ctime.tv_nsec };
 	st.st_blksize = k->blksize;
 	st.st_blocks = k->blocks;
-	strscpy(st.st_fstype, illumos_is_proc_dev(k->dev) ? "proc" :
-		illumos_is_door_dev(k->dev) ? "doorfs" : "zfs",
-		sizeof(st.st_fstype));
+	strscpy(st.st_fstype, il_fstype(k->dev), sizeof(st.st_fstype));
 	return copy_to_user(u, &st, sizeof(st)) ? -EFAULT : 0;
+}
+
+/*
+ * statvfs(path, statvfs_t *), fstatvfs(fd, statvfs_t *).  f_fsid is the
+ * 32 bit "compressed" dev (major << 18 | minor) even for LP64, as in
+ * illumos; /etc/mnttab's dev= options (abiemu-chroot) match it.
+ */
+struct illumos_statvfs {
+	u64	f_bsize, f_frsize, f_blocks, f_bfree, f_bavail;
+	u64	f_files, f_ffree, f_favail, f_fsid;
+	char	f_basetype[16];
+	u64	f_flag, f_namemax;
+	char	f_fstr[32];
+};
+
+static long il_put_statvfs(const struct path *path, void __user *u)
+{
+	struct illumos_statvfs sv;
+	struct kstatfs kst;
+	dev_t d = path->dentry->d_sb->s_dev;
+	int err = vfs_statfs(path, &kst);
+
+	if (err)
+		return err;
+	memset(&sv, 0, sizeof(sv));
+	sv.f_bsize = kst.f_bsize;
+	sv.f_frsize = kst.f_frsize ?: kst.f_bsize;
+	sv.f_blocks = kst.f_blocks;
+	sv.f_bfree = kst.f_bfree;
+	sv.f_bavail = kst.f_bavail;
+	sv.f_files = kst.f_files;
+	sv.f_ffree = kst.f_ffree;
+	sv.f_favail = kst.f_ffree;
+	sv.f_fsid = ((u64)(MAJOR(d) & 0x3fff) << 18) | (MINOR(d) & 0x3ffff);
+	strscpy(sv.f_basetype, il_fstype(d), sizeof(sv.f_basetype));
+	if (kst.f_flags & ST_RDONLY)
+		sv.f_flag |= 0x1;		/* ST_RDONLY */
+	if (kst.f_flags & ST_NOSUID)
+		sv.f_flag |= 0x2;		/* ST_NOSUID */
+	sv.f_namemax = kst.f_namelen;
+	return copy_to_user(u, &sv, sizeof(sv)) ? -EFAULT : 0;
+}
+
+static long il_statvfs(struct abi_ctx *ctx)
+{
+	struct path path;
+	long ret = user_path_at(AT_FDCWD, (const char __user *)ctx->args[0],
+				LOOKUP_FOLLOW, &path);
+
+	if (ret)
+		return ret;
+	ret = il_put_statvfs(&path, (void __user *)ctx->args[1]);
+	path_put(&path);
+	return ret;
+}
+
+static long il_fstatvfs(struct abi_ctx *ctx)
+{
+	CLASS(fd, f)(ctx->args[0]);
+
+	if (fd_empty(f))
+		return -EBADF;
+	return il_put_statvfs(&fd_file(f)->f_path, (void __user *)ctx->args[1]);
 }
 
 static long il_fstat(struct abi_ctx *ctx)
@@ -868,6 +937,7 @@ const struct abi_sysent illumos_sysent[] = {
 	S(sigsuspend)	= ABI_EMUL("sigsuspend", 1, illumos_sys_sigsuspend),
 	S(sigpending)	= ABI_EMUL("sigpending", 2, illumos_sys_sigpending),
 	S(sigaltstack)	= ABI_EMUL("sigaltstack", 2, illumos_sys_sigaltstack),
+	S(sigresend)	= ABI_EMUL("sigresend", 3, illumos_sys_sigresend),
 	S(context)	= ABI_EMUL("context", 2, illumos_sys_context),
 
 	/* files */
@@ -886,6 +956,10 @@ const struct abi_sysent illumos_sysent[] = {
 	S(lseek)	= ABI_PASS("lseek", 3, __NR_lseek),
 	S(fdsync)	= ABI_PASS("fdsync", 1, __NR_fsync),
 	S(stat)		= ABI_EMUL("stat", 2, il_stat),
+	S(statvfs)	= ABI_EMUL("statvfs", 2, il_statvfs),
+	S(pause)	= ABI_PASS("pause", 0, __NR_pause),
+	S(times)	= ABI_PASS("times", 1, __NR_times),
+	S(fstatvfs)	= ABI_EMUL("fstatvfs", 2, il_fstatvfs),
 	S(lstat)	= ABI_EMUL("lstat", 2, il_lstat),
 	S(fstat)	= ABI_EMUL("fstat", 2, il_fstat),
 	S(fstatat)	= ABI_EMUL("fstatat", 4, il_fstatat),
