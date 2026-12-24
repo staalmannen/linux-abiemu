@@ -18,9 +18,12 @@
  * si_pc the pc, and libproc steps over them by clearing the watchpoint
  * for one PRSTEP.
  *
+ * A thread created later gets them on its first way out to user mode
+ * (ilctl_watch_thread(), from illumos_lwp_fork_return()), before it
+ * runs any code of its own; the agent LWP does not.
+ *
  * Not here: accesses by the kernel (a read() into a watched buffer),
- * threads created after the watchpoint was set, areas larger than the
- * debug registers cover.  Watchpoints go at the last close of the
+ * areas larger than the debug registers cover.  Watchpoints go at the last close of the
  * process's ctl files and at exec, as on illumos.
  */
 #include <linux/kernel.h>
@@ -307,4 +310,32 @@ void ilctl_watch_clear(struct ilctl *c)
 	c->nwa = c->nwp = 0;
 	spin_unlock_irq(&c->lock);
 	mutex_unlock(&c->wmutex);
+}
+
+/* a new LWP of a watched process: the watchpoints in it too */
+void ilctl_watch_thread(void)
+{
+	struct ilctl *c = ilctl_find(current);
+	struct ilthr *th;
+	int j;
+
+	if (likely(!c))
+		return;
+	if (!READ_ONCE(c->nwp) || READ_ONCE(c->ag_tid) == task_pid_nr(current)) {
+		ilctl_put(c);
+		return;
+	}
+	mutex_lock(&c->wmutex);
+	th = ilctl_thr(c, current, true);
+	for (j = 0; th && j < c->nwp; j++) {
+		struct perf_event *bp;
+
+		if (th->wbp[j])		/* wp_arm() saw this thread already */
+			continue;
+		bp = wp_register(&c->wp[j], current);
+		if (!IS_ERR(bp))
+			th->wbp[j] = bp;
+	}
+	mutex_unlock(&c->wmutex);
+	ilctl_put(c);
 }

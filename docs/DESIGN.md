@@ -586,7 +586,11 @@ with the result set), or for `PCSTOP`/`PCDSTOP` through task work added
 with `TWA_SIGNAL`, which runs on the way back to user mode, also from a
 timer interrupt in a loop without system calls, and interrupts a
 sleeping call, which is restarted after the stop. A process is stopped
-when all its LWPs are. The state is kept per process by tgid with its
+when all its LWPs are. An LWP that stops on an event (a signal, fault or
+system call) directs the others to stop too, unless `PR_ASYNC` is set,
+as on illumos; `status` then describes that LWP, as illumos'
+`prchoose()` prefers it, so `PCWSTOP` returns with the whole process
+stopped at the event. The state is kept per process by tgid with its
 start time, and freed with its last reference (open `ctl` files,
 stopped LWPs, queued work). The last `ctl` closed clears the tracing
 sets and kills the process (`PR_KLC`) or sets it running (`PR_RLC`).
@@ -698,7 +702,9 @@ which the signal stop code turns into a `FLTWATCH` stop. The debug
 registers also trap the kernel's own accesses to the address (the
 handler's read of the watched bytes among them), so hits in kernel mode
 are ignored: a `read()` into a watched buffer goes unnoticed, where
-illumos stops. Threads created later have no watchpoints. They go at
+illumos stops. A thread created later gets the watchpoints on its first
+way out to user mode (`ilctl_watch_thread()`), before it runs any code of
+its own. They go at
 the last close of the ctl files and at exec, as on illumos.
 
 Not done: stops for signals blocked or ignored when sent (illumos stops

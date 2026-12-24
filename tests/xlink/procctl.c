@@ -185,6 +185,16 @@ static int ctl_set4(int fd, long code, int a, int b, int c)
 	return write(fd, &m, sizeof(m)) == sizeof(m);
 }
 
+/* started by the child on request: writes shm[14] */
+static void *writer(void *a)
+{
+	for (;;) {
+		shm[14]++;
+		usleep(1000);
+	}
+	return 0;
+}
+
 /* called each time round the loop: for an execute watchpoint */
 static __attribute__((noinline)) void tick(void)
 {
@@ -206,6 +216,12 @@ static void child_loop(void)
 			shm[8]++;
 		}
 		tick();
+		if (shm[13] == 1) {
+			pthread_t w;
+
+			shm[13] = 2;
+			pthread_create(&w, 0, writer, 0);
+		}
 		shm[1] = getpid();
 		if (shm[1] == 12345)
 			shm[4] = 1;	/* seen once: PCSREG worked */
@@ -385,6 +401,15 @@ int main(void)
 	   LWPS(LW_WHAT) == FLTWATCH &&
 	   LWPL(LW_REG + 8 * R_RIP) == (long)tick);
 	ok("PCWATCH off", ctl_watch(fd, (void *)tick, 1, 0));
+	/* a thread created after the watchpoint was set has it too */
+	ok("PCWATCH write shm[14], then a new thread writes it",
+	   ctl_watch(fd, &shm[14], 8, WA_WRITE));
+	shm[13] = 1;
+	ok("PCRUN, stops: FLTWATCH in the new LWP",
+	   ctl2(fd, PCRUN, PRCFAULT) && ctl1(fd, PCWSTOP) && status(a) &&
+	   LWPS(LW_WHAT) == FLTWATCH && LWPI(LW_INFO + 4) == TRAP_WWATCH &&
+	   LWPL(LW_INFO + 16) == (long)&shm[14] && LWPI(4) != 1);
+	ok("PCWATCH off", ctl_watch(fd, &shm[14], 8, 0));
 	ok("PCWATCH: 40 bytes (5 debug registers) refused",
 	   !ctl_watch(fd, &shm[16], 40, WA_WRITE));
 	ok("PCWATCH: overlapping areas refused",

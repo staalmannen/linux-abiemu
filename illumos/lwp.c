@@ -112,6 +112,7 @@ void illumos_lwp_fork_return(struct pt_regs *regs)
 	if (xa_load(&il_held, tid) &&
 	    wait_event_killable(il_held_wq, !xa_load(&il_held, tid)))
 		xa_erase(&il_held, tid);
+	ilctl_watch_thread();
 	ilctl_agent_fork_return();
 }
 

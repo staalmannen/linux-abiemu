@@ -24,7 +24,10 @@
  *	before the handler would: the stop is then made there, and a
  *	cleared signal's handler is skipped (illumos_sig_deliver()).
  *
- * A process is stopped when all its LWPs are.  The state is kept per
+ * A process is stopped when all its LWPs are.  An LWP that stops on an
+ * event (a signal, fault or system call) directs the others to stop
+ * too, as on illumos, unless PR_ASYNC is set; the status file then
+ * describes it, as illumos' prchoose() prefers such an LWP.  The state is kept per
  * process, by tgid with the process's start time (an entry of a dead
  * process does not apply to the next one with its pid), and freed with
  * the last reference: the open ctl files, stopped LWPs and queued work.
@@ -181,6 +184,12 @@ static void il_stop(struct ilctl *c, int why, int what)
 	th->why = why;
 	th->what = what;
 	spin_unlock_irq(&c->lock);
+	/*
+	 * An LWP stopping on an event of interest stops the others too, as
+	 * on illumos, unless the debugger set PR_ASYNC.
+	 */
+	if (why != IL_PR_REQUESTED && !(READ_ONCE(c->flags) & IL_PR_ASYNC))
+		ilctl_dstop(c, NULL);
 	wake_up_all(&c->wq);
 	wait_event_killable(c->wq, READ_ONCE(th->run));
 	spin_lock_irq(&c->lock);
@@ -540,6 +549,15 @@ struct task_struct *ilctl_stopped_lwp(struct ilctl *c)
 	n = threads_of(c, NULL, &ts);
 	if (n < 0)
 		return NULL;
+	/* as illumos' prchoose(): one stopped on an event, else any */
+	for (i = 0; i < n && !r; i++) {
+		th = ilctl_thr(c, ts[i], false);
+		if (th && READ_ONCE(th->stopped) &&
+		    READ_ONCE(th->why) != IL_PR_REQUESTED) {
+			r = ts[i];
+			get_task_struct(r);
+		}
+	}
 	for (i = 0; i < n && !r; i++) {
 		th = ilctl_thr(c, ts[i], false);
 		if (th && READ_ONCE(th->stopped)) {

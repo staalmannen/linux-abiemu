@@ -123,6 +123,7 @@ int ilctl_step(struct ilctl *c, struct task_struct *t);
 int ilctl_watch(struct ilctl *c, struct task_struct *t, u64 vaddr, u64 size,
 		int flags);
 void ilctl_watch_clear(struct ilctl *c);
+void ilctl_watch_thread(void);
 void ilctl_lwp_state(struct ilctl *c, struct task_struct *t, int *flags,
 		     int *why, int *what, int *sysnr);
 struct task_struct *ilctl_stopped_lwp(struct ilctl *c);
