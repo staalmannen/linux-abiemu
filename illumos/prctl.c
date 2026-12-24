@@ -45,6 +45,7 @@
 #include <linux/kref.h>
 #include <linux/tracepoint.h>
 #include <trace/events/signal.h>
+#include <abiemu/bsd.h>
 #include "illumos.h"
 
 static DEFINE_XARRAY(ilctls);
@@ -502,10 +503,16 @@ void ilctl_lwp_state(struct ilctl *c, struct task_struct *t, int *flags,
 /* a stopped LWP of the process, with a reference, or NULL */
 struct task_struct *ilctl_stopped_lwp(struct ilctl *c)
 {
-	struct task_struct **ts, *r = NULL;
+	struct task_struct **ts, *r = ilctl_agent(c);
 	struct ilthr *th;
 	int n, i;
 
+	if (r) {		/* the agent, while there is one */
+		if (ilctl_is_stopped(c, r))
+			return r;
+		put_task_struct(r);
+		r = NULL;
+	}
 	n = threads_of(c, NULL, &ts);
 	if (n < 0)
 		return NULL;
@@ -525,6 +532,253 @@ bool ilctl_is_stopped(struct ilctl *c, struct task_struct *t)
 	struct ilthr *th = ilctl_thr(c, t, false);
 
 	return th && READ_ONCE(th->stopped);
+}
+
+/*
+ * The agent LWP (PCAGENT).  A debugger makes a stopped process do system
+ * calls through it (libproc's Psyscall(): pfiles asks what each file
+ * descriptor is).  It is a new thread, and only the process itself can
+ * make one: a stopped LWP is sent through the trampoline's
+ * ABI_TRAMP_CALL with every signal held, clones the agent there
+ * (illumos_tramp_call()), gets its own registers back and stops again.
+ * The agent starts stopped with the registers PCAGENT gave, every signal
+ * held, and is gone when it calls lwp_exit, as on illumos.
+ */
+
+/* the agent, with a reference, or NULL */
+struct task_struct *ilctl_agent(struct ilctl *c)
+{
+	struct task_struct *t;
+	pid_t tid = READ_ONCE(c->ag_tid);
+
+	if (!tid)
+		return NULL;
+	rcu_read_lock();
+	t = pid_task(find_pid_ns(tid, &init_pid_ns), PIDTYPE_PID);
+	if (t && (task_tgid_nr(t) != c->tgid || (t->flags & PF_EXITING)))
+		t = NULL;
+	if (t)
+		get_task_struct(t);
+	rcu_read_unlock();
+	return t;
+}
+
+static bool agent_settled(struct ilctl *c, struct task_struct *rep)
+{
+	struct task_struct *ag;
+	bool ok;
+
+	if (READ_ONCE(c->ag_state) == IL_AG_FAILED)
+		return true;
+	if (READ_ONCE(c->ag_state) != IL_AG_READY || !ilctl_is_stopped(c, rep))
+		return false;
+	ag = ilctl_agent(c);
+	ok = ag && ilctl_is_stopped(c, ag);
+	if (ag)
+		put_task_struct(ag);
+	return ok;
+}
+
+/* PCAGENT, on a stopped process: returns when the agent is stopped */
+int ilctl_agent_create(struct ilctl *c, const struct pt_regs *regs,
+		       unsigned long fsbase)
+{
+	struct task_struct **ts, *rep = NULL, *ag;
+	struct ilthr *th;
+	int n, i, err;
+	long left;
+
+	ag = ilctl_agent(c);
+	if (ag) {
+		put_task_struct(ag);
+		return -EBUSY;
+	}
+	if (READ_ONCE(c->ag_state) == IL_AG_CLONING)
+		return -EBUSY;
+	n = threads_of(c, NULL, &ts);
+	if (n < 0)
+		return n;
+	/*
+	 * The cloner: a stopped LWP that is not inside a system call (at
+	 * an entry stop the call goes on when it runs).  All must be
+	 * stopped, as illumos wants.
+	 */
+	err = 0;
+	for (i = 0; i < n; i++) {
+		if (ts[i]->exit_state || (ts[i]->flags & PF_EXITING))
+			continue;
+		th = ilctl_thr(c, ts[i], false);
+		if (!th || !READ_ONCE(th->stopped)) {
+			err = -EBUSY;
+			break;
+		}
+		if (!rep && th->why != IL_PR_SYSENTRY)
+			rep = ts[i];
+	}
+	if (!err && !rep)
+		err = -EBUSY;
+	if (err) {
+		threads_put(ts, n);
+		return err;
+	}
+	get_task_struct(rep);
+	threads_put(ts, n);
+
+	th = ilctl_thr(c, rep, false);
+	spin_lock_irq(&c->lock);
+	c->ag_saved = *task_pt_regs(rep);
+	c->ag_regs = *regs;
+	c->ag_fsbase = fsbase;
+	c->ag_mask = rep->blocked;		/* stable: it is stopped */
+	c->ag_rep = task_pid_nr(rep);
+	c->ag_tid = 0;
+	c->ag_state = IL_AG_CLONING;
+	/* nothing may run in between: hold every signal on the way */
+	memset(th->hold, 0xff, sizeof(th->hold));
+	th->sethold = true;
+	spin_unlock_irq(&c->lock);
+	task_pt_regs(rep)->ip = ABI_TRAMP_CALL;
+	task_pt_regs(rep)->orig_ax = -1;
+
+	err = ilctl_run(c, rep, 0);
+	if (!err) {
+		left = wait_event_killable_timeout(c->wq,
+				agent_settled(c, rep), 10 * HZ);
+		if (left < 0)
+			err = left;
+		else if (!left || READ_ONCE(c->ag_state) != IL_AG_READY)
+			err = -EAGAIN;
+	}
+	if (err && READ_ONCE(c->ag_state) == IL_AG_CLONING) {
+		/* it never got there: put it back as it was */
+		spin_lock_irq(&c->lock);
+		c->ag_state = IL_AG_NONE;
+		spin_unlock_irq(&c->lock);
+	}
+	put_task_struct(rep);
+	return err;
+}
+
+/* the cloner's return from its clone(): back to itself, and stop */
+static long agent_clone_post(struct abi_ctx *ctx, long ret)
+{
+	struct ilctl *c = ilctl_find(current);
+
+	if (!c)
+		return ret;
+	*ctx->regs = c->ag_saved;
+	ctx->regs->orig_ax = -1;
+	ctx->flags |= ABI_F_NORESULT;
+	sigprocmask(SIG_SETMASK, &c->ag_mask, NULL);
+	spin_lock_irq(&c->lock);
+	if (abi_is_error(ret)) {
+		c->ag_tid = 0;
+		c->ag_state = IL_AG_FAILED;
+	} else {
+		c->ag_state = IL_AG_READY;
+	}
+	spin_unlock_irq(&c->lock);
+	if (!abi_is_error(ret))
+		abi_lwp_detach(ret);	/* nobody lwp_wait()s for it */
+	ilctl_dstop(c, current);
+	wake_up_all(&c->wq);
+	ilctl_put(c);
+	return ret;
+}
+
+/* a "syscall" at ABI_TRAMP_CALL: the cloner, sent by ilctl_agent_create() */
+long illumos_tramp_call(struct abi_ctx *ctx)
+{
+	struct ilctl *c = ilctl_find(current);
+	long ret = -EINVAL;
+
+	if (!c)
+		return ret;
+	if (READ_ONCE(c->ag_state) == IL_AG_CLONING &&
+	    c->ag_rep == task_pid_nr(current)) {
+		u32 all[2] = { ~0U, ~0U };
+
+		ctx->priv[0] = illumos_sigset_to_linux(all);
+		ctx->priv[1] = 0;		/* no id to store */
+		ctx->priv[2] = 0;		/* not held: it stops itself */
+		ctx->priv[5] = c->ag_regs.bp;
+		ctx->flags |= IL_F_AGENT;
+		ctx->post = agent_clone_post;
+		ret = abi_bsd_clone_thread(ctx, c->ag_regs.ip, c->ag_regs.di,
+					   c->ag_regs.sp, c->ag_fsbase, 0, 0,
+					   false);
+	}
+	ilctl_put(c);
+	return ret;
+}
+
+/* fork hooks, in the cloner: the agent's registers ... */
+bool ilctl_agent_fork_child(struct abi_ctx *parent, struct pt_regs *child)
+{
+	struct ilctl *c;
+	struct pt_regs *a;
+
+	if (!(parent->flags & IL_F_AGENT))
+		return false;
+	c = ilctl_find(current);
+	if (!c)
+		return false;
+	a = &c->ag_regs;
+	child->r15 = a->r15; child->r14 = a->r14; child->r13 = a->r13;
+	child->r12 = a->r12; child->r11 = a->r11; child->r10 = a->r10;
+	child->r9 = a->r9; child->r8 = a->r8; child->di = a->di;
+	child->si = a->si; child->bp = a->bp; child->bx = a->bx;
+	child->dx = a->dx; child->cx = a->cx; child->ax = a->ax;
+	child->ip = a->ip; child->sp = a->sp;
+	child->flags = (child->flags & ~0xcd5UL) | (a->flags & 0xcd5UL);
+	child->orig_ax = -1;
+	ilctl_put(c);
+	return true;
+}
+
+/* ... and which thread it is, before it runs */
+void ilctl_agent_fork_task(struct abi_ctx *parent, struct task_struct *child)
+{
+	struct ilctl *c;
+
+	if (!(parent->flags & IL_F_AGENT))
+		return;
+	c = ilctl_find(current);
+	if (!c)
+		return;
+	spin_lock_irq(&c->lock);
+	c->ag_tid = task_pid_nr(child);
+	spin_unlock_irq(&c->lock);
+	ilctl_put(c);
+}
+
+/* in a new LWP, before user mode: the agent stops at once */
+void ilctl_agent_fork_return(void)
+{
+	struct ilctl *c = ilctl_find(current);
+
+	if (likely(!c))
+		return;
+	if (READ_ONCE(c->ag_tid) == task_pid_nr(current))
+		il_stop(c, IL_PR_REQUESTED, 0);
+	ilctl_put(c);
+}
+
+/* lwp_exit: the agent is gone */
+void ilctl_agent_exit(void)
+{
+	struct ilctl *c = ilctl_find(current);
+
+	if (likely(!c))
+		return;
+	spin_lock_irq(&c->lock);
+	if (c->ag_tid == task_pid_nr(current)) {
+		c->ag_tid = 0;
+		c->ag_state = IL_AG_NONE;
+	}
+	spin_unlock_irq(&c->lock);
+	wake_up_all(&c->wq);
+	ilctl_put(c);
 }
 
 /* PCSHOLD: the held signals, set when the (stopped) LWP goes on */

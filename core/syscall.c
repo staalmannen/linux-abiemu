@@ -164,7 +164,7 @@ void abi_sys_enter(void *data, struct pt_regs *regs, long id)
 	abi_save_regs(ctx, regs);
 
 	/* calls made by our signal trampoline, see signal.c */
-	if (unlikely(regs->ip - 2 - ABI_TRAMP_ADDR < 8)) {
+	if (unlikely(regs->ip - 2 - ABI_TRAMP_ADDR < 12)) {
 		ctx->nr = regs->ip - 2 - ABI_TRAMP_ADDR;
 		memset(ctx->args, 0, sizeof(ctx->args));
 		ret = abi_sig_trap(ctx);

@@ -9,14 +9,15 @@
  *
  *	psinfo status cred map rmap lpsinfo lstatus as auxv sigact priv
  *	cwd root (links)  path/ (a.out, cwd, root, N: links)  fd/ (N: links)
- *	object/ (a link per mapped file)  lwp/<lwpid>/ lwpsinfo lwpstatus
+ *	fdinfo/ (N: prfdinfo_t)  object/ (a link per mapped file)
+ *	lwp/<lwpid>/ lwpsinfo lwpstatus  (and lwp/agent/ while there is one)
  *
  * and self.  The layouts are the amd64 ones (checked against the
  * illumos headers by the static_asserts below).  LWP ids are the
  * module's: 1 for the main thread, the Linux thread id for the others.
  * ctl and lwp/N/lwpctl stop and trace (prctl.c).  The status files are
  * made again on each read from offset 0, as debuggers pread them.
- * Not here: usage, xmap, the agent LWP, fd/N opening sockets and pipes
+ * Not here: usage, xmap, fd/N opening sockets and pipes
  * (they are links to the file's path, as path/N is).
  */
 #include <linux/fs.h>
@@ -162,10 +163,10 @@ enum {
 	/* files of a process */
 	N_PSINFO, N_STATUS, N_CRED, N_MAP, N_RMAP, N_LPSINFO, N_LSTATUS,
 	N_AS, N_CWD, N_ROOTLINK, N_PATHDIR, N_FDDIR, N_LWPDIR, N_CTL,
-	N_AUXV, N_SIGACT, N_OBJDIR, N_PRIV,
+	N_AUXV, N_SIGACT, N_OBJDIR, N_PRIV, N_FDINFODIR,
 	N_NPIDFILES,
-	/* below path/, fd/, lwp/, object/ */
-	N_PATHENT = N_NPIDFILES, N_FDENT, N_LWP, N_LWPSINFO, N_LWPSTATUS,
+	/* below path/, fd/, fdinfo/, lwp/, object/ */
+	N_PATHENT = N_NPIDFILES, N_FDENT, N_FDINFOENT, N_LWP, N_LWPSINFO, N_LWPSTATUS,
 	N_LWPCTL, N_OBJENT,
 };
 
@@ -191,6 +192,7 @@ static const struct {
 	[N_SIGACT]	= { "sigact",	S_IFREG | 0400 },
 	[N_OBJDIR]	= { "object",	S_IFDIR | 0555 },
 	[N_PRIV]	= { "priv",	S_IFREG | 0444 },
+	[N_FDINFODIR]	= { "fdinfo",	S_IFDIR | 0500 },
 };
 
 /* what an inode is about */
@@ -198,7 +200,8 @@ struct ilnode {
 	int		kind;
 	struct pid	*pid;	/* the process */
 	struct pid	*tid;	/* N_LWP*: the thread */
-	int		n;	/* N_PATHENT/N_FDENT: fd, or -1 a.out, -2 cwd, -3 root */
+	int		n;	/* N_PATHENT/N_FDENT/N_FDINFOENT: fd, or -1
+				   a.out, -2 cwd, -3 root */
 };
 
 #define ILN(inode)	((struct ilnode *)(inode)->i_private)
@@ -208,10 +211,10 @@ static int obj_find(struct ilnode *n, const char *want, loff_t skip,
 		    char *name, size_t len, struct path *pathp);
 static const struct inode_operations root_iops, pid_iops, pathdir_iops,
 				     fddir_iops, lwpdir_iops, lwp_iops, link_iops,
-				     objdir_iops, file_iops;
+				     objdir_iops, file_iops, fdinfodir_iops;
 static const struct file_operations root_fops, pid_fops, pathdir_fops,
 				    fddir_fops, lwpdir_fops, lwp_fops, objdir_fops,
-				    file_fops, as_fops;
+				    file_fops, as_fops, fdinfodir_fops;
 
 static struct task_struct *node_task(struct ilnode *n)
 {
@@ -278,6 +281,16 @@ static struct inode *node_inode(struct super_block *sb, int kind,
 		inode->i_mode = pidfiles[kind].mode;
 		inode->i_op = &fddir_iops;
 		inode->i_fop = &fddir_fops;
+		break;
+	case N_FDINFODIR:
+		inode->i_mode = pidfiles[kind].mode;
+		inode->i_op = &fdinfodir_iops;
+		inode->i_fop = &fdinfodir_fops;
+		break;
+	case N_FDINFOENT:
+		inode->i_mode = S_IFREG | 0400;
+		inode->i_op = &file_iops;
+		inode->i_fop = &file_fops;
 		break;
 	case N_LWPDIR:
 		inode->i_mode = pidfiles[kind].mode;
@@ -511,10 +524,8 @@ static void regs_to_greg(struct task_struct *t, u64 *g)
 }
 
 /* PCSREG: the general registers of a stopped LWP (not cs, ss, fs/gs) */
-static void greg_to_regs(struct task_struct *t, const u64 *g, bool entry)
+static void greg_to_ptregs(struct pt_regs *r, const u64 *g, bool entry)
 {
-	struct pt_regs *r = task_pt_regs(t);
-
 	r->r15 = g[IR_R15]; r->r14 = g[IR_R14]; r->r13 = g[IR_R13];
 	r->r12 = g[IR_R12]; r->r11 = g[IR_R11]; r->r10 = g[IR_R10];
 	r->r9 = g[IR_R9]; r->r8 = g[IR_R8]; r->di = g[IR_RDI];
@@ -528,6 +539,11 @@ static void greg_to_regs(struct task_struct *t, const u64 *g, bool entry)
 	r->sp = g[IR_RSP];
 	/* the flags a program may change: CF..OF, TF stays the kernel's */
 	r->flags = (r->flags & ~0xcd5UL) | (g[IR_RFL] & 0xcd5UL);
+}
+
+static void greg_to_regs(struct task_struct *t, const u64 *g, bool entry)
+{
+	greg_to_ptregs(task_pt_regs(t), g, entry);
 }
 
 /* lock_task_sighand(), which modules cannot call */
@@ -587,6 +603,8 @@ static void fill_lwpstatus(struct task_struct *t, struct il_lwpstatus *l)
 			l->pr_why = why;
 			l->pr_what = what;
 		}
+		if (READ_ONCE(c->ag_tid) == task_pid_nr(t))
+			l->pr_flags |= IL_PR_AGENT;
 		l->pr_cursig = ilctl_lwp_sig(c, t, &ki);
 		if (l->pr_cursig)
 			illumos_siginfo_fill(&ki, illumos_sig_to_linux(l->pr_cursig),
@@ -677,6 +695,12 @@ static void fill_pstatus(struct task_struct *t, struct il_pstatus *p)
 		put_task_struct(lwp);
 	p->pr_flags = p->pr_lwp.pr_flags;
 	if (c) {
+		struct task_struct *ag = ilctl_agent(c);
+
+		if (ag) {
+			p->pr_agentid = lwp_id(ag);
+			put_task_struct(ag);
+		}
 		p->pr_flags |= c->flags;
 		memcpy(p->pr_sigtrace, c->sigtrace, sizeof(p->pr_sigtrace));
 		memcpy(p->pr_flttrace, c->flttrace, sizeof(p->pr_flttrace));
@@ -875,6 +899,103 @@ struct genbuf {
 };
 
 /* the contents of file @n, made now */
+/* fdinfo/N: prfdinfo_t, then pr_misc items (a path), then an empty one */
+struct il_prfdinfo {
+	s32	pr_fd;
+	u32	pr_mode;
+	u64	pr_ino;
+	s64	pr_size, pr_offset;
+	u32	pr_uid, pr_gid;
+	u32	pr_major, pr_minor, pr_rmajor, pr_rminor;
+	s32	pr_fileflags, pr_fdflags;
+	s16	pr_locktype, pr_pad;
+	s32	pr_lockpid, pr_locksysid, pr_peerpid;
+	s32	pr_filler[25];
+	char	pr_peername[16];
+} __packed __aligned(4);
+static_assert(offsetof(struct il_prfdinfo, pr_lockpid) == 68);
+static_assert(sizeof(struct il_prfdinfo) == 196);	/* pr_misc */
+
+#define IL_PR_PATHNAME	0
+#define IL_NODEV	0xffffffffU
+#define IL_F_UNLCK	3
+
+static ssize_t gen_fdinfo(struct task_struct *t, int fd, void **out)
+{
+	unsigned int want = fd;
+	struct il_prfdinfo *p;
+	struct file *f;
+	struct inode *ino;
+	char *buf, *path = NULL;
+	size_t plen = 0, len;
+	u32 *misc;
+	bool cloexec = false;
+
+	f = fget_task_next(t, &want);
+	if (!f)
+		return -ENOENT;
+	if (want != fd) {
+		fput(f);
+		return -ENOENT;
+	}
+	ino = file_inode(f);
+	buf = (char *)__get_free_page(GFP_KERNEL);
+	/* a name only where there is one (not pipes and sockets) */
+	if (buf && !(ino->i_sb->s_flags & SB_NOUSER)) {
+		path = d_path(&f->f_path, buf, PAGE_SIZE);
+		if (IS_ERR(path))
+			path = NULL;
+		else
+			plen = strlen(path) + 1;
+	}
+	len = sizeof(*p) + (path ? ALIGN(8 + plen, 4) : 0) + 8;
+	p = kzalloc(len, GFP_KERNEL);
+	if (!p) {
+		free_page((unsigned long)buf);
+		fput(f);
+		return -ENOMEM;
+	}
+	p->pr_fd = fd;
+	p->pr_mode = ino->i_mode;
+	p->pr_ino = ino->i_ino;
+	p->pr_size = i_size_read(ino);
+	p->pr_offset = (f->f_mode & FMODE_LSEEK) ? f->f_pos : -1;
+	p->pr_uid = from_kuid_munged(current_user_ns(), ino->i_uid);
+	p->pr_gid = from_kgid_munged(current_user_ns(), ino->i_gid);
+	p->pr_major = MAJOR(ino->i_sb->s_dev);
+	p->pr_minor = MINOR(ino->i_sb->s_dev);
+	if (S_ISCHR(ino->i_mode) || S_ISBLK(ino->i_mode)) {
+		p->pr_rmajor = imajor(ino);
+		p->pr_rminor = iminor(ino);
+	} else {
+		p->pr_rmajor = p->pr_rminor = IL_NODEV;
+	}
+	p->pr_fileflags = il_oflags_from_linux(f->f_flags & ~O_ACCMODE) |
+			  ((f->f_mode & FMODE_WRITE) ?
+			   ((f->f_mode & FMODE_READ) ? 2 : 1) : 0);
+	task_lock(t);
+	if (t->files) {
+		rcu_read_lock();
+		cloexec = close_on_exec(fd, t->files);
+		rcu_read_unlock();
+	}
+	task_unlock(t);
+	p->pr_fdflags = cloexec ? 1 : 0;	/* FD_CLOEXEC */
+	p->pr_locktype = IL_F_UNLCK;
+	p->pr_lockpid = -1;
+	p->pr_peerpid = -1;
+	misc = (u32 *)(p + 1);
+	if (path) {
+		misc[0] = ALIGN(8 + plen, 4);
+		misc[1] = IL_PR_PATHNAME;
+		memcpy(misc + 2, path, plen);
+	}					/* then the empty item */
+	free_page((unsigned long)buf);
+	fput(f);
+	*out = p;
+	return len;
+}
+
 static ssize_t gen_file(struct ilnode *n, void **out)
 {
 	struct task_struct *t = n->kind >= N_LWP ? node_thread(n) : node_task(n);
@@ -926,6 +1047,13 @@ static ssize_t gen_file(struct ilnode *n, void **out)
 		data = kzalloc(ILLUMOS_SIGACT_SIZE, GFP_KERNEL);
 		if (data)
 			len = illumos_fill_sigact(t, data);
+		break;
+	case N_FDINFOENT:
+		len = gen_fdinfo(t, n->n, &data);
+		if (len < 0) {
+			put_task_struct(t);
+			return len;
+		}
 		break;
 	case N_PRIV:
 		data = kzalloc(ILLUMOS_PRPRIV_SIZE, GFP_KERNEL);
@@ -1034,6 +1162,7 @@ enum {
 	PCSTOP = 1, PCDSTOP, PCWSTOP, PCTWSTOP, PCRUN, PCCSIG, PCCFAULT,
 	PCSSIG, PCKILL, PCUNKILL, PCSHOLD, PCSTRACE, PCSFAULT, PCSENTRY,
 	PCSEXIT, PCSET, PCUNSET, PCSREG, PCSFPREG, PCNICE = 21,
+	PCAGENT = 24,
 };
 
 /* may the caller control @t? (ptrace_may_access is not exported) */
@@ -1123,6 +1252,7 @@ static int ctl_argsize(long code)
 	case PCSENTRY: case PCSEXIT:
 		return 64;
 	case PCSREG:
+	case PCAGENT:
 		return 28 * 8;
 	}
 	return -1;
@@ -1150,6 +1280,10 @@ static int ctl_op(struct ctlfile *cf, long code, const void *arg)
 		only = get_pid_task(cf->tid, PIDTYPE_PID);
 		if (!only)
 			return -ENOENT;
+	} else if (code == PCSTOP || code == PCDSTOP || code == PCWSTOP ||
+		   code == PCTWSTOP || code == PCRUN) {
+		/* with an agent, the process's stop and run are the agent's */
+		only = ilctl_agent(c);
 	}
 	switch (code) {
 	case PCSTOP:
@@ -1262,6 +1396,21 @@ static int ctl_op(struct ctlfile *cf, long code, const void *arg)
 			greg_to_regs(t, arg, why == IL_PR_SYSENTRY || sysnr);
 		put_task_struct(t);
 		break;
+	case PCAGENT: {
+		struct pt_regs r;
+		const u64 *g = arg;
+
+		t = ctl_lwp(cf);
+		if (!t) {
+			err = -ENOENT;
+			break;
+		}
+		r = *task_pt_regs(t);		/* for cs, ss and the rest */
+		put_task_struct(t);
+		greg_to_ptregs(&r, g, false);
+		err = ilctl_agent_create(c, &r, g[IR_FSBASE]);
+		break;
+	}
 	default:
 		err = -EINVAL;
 	}
@@ -1631,7 +1780,8 @@ static struct dentry *fds_lookup(struct inode *dir, struct dentry *d, int kind)
 	return node_splice(dir, d, kind, n->pid, NULL, want);
 }
 
-static int fds_iterate(struct file *file, struct dir_context *ctx, bool path)
+static int fds_iterate(struct file *file, struct dir_context *ctx, bool path,
+		       unsigned int type)
 {
 	struct inode *dir = file_inode(file);
 	static const char *const extra[] = { "a.out", "cwd", "root" };
@@ -1655,7 +1805,7 @@ static int fds_iterate(struct file *file, struct dir_context *ctx, bool path)
 			break;
 		len = snprintf(name, sizeof(name), "%u", fd);
 		ctx->pos = fd + 2 + base;
-		if (!dir_emit(ctx, name, len, dir->i_ino + 16 + fd, DT_LNK))
+		if (!dir_emit(ctx, name, len, dir->i_ino + 16 + fd, type))
 			return 0;
 		ctx->pos = fd + 3 + base;
 	}
@@ -1676,12 +1826,24 @@ static struct dentry *fddir_lookup(struct inode *dir, struct dentry *d,
 
 static int pathdir_iterate(struct file *file, struct dir_context *ctx)
 {
-	return fds_iterate(file, ctx, true);
+	return fds_iterate(file, ctx, true, DT_LNK);
 }
 
 static int fddir_iterate(struct file *file, struct dir_context *ctx)
 {
-	return fds_iterate(file, ctx, false);
+	return fds_iterate(file, ctx, false, DT_LNK);
+}
+
+/* fdinfo/: a prfdinfo_t per descriptor (gen_fdinfo()) */
+static struct dentry *fdinfodir_lookup(struct inode *dir, struct dentry *d,
+				       unsigned int flags)
+{
+	return fds_lookup(dir, d, N_FDINFOENT);
+}
+
+static int fdinfodir_iterate(struct file *file, struct dir_context *ctx)
+{
+	return fds_iterate(file, ctx, false, DT_REG);
 }
 
 /*
@@ -1786,9 +1948,20 @@ static struct dentry *lwpdir_lookup(struct inode *dir, struct dentry *d,
 	struct dentry *r;
 	unsigned int id;
 
-	if (kstrtouint(d->d_name.name, 10, &id) || id > INT_MAX)
+	if (!strcmp(d->d_name.name, "agent")) {
+		struct task_struct *t = node_task(ILN(dir));
+		struct ilctl *c = t ? ilctl_find(t) : NULL;
+
+		th = c ? ilctl_agent(c) : NULL;
+		if (c)
+			ilctl_put(c);
+		if (t)
+			put_task_struct(t);
+	} else if (kstrtouint(d->d_name.name, 10, &id) || id > INT_MAX) {
 		return ERR_PTR(-ENOENT);
-	th = find_lwp(ILN(dir), id);
+	} else {
+		th = find_lwp(ILN(dir), id);
+	}
 	if (!th)
 		return ERR_PTR(-ENOENT);
 	r = node_splice(dir, d, N_LWP, ILN(dir)->pid, task_pid(th), 0);
@@ -1877,6 +2050,7 @@ DIR_OPS(root);
 DIR_OPS(pid);
 DIR_OPS(pathdir);
 DIR_OPS(fddir);
+DIR_OPS(fdinfodir);
 DIR_OPS(lwpdir);
 DIR_OPS(lwp);
 DIR_OPS(objdir);

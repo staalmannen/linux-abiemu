@@ -49,6 +49,13 @@ int illumos_sig_from_linux(int lsig)
 	return 0;
 }
 
+/*
+ * An illumos signal set as the Linux mask to apply.  SIGSEGV is never
+ * blocked: the fast trap (illumos_trap()) arrives as a SIGSEGV, and
+ * Linux makes a fault's signal fatal if it is blocked.  libc blocks
+ * nearly everything in its critical sections and many programs give
+ * handlers a full sa_mask, so a gethrtime() there would kill them.
+ */
 u64 illumos_sigset_to_linux(const u32 *set)
 {
 	u64 lset = 0;
@@ -60,7 +67,7 @@ u64 illumos_sigset_to_linux(const u32 *set)
 		if ((set[(sig - 1) / 32] & (1U << ((sig - 1) % 32))) && lsig > 0)
 			lset |= 1ULL << (lsig - 1);
 	}
-	return lset;
+	return lset & ~(1ULL << (SIGSEGV - 1));
 }
 
 void illumos_sigset_from_linux(u64 lset, u32 *set)
@@ -96,11 +103,11 @@ long illumos_sys_lwp_kill(struct abi_ctx *ctx)
 	return abi_native2(ctx, __NR_tkill, tid, sig);
 }
 
+/* LP64: no sa_resv[2] (only 32-bit programs have it), so 32 bytes */
 struct illumos_sigaction {
 	int	sa_flags;
 	u64	handler;
 	u32	sa_mask[4];
-	int	sa_resv[2];
 };
 static_assert(sizeof(struct illumos_sigaction) * 73 == ILLUMOS_SIGACT_SIZE);
 

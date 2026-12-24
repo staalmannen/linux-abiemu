@@ -142,6 +142,12 @@ struct abi_personality {
 	 * user registers, ip included) and return 1, or return 0.  With
 	 * this hook the kernel's SIGSEGV handler is always the trampoline.
 	 */
+	/*
+	 * A "syscall" at ABI_TRAMP_CALL, where the personality sent a
+	 * thread itself (to make it do something only it can, such as
+	 * clone()).  Like a system call handler.  Optional.
+	 */
+	long (*tramp_call)(struct abi_ctx *ctx);
 	int  (*trap)(struct abi_ctx *ctx, struct sigcontext *sc);
 	/*
 	 * Signals (bit lsig - 1) whose kernel handler is the trampoline
@@ -240,6 +246,7 @@ int abi_elf_interp(struct linux_binprm *bprm, const struct elfhdr *eh,
 #define ABI_TRAMP_ADDR		0x100000UL
 #define ABI_TRAMP_ENTRY		(ABI_TRAMP_ADDR + 0)
 #define ABI_TRAMP_RETURN	(ABI_TRAMP_ADDR + 4)
+#define ABI_TRAMP_CALL		(ABI_TRAMP_ADDR + 8)	/* ->tramp_call() */
 #define ABI_TRAMP_DATA		(ABI_TRAMP_ADDR + PAGE_SIZE)
 
 struct abi_sigact {

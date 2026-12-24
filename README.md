@@ -29,7 +29,7 @@ libraries (FreeBSD libthr, NetBSD libpthread) run multithreaded programs.
 illumos programs run with the system's own dynamic linker and libraries,
 and OmniOS's own commands run in a chroot of OmniOS packages: `ksh93`,
 `ps`, the process tools (`pstack`, `pmap`, `pargs`, `pcred`, `psig`,
-`ptree`, `pwdx`, ...), `truss` and `mdb`. No OpenBSD userland was available
+`ptree`, `pwdx`, `pfiles`, ...), `truss` and `mdb`. No OpenBSD userland was available
 in the development environment, so OpenBSD is only exercised by the
 freestanding test programs in `tests/rawsys`.
 
@@ -274,9 +274,10 @@ Each suite boots the kernel in QEMU with a busybox initramfs:
   libc, a process-shared objects test for FreeBSD and NetBSD, a
   robust mutex test for FreeBSD, and doors and `/proc` tests linked
   against illumos' libc and libproc (`tests/xlink`).
-* `omnios`: OmniOS's `ps`, process tools, `truss` (tracing a command,
-  counting with `-c`, following with `-f`, attaching with `-p`) and
-  `mdb -p` (stack, status, registers) on a live process.
+* `omnios`: OmniOS's `ps`, process tools (`pfiles` through the agent
+  LWP), `truss` (tracing a command, counting with `-c`, following with
+  `-f`, attaching with `-p`) and `mdb -p` (stack, status, registers) on
+  a live process.
 
 ## Status and limitations
 
@@ -325,10 +326,12 @@ Working (tested):
   trace (stop, run, system call entry and exit stops, signal and fault
   stops with clearing or replacing the signal, setting registers and
   held signals, run- and kill-on-last-close, aborting a call with
-  `PRSABORT`), `auxv`, `sigact`, `priv`, `object/`; libproc's `Pgrab`
-  (also stopping the process), `Pcreate` and `Prelease` work on it, and
-  with them OmniOS's `ps`, `pstack`, `pmap`, `pargs`, `pcred`, `pflags`,
-  `psig`, `ptree`, `pwdx`, `truss` (also `-c`, `-f` and `-p`) and `mdb -p`.
+  `PRSABORT`), the agent LWP (`PCAGENT`, `lwp/agent/`), `auxv`, `sigact`,
+  `priv`, `object/`, `fdinfo/`; libproc's `Pgrab` (also stopping the
+  process), `Pcreate`, `Pcreate_agent`, `Psyscall` and `Prelease` work on
+  it, and with them OmniOS's `ps`, `pstack`, `pmap`, `pargs`, `pcred`,
+  `pflags`, `psig`, `ptree`, `pwdx`, `pfiles`, `truss` (also `-c`, `-f`
+  and `-p`) and `mdb -p`.
   `statvfs`/`fstatvfs`, `pause`, `times` and `__sigresend` (how libc
   replays a signal it held back).
 * Plan 9: the a.out loader and `_tos`, all file system calls with
@@ -367,8 +370,9 @@ Working (tested):
 * `/proc/N/wait`, as `aux/listen1 -p` and APE's `wait4(WNOHANG)` use it.
 
 Not done yet (roughly in order of importance):
-* illumos: the `/proc` agent LWP (so `pfiles` stops with "cannot control
-  process"), stops for signals that are blocked or ignored when
+* illumos: `mdb` breakpoints in a running process (`mdb -p` with `::bp`
+  waits for a stop that never comes), `getpeerucred()` (`pfiles` shows
+  no "peer:" lines), stops for signals that are blocked or ignored when
   sent, `PCUNKILL`, single steps, watchpoints, floating
   point registers through `ctl`; `usage`, `xmap`; 32-bit programs; door
   unreferenced notifications (`DOOR_UNREF`),

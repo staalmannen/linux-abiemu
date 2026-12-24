@@ -616,9 +616,37 @@ report their generated size in `stat`, which libproc sizes its reads by.
 `Pcwd()` and `pwdx` match against the `dev=` option in `/etc/mnttab`;
 `abiemu-chroot` writes that file from `/proc/self/mountinfo`.
 
+The agent LWP is the thread a debugger makes system calls through, in
+the target's name (`pfiles` asks each descriptor's details that way;
+libproc's `Psyscall()`). `PCAGENT` (with all LWPs stopped) gives the
+agent's registers; a thread can only be created from inside the
+process, so `ilctl_agent_create()` borrows a stopped LWP: it saves that
+LWP's registers and mask, holds every signal, points its `ip` at
+`ABI_TRAMP_CALL`, a third system call slot in the core's trampoline
+page, and runs it. That system call reaches `->tramp_call`
+(`illumos_tramp_call()`), which clones the new thread with the
+`lwp_create` code and the agent's registers; `ilctl_agent_fork_child()`
+gives the child every register (not only the `lwp_create` ones). The
+post hook puts the borrowed LWP back as it was and stops it again, and
+the agent stops itself (`PR_REQUESTED`) before it reaches user mode.
+Until it exits (`lwp_exit`, from `Pdestroy_agent()`), process-level
+`PCSTOP`, `PCWSTOP` and `PCRUN` act on the agent alone, `lwp/agent/`
+names it, and `pstatus.pr_agentid` and the agent's `PR_AGENT` flag show
+it. `fdinfo/N` is a `prfdinfo_t` (mode, device, inode, size, offset,
+open flags, `FD_CLOEXEC`) with the path as a `PR_PATHNAME` item, which
+libproc's `proc_fdwalk()` and `pfiles` read.
+
+Getting `pfiles` to run also showed that illumos' LP64 `struct sigaction`
+is 32 bytes: `sa_resv[2]` exists only for 32-bit programs. The 40 bytes
+we wrote back as the old action ran over the caller's saved registers
+(`sigset()` keeps its caller's `%rbx` right after the buffer). And
+`illumos_sigset_to_linux()` leaves SIGSEGV out of every Linux mask:
+the fast trap arrives as a SIGSEGV, Linux kills for a fault whose signal
+is blocked, and libc blocks nearly everything in its critical sections.
+
 Not done: stops for signals blocked or ignored when sent (illumos stops
-when they are taken), `PRSTEP`, `PCWATCH`, `PCAGENT` (the agent LWP,
-which `pfiles` and libproc's `Psyscall()` need), `PCSFPREG`,
+when they are taken), breakpoints set by `mdb -p` in a running process
+(the stop never comes), `getpeerucred()`, `PRSTEP`, `PCWATCH`, `PCSFPREG`,
 `PCUNKILL` (accepted, no effect), `PR_FORK`; `usage`, `xmap`, `pr_ttydev`.
 
 ## Adding a personality

@@ -7,8 +7,10 @@
  * never registered with the kernel directly.  Instead:
  *
  *  - Every foreign process that installs a handler gets two pages at
- *    ABI_TRAMP_ADDR: a code page with two "syscall" instructions and a
- *    data page holding the real handler of each signal.  Living in the
+ *    ABI_TRAMP_ADDR: a code page with "syscall" instructions (signal
+ *    entry, signal return, and one a personality may send a thread to,
+ *    see ->tramp_call) and a data page holding the real handler of
+ *    each signal.  Living in the
  *    address space, the table is inherited by fork(), shared between
  *    threads and discarded by exec(), just like the kernel's own.
  *
@@ -43,6 +45,8 @@ static const u8 abi_tramp_code[] = {
 	0x0f, 0x05,		/* +0: syscall	(signal entry) */
 	0x0f, 0x0b,		/*     ud2 */
 	0x0f, 0x05,		/* +4: syscall	(signal return) */
+	0x0f, 0x0b,		/*     ud2 */
+	0x0f, 0x05,		/* +8: syscall	(personality's tramp_call) */
 	0x0f, 0x0b,		/*     ud2 */
 };
 
@@ -303,6 +307,9 @@ long abi_sig_trap(struct abi_ctx *ctx)
 	} else if (ctx->nr == ABI_TRAMP_RETURN - ABI_TRAMP_ADDR &&
 		   p->sig_return) {
 		ret = p->sig_return(ctx);
+	} else if (ctx->nr == ABI_TRAMP_CALL - ABI_TRAMP_ADDR &&
+		   p->tramp_call) {
+		ret = p->tramp_call(ctx);
 	}
 
 	if (ret < 0) {

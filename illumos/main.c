@@ -112,6 +112,8 @@ static void illumos_set_result(struct abi_ctx *ctx, long ret)
 /* forksys(): the child sees rval1 = parent pid, rval2 = 1 */
 static void illumos_fork_child(struct abi_ctx *parent, struct pt_regs *child)
 {
+	if (ilctl_agent_fork_child(parent, child))
+		return;				/* the /proc agent LWP */
 	if (parent->flags & BSD_F_THREAD) {	/* a new LWP */
 		abi_bsd_fork_child(parent, child);
 		illumos_lwp_fork_child(parent, child);
@@ -300,6 +302,7 @@ static struct abi_personality illumos_personality = {
 	.fork_task	= illumos_lwp_fork_task,
 	.fork_return	= illumos_lwp_fork_return,
 	.trap		= illumos_trap,
+	.tramp_call	= illumos_tramp_call,
 	.probe_elf	= illumos_probe_elf,
 	.exec_setup	= illumos_exec_setup,
 	.sig_deliver	= illumos_sig_deliver,

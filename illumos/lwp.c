@@ -102,6 +102,7 @@ void illumos_lwp_fork_task(struct abi_ctx *parent, struct task_struct *child)
 	if (parent->priv[2] & LWP_SUSPENDED)
 		xa_store(&il_held, task_pid_nr(child), xa_mk_value(1),
 			 GFP_ATOMIC);
+	ilctl_agent_fork_task(parent, child);
 }
 
 void illumos_lwp_fork_return(struct pt_regs *regs)
@@ -111,6 +112,7 @@ void illumos_lwp_fork_return(struct pt_regs *regs)
 	if (xa_load(&il_held, tid) &&
 	    wait_event_killable(il_held_wq, !xa_load(&il_held, tid)))
 		xa_erase(&il_held, tid);
+	ilctl_agent_fork_return();
 }
 
 static struct task_struct *il_find(u32 id)
@@ -163,6 +165,7 @@ long il_lwp_self(struct abi_ctx *ctx)
 /* lwp_exit(): this thread only */
 long il_lwp_exit(struct abi_ctx *ctx)
 {
+	ilctl_agent_exit();
 	abi_lwp_exited(task_pid_vnr(current));
 	return abi_native1(ctx, __NR_exit, 0);
 }

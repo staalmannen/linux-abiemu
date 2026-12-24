@@ -22,6 +22,7 @@ extern const unsigned int illumos_nsysent;
 #define IL_PR_STOPPED	0x01
 #define IL_PR_ISTOP	0x02
 #define IL_PR_DSTOP	0x04
+#define IL_PR_AGENT	0x80
 #define IL_PR_FORK	0x00100000
 #define IL_PR_RLC	0x00200000
 #define IL_PR_KLC	0x00400000
@@ -67,7 +68,18 @@ struct ilctl {
 	int			nwriters;	/* ctl files open for writing */
 	unsigned long		sigq;		/* bit sig-1: stop work queued */
 	unsigned long		sigdlv;		/* ... and the signal taken first */
+	/* the agent LWP (PCAGENT), see ilctl_agent_create() */
+	int			ag_state;	/* IL_AG_* */
+	pid_t			ag_tid;		/* the agent, global tid */
+	pid_t			ag_rep;		/* the LWP that clones it */
+	struct pt_regs		ag_saved;	/* the cloner's own registers */
+	struct pt_regs		ag_regs;	/* the agent's first ones */
+	unsigned long		ag_fsbase;
+	sigset_t		ag_mask;	/* the cloner's signal mask */
 };
+
+enum { IL_AG_NONE, IL_AG_CLONING, IL_AG_READY, IL_AG_FAILED };
+#define IL_F_AGENT	(ABI_F_PERS << 5)	/* the clone() is the agent's */
 
 struct ilctl *ilctl_find(struct task_struct *t);
 struct ilctl *ilctl_get(struct task_struct *t);
@@ -83,6 +95,14 @@ int ilctl_run(struct ilctl *c, struct task_struct *only, unsigned long flags);
 void ilctl_lwp_state(struct ilctl *c, struct task_struct *t, int *flags,
 		     int *why, int *what, int *sysnr);
 struct task_struct *ilctl_stopped_lwp(struct ilctl *c);
+struct task_struct *ilctl_agent(struct ilctl *c);
+int ilctl_agent_create(struct ilctl *c, const struct pt_regs *regs,
+		       unsigned long fsbase);
+long illumos_tramp_call(struct abi_ctx *ctx);
+bool ilctl_agent_fork_child(struct abi_ctx *parent, struct pt_regs *child);
+void ilctl_agent_fork_task(struct abi_ctx *parent, struct task_struct *child);
+void ilctl_agent_fork_return(void);
+void ilctl_agent_exit(void);
 int ilctl_lwp_sig(struct ilctl *c, struct task_struct *t, kernel_siginfo_t *info);
 int ilctl_set_sig(struct ilctl *c, struct task_struct *t, int isig,
 		  const kernel_siginfo_t *info);
@@ -97,7 +117,7 @@ void ilctl_last_close(struct ilctl *c);
 /* signals.c */
 int illumos_sig_to_linux(int sig);
 int illumos_sig_from_linux(int sig);
-#define ILLUMOS_SIGACT_SIZE	(73 * 40)
+#define ILLUMOS_SIGACT_SIZE	(73 * 32)
 size_t illumos_fill_sigact(struct task_struct *t, void *buf);
 void illumos_auxv(struct abi_auxv *av, unsigned long uaddr, void *arg);
 u64 illumos_sigset_to_linux(const u32 *set);
@@ -129,6 +149,7 @@ void illumos_proc_exit(void);
 bool illumos_is_proc_dev(dev_t dev);
 /* priv.c */
 long il_privsys(struct abi_ctx *ctx);
+unsigned int il_oflags_from_linux(unsigned int f);
 #define ILLUMOS_PRPRIV_SIZE	(12 + 16 * 3 + 12)
 size_t illumos_fill_prpriv(struct task_struct *t, void *buf);
 long il_zone(struct abi_ctx *ctx);

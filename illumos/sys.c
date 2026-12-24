@@ -53,7 +53,7 @@ static unsigned int il_oflags_to_linux(unsigned int f)
 	return out;
 }
 
-static unsigned int il_oflags_from_linux(unsigned int f)
+unsigned int il_oflags_from_linux(unsigned int f)
 {
 	unsigned int out = f & 3;
 	int i;

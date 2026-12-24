@@ -29,6 +29,17 @@ check "psig" "$(/usr/bin/psig $P 2>&1)" "*HUP*default*"
 check "pmap" "$(/usr/bin/pmap $P 2>&1)" "*libc.so.1*total*K*"
 check "pstack" "$(/usr/bin/pstack $P 2>&1)" "*__nanosleep*main*"
 
+# pfiles: works through the agent LWP and /proc/N/fdinfo
+/usr/bin/ksh93 -c 'exec 3</etc/passwd; sleep 60' &
+Q=$!
+sleep 0.5
+check "pfiles" "$(/usr/bin/pfiles $Q 2>&1)" "$Q:*Current rlimit: +([0-9]) file descriptors*3: S_IFREG*O_RDONLY*/etc/passwd*offset:0*"
+check "pfiles two pids" "$(/usr/bin/pfiles $P $Q 2>&1)" "$P:*$Q:*/etc/passwd*"
+check "pfiles bad pid" "$(/usr/bin/pfiles 99999 2>&1; print "exit $?")" "*cannot examine 99999*exit 1"
+check "pfiles target runs on" "$(/usr/bin/ps -o s= -p $Q 2>&1)" "*S*"
+check "pfiles no agent left" "$(/usr/bin/pflags $Q 2>&1)" "!(*AGENT*)"
+kill $Q
+
 out=$(/usr/bin/truss /usr/bin/ksh93 -c 'print traced' 2>&1)
 check "truss" "$out" "*execvex(\"/usr/bin/ksh93\"*write(1, \" t r a c e d\\\\n\", 7)*= 7*_exit(0)*"
 check "truss -c" "$(/usr/bin/truss -c /usr/bin/ksh93 -c 'print x' 2>&1)" "*sys totals:*"
