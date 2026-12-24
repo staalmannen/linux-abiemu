@@ -4,6 +4,7 @@
  */
 #include <linux/kernel.h>
 #include <linux/fs.h>
+#include <linux/fs_struct.h>
 #include <linux/file.h>
 #include <linux/fdtable.h>
 #include <linux/anon_inodes.h>
@@ -255,6 +256,28 @@ static long p9_open_trunc(struct abi_ctx *ctx, unsigned int flags,
 			   perm);
 }
 
+static long p9_open_post(struct abi_ctx *ctx, long ret);
+
+/*
+ * OEXEC opens for reading and asks for execute permission; Linux has no
+ * open that does.  APE's access(X_OK) is such an open and nothing else.
+ */
+static int p9_may_exec(const char __user *uname)
+{
+	struct inode *inode;
+	struct path path;
+	int err;
+
+	err = user_path_at(AT_FDCWD, uname, LOOKUP_FOLLOW, &path);
+	if (err)
+		return err;
+	inode = d_inode(path.dentry);
+	err = S_ISDIR(inode->i_mode) ? -EACCES :
+	      inode_permission(mnt_idmap(path.mnt), inode, MAY_EXEC);
+	path_put(&path);
+	return err;
+}
+
 /* open(char *name, int mode) */
 static long p9_sys_open(struct abi_ctx *ctx)
 {
@@ -290,6 +313,14 @@ static long p9_sys_open(struct abi_ctx *ctx)
 			return fd;
 	}
 
+	if ((ctx->args[1] & 3) == P9_OEXEC) {
+		int err = p9_may_exec((const char __user *)ctx->args[0]);
+
+		if (err)
+			return err;
+	}
+
+	ctx->post = p9_open_post;
 	if (ctx->args[1] & P9_OTRUNC)
 		return p9_open_trunc(ctx, p9_omode(ctx->args[1]) | O_LARGEFILE,
 				     0);
@@ -297,11 +328,160 @@ static long p9_sys_open(struct abi_ctx *ctx)
 			   p9_omode(ctx->args[1]) | O_LARGEFILE, 0);
 }
 
+/* Plan 9's cleanname, for an absolute name: by the text alone */
+static void p9_cleanname(char *name)
+{
+	char *r = name, *w = name, *e;
+
+	while (*r) {
+		while (*r == '/')
+			r++;
+		if (!*r)
+			break;
+		e = strchrnul(r, '/');
+		if (e - r == 2 && r[0] == '.' && r[1] == '.') {
+			while (w > name && *--w != '/')
+				;
+		} else if (e - r != 1 || r[0] != '.') {
+			*w++ = '/';
+			memmove(w, r, e - r);
+			w += e - r;
+		}
+		r = e;
+	}
+	if (w == name)
+		*w++ = '/';
+	*w = 0;
+}
+
+/*
+ * A file in a member of a union can be opened by the union's name or by
+ * its own, and fd2path says which it was.  Later only the member's path is
+ * left, so a file opened by its own name is marked, in a bit of f_flags
+ * that Linux neither uses nor lets fcntl change.
+ */
+#define P9_OWNNAME	(1U << 30)
+
+static void p9_mark_name(const char __user *uname, long fd)
+{
+	char *name, *buf, *p;
+	struct file *file;
+	struct path cwd;
+
+	if (!p9_union_any())
+		return;
+	file = fget_raw(fd);
+	if (!file)
+		return;
+	name = p9_strdup_user((unsigned long)uname, PATH_MAX);
+	buf = kmalloc(2 * PATH_MAX, GFP_KERNEL);
+	if (IS_ERR(name) || !buf)
+		goto out;
+	if (name[0] == '/') {
+		strscpy(buf, name, PATH_MAX);
+	} else {
+		/* in a directory of a member there is no telling: as before */
+		get_fs_pwd(current->fs, &cwd);
+		p = d_path(&cwd, buf + PATH_MAX, PATH_MAX);
+		if (!IS_ERR(p) && p9_union_name(&cwd, p, buf, PATH_MAX) != p)
+			p = ERR_PTR(-ENOENT);
+		path_put(&cwd);
+		if (IS_ERR(p) || strlen(p) + strlen(name) + 2 > PATH_MAX)
+			goto out;
+		snprintf(buf, PATH_MAX, "%s/%s", p, name);
+	}
+	p9_cleanname(buf);
+	p = d_path(&file->f_path, buf + PATH_MAX, PATH_MAX);
+	if (!IS_ERR(p) && !strcmp(p, buf)) {
+		spin_lock(&file->f_lock);
+		file->f_flags |= P9_OWNNAME;
+		spin_unlock(&file->f_lock);
+	}
+out:
+	if (!IS_ERR(name))
+		kfree(name);
+	kfree(buf);
+	fput(file);
+}
+
+/*
+ * ORCLOSE: the file goes when its last descriptor does, by close or by
+ * exit, whoever has it by then.  Linux has O_TMPFILE, which has no name,
+ * and nothing for this; so the file gets operations of its own, which
+ * are those it had but for release.
+ */
+struct p9_rclose {
+	struct file_operations fops;
+	const struct file_operations *orig;
+};
+
+static int p9_rclose_release(struct inode *inode, struct file *file)
+{
+	struct p9_rclose *rc = container_of(file->f_op, struct p9_rclose, fops);
+	struct dentry *dentry = file->f_path.dentry, *parent;
+	struct mnt_idmap *idmap = mnt_idmap(file->f_path.mnt);
+	struct inode *dir;
+	int err = 0;
+
+	file->f_op = rc->orig;
+	kfree(rc);
+	if (file->f_op->release)
+		err = file->f_op->release(inode, file);
+	if (!mnt_want_write(file->f_path.mnt)) {
+		parent = dget_parent(dentry);
+		dir = d_inode(parent);
+		inode_lock_nested(dir, I_MUTEX_PARENT);
+		if (dentry->d_parent == parent && !d_unhashed(dentry)) {
+			if (d_is_dir(dentry))
+				vfs_rmdir(idmap, dir, dentry);
+			else
+				vfs_unlink(idmap, dir, dentry, NULL);
+		}
+		inode_unlock(dir);
+		dput(parent);
+		mnt_drop_write(file->f_path.mnt);
+	}
+	module_put(THIS_MODULE);
+	return err;
+}
+
+static long p9_rclose(struct abi_ctx *ctx, long fd)
+{
+	struct p9_rclose *rc;
+	struct file *file;
+
+	if (fd < 0 || !(ctx->args[1] & P9_ORCLOSE))
+		return fd;
+	file = fget(fd);
+	if (!file)
+		return fd;
+	rc = kmalloc(sizeof(*rc), GFP_KERNEL);
+	if (rc) {
+		rc->orig = file->f_op;
+		rc->fops = *file->f_op;
+		rc->fops.release = p9_rclose_release;
+		__module_get(THIS_MODULE);
+		file->f_op = &rc->fops;
+	}
+	fput(file);
+	return fd;
+}
+
+static long p9_open_post(struct abi_ctx *ctx, long ret)
+{
+	p9_rclose(ctx, ret);
+	if (ret >= 0)
+		p9_mark_name((const char __user *)ctx->args[0], ret);
+	return ret;
+}
+
 /* create(char *name, int mode, ulong perm) */
 static long p9_sys_create(struct abi_ctx *ctx)
 {
 	unsigned long perm = ctx->args[2];
 	unsigned int fd;
+
+	ctx->post = p9_rclose;
 
 	/* of a file that exists, create is an open: rc's >/fd/1 */
 	if (!(perm & P9_DMDIR) &&
@@ -525,8 +705,31 @@ static long p9_sys_dup(struct abi_ctx *ctx)
 /* pipe(int fd[2]): Plan 9 pipes are bidirectional */
 static long p9_sys_pipe(struct abi_ctx *ctx)
 {
-	return abi_native4(ctx, __NR_socketpair, AF_UNIX, SOCK_STREAM, 0,
-			   ctx->args[0]);
+	struct file *f[2];
+	int fd[2], err;
+
+	fd[0] = get_unused_fd_flags(0);
+	if (fd[0] < 0)
+		return fd[0];
+	fd[1] = get_unused_fd_flags(0);
+	if (fd[1] < 0) {
+		put_unused_fd(fd[0]);
+		return fd[1];
+	}
+	err = p9_socketpair(&f[0], &f[1]);
+	if (!err && copy_to_user((void __user *)ctx->args[0], fd, sizeof(fd))) {
+		fput(f[0]);
+		fput(f[1]);
+		err = -EFAULT;
+	}
+	if (err) {
+		put_unused_fd(fd[0]);
+		put_unused_fd(fd[1]);
+		return err;
+	}
+	fd_install(fd[0], f[0]);
+	fd_install(fd[1], f[1]);
+	return 0;
 }
 
 /* fd2path(int fd, char *buf, int nbuf) */
@@ -551,7 +754,7 @@ static long p9_sys_fd2path(struct abi_ctx *ctx)
 	} else {
 		p = d_path(&file->f_path, buf, PATH_MAX);
 	}
-	if (!pipe && !IS_ERR(p))
+	if (!pipe && !IS_ERR(p) && !(file->f_flags & P9_OWNNAME))
 		p = p9_union_name(&file->f_path, p, buf, PATH_MAX);
 	fput(file);
 	if (IS_ERR(p))
@@ -859,9 +1062,12 @@ rwlock_t *p9_tasklist(void)
 	return p9_tasklist_lock;
 }
 
-static int p9_setpgid_call(pid_t pid)
+int p9_setpgid_call(pid_t pid, pid_t pgid)
 {
-	struct pt_regs r = { .di = pid, .si = pid };
+	struct pt_regs r = { .di = pid, .si = pgid };
+
+	if (!p9_setpgid)
+		p9_setpgid = p9_ksym("__x64_sys_setpgid");
 
 	return p9_setpgid ? p9_setpgid(&r) : -ENOSYS;
 }
@@ -887,7 +1093,7 @@ static void p9_orphan(struct task_struct *child)
 void p9_rfork_child(struct abi_ctx *parent, struct task_struct *child)
 {
 	if (parent->priv[4] & P9_FORK_NOTEG)
-		p9_setpgid_call(task_tgid_vnr(child));
+		p9_setpgid_call(task_tgid_vnr(child), 0);
 	if (parent->priv[4] & P9_FORK_NOWAIT)
 		p9_orphan(child);
 	p9_rgroup_set(child, parent->priv[4] & P9_FORK_REND ? p9_rgroup_new() :
@@ -937,7 +1143,7 @@ static long p9_sys_rfork(struct abi_ctx *ctx)
 				return err;
 		}
 		if (flags & RFNOTEG)
-			p9_setpgid_call(0);
+			p9_setpgid_call(0, 0);
 		if (flags & RFREND)
 			p9_rgroup_set(current, p9_rgroup_new(), GFP_KERNEL);
 		if (flags & (RFNAMEG | RFCNAMEG))
@@ -1046,8 +1252,14 @@ static long p9_await_post(struct abi_ctx *ctx, long ret)
 			else
 				msg[0] = 0;
 		} else {
-			snprintf(msg, sizeof(msg), "process %ld: %s", ret,
-				 p9_note_name(status & 0x7f, tmp, 0, 0));
+			const char *name = p9_note_name(status & 0x7f, tmp, 0, 0);
+
+			if ((status & 0x7f) == P9_SIGNOTE) {
+				strscpy(tmp, "note", sizeof(tmp));
+				p9_note_last(ret, tmp);
+				name = tmp;
+			}
+			snprintf(msg, sizeof(msg), "process %ld: %s", ret, name);
 		}
 	}
 	ut = ru.ru_utime.tv_sec * 1000 + ru.ru_utime.tv_usec / 1000;

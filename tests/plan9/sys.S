@@ -39,6 +39,15 @@ p9sys:
 
 /* note handler: RARG = ureg, 8(SP) = ureg, 16(SP) = note */
 	.weak notehandler
+	/* after noted(NSAVE): the Ureg in RBP, some of the stack ours */
+	.weak aftersave1
+	.globl aftersave
+aftersave:
+	mov %rbp, %rdi
+	and $~15, %rsp
+	call aftersave1
+	hlt
+
 	.globl notetramp
 notetramp:
 	movq	8(%rsp), %rdi

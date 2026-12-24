@@ -27,4 +27,6 @@ bind -a: one after
 dev/draw still there
 dev unchanged outside
 copied union keeps /dev/draw
+union in a union: new arch
+no such name
 done

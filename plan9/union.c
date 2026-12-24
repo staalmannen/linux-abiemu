@@ -138,6 +138,16 @@ static void union_member(struct p9union *u, int i, struct path *p)
 			path_put(p);
 		} else if (!u->under[i] && !u->srv[i] && u->name[i] &&
 			   !kern_path(u->name[i], LOOKUP_FOLLOW, p)) {
+			/*
+			 * A directory reached through one union and bound on
+			 * under that name (/sys/include/ape in a union on
+			 * /sys/include) has this union on it here.  Go down
+			 * to it, or the lookup would wait for itself.
+			 */
+			while (p->dentry != u->m[i].dentry &&
+			       (is_union_root(p) || is_union_srv(u, p)) &&
+			       follow_up(p))
+				;
 			return;
 		}
 	}
@@ -878,6 +888,11 @@ int p9_jump_link(const struct path *p)
 		return -EOPNOTSUPP;
 	}
 	return jump_link(p);
+}
+
+bool p9_union_any(void)
+{
+	return !list_empty_careful(&unions);
 }
 
 /*

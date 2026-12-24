@@ -867,13 +867,17 @@ void draw_cursor_set(const u8 *buf, size_t n)
  */
 void draw_flush(const struct rect *rp)
 {
-	struct rect r = rp ? *rp : screen_image->r, cr;
+	struct rect r, cr;
 	size_t len, map;
 	unsigned long ubuf;
 	u8 *row;
 	int y, x, bpp = fb_bpp / 8;
 
-	if (!fb_file || !current->mm || !rect_clip(&r, &screen_image->r))
+	/* no screen yet: /dev/mouse can be read before /dev/draw is opened */
+	if (!screen_image || !fb_file || !current->mm)
+		return;
+	r = rp ? *rp : screen_image->r;
+	if (!rect_clip(&r, &screen_image->r))
 		return;
 	len = rect_dx(&r) * bpp;
 	map = PAGE_ALIGN(len);

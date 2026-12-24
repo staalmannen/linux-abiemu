@@ -100,6 +100,20 @@ static const char *p9_note_pop(char *buf)
 	return buf;
 }
 
+/* the note that a process without a handler died of */
+void p9_note_last(pid_t pid, char *buf)
+{
+	struct p9noteq *q;
+
+	spin_lock(&p9_noteq_lock);
+	q = xa_load(&p9_noteqs, pid);
+	if (q && q->n > 0) {
+		strscpy(buf, q->msg[0], P9_ERRMAX);
+		q->n = 0;
+	}
+	spin_unlock(&p9_noteq_lock);
+}
+
 void p9_note_exit(void)
 {
 	struct p9noteq *q;
@@ -256,11 +270,13 @@ int p9_sig_deliver(struct abi_ctx *ctx, int lsig, unsigned long handler,
 	args[2] = msg;
 	if (copy_to_user((void __user *)nureg, &u, sizeof(u)) ||
 	    copy_to_user((void __user *)msg, note, P9_ERRMAX) ||
-	    copy_to_user((void __user *)sp, args, sizeof(args)))
+	    copy_to_user((void __user *)sp, args, sizeof(args)) ||
+	    put_user(lframe, (unsigned long __user *)(nureg + sizeof(u))) ||
+	    put_user(t->note_ureg, (unsigned long __user *)(nureg - 8)))
 		goto out;
 
-	t->note_lframe = lframe;
 	t->note_ureg = nureg;
+	t->notified = true;
 	regs->sp = sp;
 	regs->ip = handler;
 	regs->bp = nureg;		/* first argument in RARG */
@@ -272,8 +288,17 @@ out:
 
 #define P9_NCONT	0
 #define P9_NDFLT	1
+#define P9_NSAVE	2
+#define P9_NRSTR	3
 
-/* noted(int v): leave a note handler */
+/*
+ * noted(int v): leave a note handler.
+ *
+ * NSAVE goes on at the pc of the Ureg, below it on the stack, and lets the
+ * next note in; NRSTR, later, goes back to what the Ureg says.  In between
+ * others may come and go, so each Ureg has the one before it in the word
+ * below, as in the kernel, and here its Linux frame in the word above.
+ */
 long p9_sys_noted(struct abi_ctx *ctx)
 {
 	struct p9_task *t = p9_task();
@@ -281,16 +306,23 @@ long p9_sys_noted(struct abi_ctx *ctx)
 	struct sigcontext sc;
 	struct p9_ureg u;
 	char note[P9_ERRMAX];
-	unsigned long lframe;
+	unsigned long lframe, nureg, prev, arg = (u32)ctx->args[0];
+	unsigned long args[2];
 
-	if (!t || !t->note_lframe)
-		return p9_error(ctx, "not in a note handler");
-	luc = (void __user *)(t->note_lframe +
-			      offsetof(struct abi_linux_sigframe, uc));
+	if (!t || (!t->notified && arg != P9_NRSTR))
+		return p9_error(ctx, "bad arg in system call");
+	nureg = t->note_ureg;
+	if (!nureg || copy_from_user(&u, (void __user *)nureg, sizeof(u)) ||
+	    get_user(lframe, (unsigned long __user *)(nureg + sizeof(u))) ||
+	    get_user(prev, (unsigned long __user *)(nureg - 8))) {
+		p9_exitmsg_put("Suicide");
+		return abi_native1(ctx, __NR_exit_group, 1);
+	}
+	luc = (void __user *)(lframe + offsetof(struct abi_linux_sigframe, uc));
 
-	if (ctx->args[0] == P9_NDFLT) {
+	if (arg != P9_NCONT && arg != P9_NSAVE && arg != P9_NRSTR) {
 		/* the default action: die with the note as exit message */
-		if (strncpy_from_user(note, (char __user *)(t->note_ureg - 8 -
+		if (strncpy_from_user(note, (char __user *)(nureg - 8 -
 							    P9_ERRMAX),
 				      sizeof(note)) < 0)
 			strscpy(note, "note", sizeof(note));
@@ -298,20 +330,26 @@ long p9_sys_noted(struct abi_ctx *ctx)
 		p9_exitmsg_put(note);
 		return abi_native1(ctx, __NR_exit_group, 1);
 	}
-	if (ctx->args[0] != P9_NCONT)
-		return p9_error(ctx, "bad arg in system call");
 
-	if (copy_from_user(&u, (void __user *)t->note_ureg, sizeof(u)) ||
-	    copy_from_user(&sc, &luc->uc_mcontext, sizeof(sc)))
+	if (copy_from_user(&sc, &luc->uc_mcontext, sizeof(sc)))
 		return -EFAULT;
 	sc.ax = u.ax; sc.bx = u.bx; sc.cx = u.cx; sc.dx = u.dx;
 	sc.si = u.si; sc.di = u.di; sc.bp = u.bp; sc.r8 = u.r8;
 	sc.r9 = u.r9; sc.r10 = u.r10; sc.r11 = u.r11; sc.r12 = u.r12;
 	sc.r13 = u.r13; sc.r14 = u.r14; sc.r15 = u.r15;
 	sc.ip = u.pc; sc.sp = u.sp; sc.flags = u.flags;
+	if (arg == P9_NSAVE) {
+		sc.sp = nureg - 4 * 8 - P9_ERRMAX;
+		sc.bp = nureg;		/* first argument in RARG */
+		args[0] = 0;
+		args[1] = nureg;
+		if (copy_to_user((void __user *)sc.sp, args, sizeof(args)))
+			return -EFAULT;
+	} else {
+		t->note_ureg = prev;
+	}
 	if (copy_to_user(&luc->uc_mcontext, &sc, sizeof(sc)))
 		return -EFAULT;
-	lframe = t->note_lframe;
-	t->note_lframe = 0;
+	t->notified = false;
 	return abi_sigreturn(ctx, lframe);
 }

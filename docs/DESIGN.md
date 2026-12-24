@@ -133,9 +133,12 @@ program's handler, or kills it as before.
   them up, because Linux only passes an exit code. They read
   `prog pid: message`, as Plan 9's do. A process that dies of a signal
   without a note handler leaves only the signal's number, so its message
-  begins with `process pid:` and has no address.
+  begins with `process pid:` and a fault has no address.
 * `/proc` leaves out a process that has exited and not been waited for;
   Plan 9 keeps only its message.
+* A process joins a note group by writing its number to `noteid`
+  (`setpgid`; only for itself or a child, as on Linux). A note written to
+  `notepg` goes to the whole group except the writer.
 * `rfork` maps to `clone`/`unshare` (`RFNAMEG` = `CLONE_NEWNS`,
   shared fd table unless `RFFDG`). A note group is a process group:
   `RFNOTEG` calls `setpgid` inside the kernel, for a new process from the
@@ -143,6 +146,7 @@ program's handler, or kills it as before.
   `RFNOWAIT` child is handed to the namespace's init in the same hook,
   as an orphan would be; otherwise every libthread proc and rio window
   would leave a zombie behind.
+* A process has 16 MB of stack, as on 9front: `exec` raises Linux's limit.
 * `RFMEM` shares data, bss and heap but not the stack. A Linux thread
   cannot do that, so the first `RFMEM` moves the data segment and heap
   into a sparse shmem mapping at the same address, and the child is an
@@ -176,7 +180,9 @@ program's handler, or kills it as before.
   original namespace's mounts (`/dev/draw` under `/dev`) go away with it.
   `fd2path` names a file reached through a union by the union's
   directory, as Plan 9 does (rc only reads interactively from something
-  called `/dev/cons`). Creating a file or directory in a union
+  called `/dev/cons`), unless it was opened by its own name; `open` marks
+  such a file, and a relative name in a directory inside a member counts as
+  the union's. Creating a file or directory in a union
   (`atomic_open`, which Linux also calls for plain opens of names not
   yet looked up, and `mkdir`) makes it in the first member bound with
   `MCREATE` (`bind -c`), with `vfs_create`/`vfs_mkdir` there, and adds a

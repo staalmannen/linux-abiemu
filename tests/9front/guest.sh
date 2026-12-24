@@ -8,6 +8,8 @@ fail=0
 while IFS= read -r line; do
 	grep -qxF -- "$line" /tmp/out.txt || { echo "MISSING: $line"; fail=1; }
 done < /t/expected.txt
+# a session binds $home/tmp on /tmp if there is one
+T=$R/tmp; [ -d $G/tmp ] && T=$G/tmp
 # a graphical program: clock must change the screen
 (MODDIR=/mod sh /t/abiemu-chroot plan9 $R /bin/clock &) ; sleep 5
 px=$(dd if=/dev/fb0 bs=1 skip=$((5 * $(cat /sys/class/graphics/fb0/stride) + 300)) count=3 2>/dev/null | od -An -tx1 | tr -d ' ')
@@ -18,9 +20,9 @@ killall clock 2>/dev/null
 if [ -e /t/uiput ]; then
 	cp /t/uiput /bin/uiput; chmod +x /bin/uiput
 	(MODDIR=/mod sh /t/abiemu-chroot -g plan9 $R /bin/acme &) ; sleep 6
-	band() {	# rows 100..200 of the right column
+	band() {	# rows 100..500
 		s=$(cat /sys/class/graphics/fb0/stride)
-		dd if=/dev/fb0 bs=$s skip=100 count=100 2>/dev/null | md5sum
+		dd if=/dev/fb0 bs=$s skip=100 count=400 2>/dev/null | md5sum
 	}
 	before=$(band)
 	echo "m 800 300" > /dev/p9mouse; sleep 0.3
@@ -46,7 +48,7 @@ if [ -e /t/uiput ] && [ -x $R/amd64/bin/rio ]; then
 	echo "m 600 400" > /dev/p9mouse; sleep 0.3
 	uiput click 1 sleep 300 type 'echo typed into rio >/tmp/rio.txt' key enter
 	sleep 3
-	if grep -q "typed into rio" $R/tmp/rio.txt 2>/dev/null; then
+	if grep -q "typed into rio" $T/rio.txt 2>/dev/null; then
 		echo "# rio ran a command typed into its rc window"
 	else
 		echo "MISSING: rio rc window"; fail=1
@@ -58,18 +60,18 @@ if [ -e /t/uiput ] && [ -x $R/amd64/bin/rio ]; then
 	uiput press 3 sleep 200 move 300 120 sleep 300 release 3 sleep 2500 \
 		type 'echo swept >/tmp/new.txt; echo bad >/dev/wctl >[2]/tmp/wctl.txt; read -c 59 /dev/wctl >>/tmp/wctl.txt' key enter
 	sleep 2
-	if grep -q swept $R/tmp/new.txt 2>/dev/null; then
+	if grep -q swept $T/new.txt 2>/dev/null; then
 		echo "# rio made a new window from its menu"
 	else
 		echo "MISSING: rio menu New"; fail=1
 	fi
 	# rio's own error string, and a read shorter than its reply
 	sleep 1
-	if grep -q "unrecognized wctl command" $R/tmp/wctl.txt 2>/dev/null &&
-	   grep -q " current" $R/tmp/wctl.txt; then
+	if grep -q "unrecognized wctl command" $T/wctl.txt 2>/dev/null &&
+	   grep -q " current" $T/wctl.txt; then
 		echo "# rio wctl errors and short reads as on Plan 9"
 	else
-		echo "MISSING: rio wctl"; cat $R/tmp/wctl.txt; fail=1
+		echo "MISSING: rio wctl"; cat $T/wctl.txt; fail=1
 	fi
 	[ $fail = 0 ] || { echo "--- rio log"; cat /tmp/rio.log; ps -o pid,comm | grep -E "acme|rio|rc|clock"; }
 	killall rio 2>/dev/null
