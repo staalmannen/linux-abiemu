@@ -174,47 +174,99 @@ long il_so_socket(struct abi_ctx *ctx)
 	return abi_native3(ctx, __NR_socket, af, type, ctx->args[2]);
 }
 
-static long il_socketpair_post(struct abi_ctx *ctx, long ret)
+/* give an unbound AF_UNIX socket an autobind name; returns its length */
+static int il_autobind(struct socket *sock, struct sockaddr_storage *ss)
 {
-	int fds[2];
+	struct sockaddr_un a = { .sun_family = AF_UNIX };
+	int err;
 
-	if (ret)
-		return ret;
-	if (copy_from_user(fds, (void __user *)ctx->priv[0], sizeof(fds)) ||
-	    copy_to_user((void __user *)ctx->args[0], fds, sizeof(fds)))
-		return -EFAULT;
-	return 0;
+	/* a bare family is Linux's autobind (an abstract name) */
+	err = kernel_bind(sock, (struct sockaddr *)&a,
+			  offsetof(struct sockaddr_un, sun_path));
+	if (err && err != -EINVAL)	/* EINVAL: bound already */
+		return err;
+	memset(ss, 0, sizeof(*ss));
+	return kernel_getsockname(sock, (struct sockaddr *)ss);
 }
 
-/* so_socketpair(int sv[2]): connect two sockets made by the caller */
+/*
+ * so_socketpair(int sv[2]): connect the two AF_UNIX sockets libc made,
+ * as illumos does.  Datagram sockets are connected to each other in
+ * place.  For the others, sv[0] listens, sv[1] connects to it and the
+ * accepted socket is passed out as a new sv[0]; libc sees the changed
+ * descriptor and closes the listener.  So the descriptors come out as
+ * on illumos: libc's two, or the second and the next free one.
+ */
 long il_so_socketpair(struct abi_ctx *ctx)
 {
-	struct socket *sock;
-	int sv[2], af, type, proto, err;
+	struct socket *s0, *s1, *ns = NULL;
+	struct sockaddr_storage n0, n1;
+	struct file *nf;
+	int sv[2], err, l0, l1, fd;
+	unsigned int flags;
 	bool cloexec;
-	void __user *g;
 
 	if (copy_from_user(sv, (void __user *)ctx->args[0], sizeof(sv)))
 		return -EFAULT;
-	sock = sockfd_lookup(sv[0], &err);
-	if (!sock)
+	s0 = sockfd_lookup(sv[0], &err);
+	if (!s0)
 		return err;
-	af = sock->sk->sk_family;
-	type = sock->type;
-	proto = sock->sk->sk_protocol;
-	if (sock->file->f_flags & O_NONBLOCK)
-		type |= SOCK_NONBLOCK;
-	sockfd_put(sock);
+	s1 = sockfd_lookup(sv[1], &err);
+	if (!s1) {
+		sockfd_put(s0);
+		return err;
+	}
+	err = -EOPNOTSUPP;
+	if (s0->sk->sk_family != AF_UNIX || s1->sk->sk_family != AF_UNIX ||
+	    s0->type != s1->type)
+		goto out;
+	l0 = il_autobind(s0, &n0);
+	err = l0;
+	if (l0 < 0)
+		goto out;
+	if (s0->type == SOCK_DGRAM) {
+		l1 = il_autobind(s1, &n1);
+		err = l1;
+		if (l1 < 0)
+			goto out;
+		err = kernel_connect(s0, (struct sockaddr *)&n1, l1, 0);
+		if (!err)
+			err = kernel_connect(s1, (struct sockaddr *)&n0, l0, 0);
+		goto out;
+	}
+	err = kernel_listen(s0, 1);
+	if (!err)
+		err = kernel_connect(s1, (struct sockaddr *)&n0, l0, 0);
+	if (!err)
+		err = kernel_accept(s0, &ns, O_NONBLOCK);
+	if (err)
+		goto out;
+	/* the accepted socket takes sv[0]'s O_NONBLOCK and FD_CLOEXEC */
+	flags = s0->file->f_flags & O_NONBLOCK;
 	rcu_read_lock();
 	cloexec = close_on_exec(sv[0], current->files);
 	rcu_read_unlock();
-	if (cloexec)
-		type |= SOCK_CLOEXEC;
-	g = abi_gap(ctx, sizeof(sv));
-	ctx->priv[0] = (unsigned long)g;
-	ctx->post = il_socketpair_post;
-	return abi_native4(ctx, __NR_socketpair, af, type,
-			   af == AF_UNIX ? 0 : proto, (unsigned long)g);
+	fd = get_unused_fd_flags(cloexec ? O_CLOEXEC : 0);
+	if (fd < 0) {
+		sock_release(ns);
+		err = fd;
+		goto out;
+	}
+	nf = sock_alloc_file(ns, flags, NULL);	/* releases ns on failure */
+	if (IS_ERR(nf)) {
+		put_unused_fd(fd);
+		err = PTR_ERR(nf);
+		goto out;
+	}
+	fd_install(fd, nf);
+	if (put_user(fd, (int __user *)ctx->args[0])) {
+		close_fd(fd);
+		err = -EFAULT;
+	}
+out:
+	sockfd_put(s1);
+	sockfd_put(s0);
+	return err;
 }
 
 /* bind(s, name, namelen, version), connect(s, name, namelen, version) */

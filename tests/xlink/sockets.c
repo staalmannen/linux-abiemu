@@ -267,6 +267,41 @@ static void test_unix_rights(void)
 	      got >= 0 && read(got, buf, 3) == 3 && !memcmp(buf, "fd!", 3));
 }
 
+/*
+ * socketpair(): libc makes two sockets and so_socketpair connects them.
+ * Datagram ones in place; for stream ones the second stays and the
+ * first is replaced by an accepted socket in the next free descriptor
+ * (libc closes the listener), as on illumos.
+ */
+static void test_socketpair(void)
+{
+	int sv[2], dv[2], n;
+	char buf[8];
+
+	check("socketpair stream", socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+	check("stream: descriptors as on illumos (N+2, N+1)",
+	      sv[0] == sv[1] + 1);
+	n = socket(AF_UNIX, SOCK_STREAM, 0);
+	check("stream: the listener's descriptor is free again",
+	      n == sv[1] - 1);
+	close(n);
+	check("stream: data both ways",
+	      write(sv[0], "ab", 2) == 2 && read(sv[1], buf, 8) == 2 &&
+	      write(sv[1], "cd", 2) == 2 && read(sv[0], buf, 8) == 2 &&
+	      !memcmp(buf, "cd", 2));
+	close(sv[0]);
+	check("stream: EOF when the other end closes", read(sv[1], buf, 8) == 0);
+	close(sv[1]);
+	check("socketpair dgram", socketpair(AF_UNIX, SOCK_DGRAM, 0, dv) == 0);
+	check("dgram: descriptors in place (N, N+1)", dv[1] == dv[0] + 1);
+	check("dgram: data both ways",
+	      send(dv[0], "ef", 2, 0) == 2 && recv(dv[1], buf, 8, 0) == 2 &&
+	      send(dv[1], "gh", 2, 0) == 2 && recv(dv[0], buf, 8, 0) == 2 &&
+	      !memcmp(buf, "gh", 2));
+	close(dv[0]);
+	close(dv[1]);
+}
+
 /* ucred_get() and getpeerucred() (ucredsys) */
 static void test_ucred(void)
 {
@@ -312,6 +347,7 @@ int main(void)
 	test_tcp4();
 	test_udp6();
 	test_unix_rights();
+	test_socketpair();
 	test_ucred();
 	printf("RESULT sockets: %s\n", fails ? "FAIL" : "PASS");
 	return 0;

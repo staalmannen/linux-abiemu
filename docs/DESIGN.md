@@ -507,8 +507,12 @@ Sockets have their own calls (`so_socket`, `bind`, ... with a version
 argument) and nearly Linux structures: no `sa_len`, `AF_INET6` is 26 and
 `sockaddr_in6` 32 bytes, `SOCK_STREAM`/`SOCK_DGRAM` swapped, control
 messages 4-byte aligned. libsocket's `socketpair()` makes two sockets and
-asks `so_socketpair()` to connect them; a fresh Linux pair is handed back
-instead, and libsocket closes the two it made.
+asks `so_socketpair()` to connect them, and so they are, as illumos
+does: both get Linux autobind (abstract) names, datagram sockets are
+connected to each other in place, and for stream ones `sv[0]` listens,
+`sv[1]` connects and the accepted socket is passed out as a new `sv[0]`
+(the next free descriptor), whose change tells libsocket to close the
+listener. So the descriptors come out as on illumos.
 
 ## illumos doors
 
