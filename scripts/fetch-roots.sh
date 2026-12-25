@@ -14,6 +14,10 @@
 # 9front:  the amd64 root archive of https://github.com/staalmannen/nativix;
 #          /bin is made of symlinks (Linux has no union directories).
 #          FULL9=1 keeps the whole tree instead of the test subset.
+# 9front386: from the same archive, a root to build and run 386
+#          programs: the compilers (8c, 8l, 8a, mk, yacc) and the
+#          sources of libc, libbio, rc, the compiler and a few
+#          commands; tests/9front386 builds them there.  About 30 MB.
 # illumos: the 64-bit libraries of the illumos sysroot release (ld.so.1,
 #          libc, libsocket, ...); enough to run programs linked against
 #          them, no commands.  The test programs are cross-linked.
@@ -31,7 +35,7 @@ DEST=$(cd "$DEST" && pwd)
 # without a list: fetch every system in its own process
 if [ $# -le 1 ]; then
 	failed=
-	for os in freebsd netbsd 9front illumos omnios; do
+	for os in freebsd netbsd 9front 9front386 illumos omnios; do
 		sh "$0" "$DEST" $os || failed="$failed $os"
 	done
 	[ -z "$failed" ] || { echo "fetch-roots: failed:$failed" >&2; exit 1; }
@@ -138,6 +142,42 @@ if want 9front && [ ! -e "$DEST/9front/bin/rc" ]; then
 			[ -d $T/amd64/bin/$d ] && { [ -e $T/bin/$d ] || ln -s ../amd64/bin/$d $T/bin/$d; }
 		done
 	fi
+	rm -rf "$TMP"
+fi
+if want 9front386 && [ ! -e "$DEST/9front386/amd64/bin/8c" ]; then
+	echo "== 9front386 (nativix root archive: compilers and sources)"
+	TMP=$(mktemp -d)
+	git clone -q --depth 1 https://github.com/staalmannen/nativix "$TMP/nativix"
+	mkdir -p "$TMP/x"
+	tar -xJf "$TMP"/nativix/root_archive/9front_root-amd64-*.tar.xz -C "$TMP/x"
+	N=$TMP/x/9front_root
+	T=$DEST/9front386
+	mkdir -p $T/amd64/bin $T/sys/src/cmd $T/sys/lib $T/lib $T/adm \
+		 $T/bin $T/env $T/tmp $T/dev $T/net $T/mnt $T/srv $T/proc \
+		 $T/fd $T/n $T/usr/glenda
+	cp -a $N/rc $N/386 $T/
+	cp -a $N/adm/timezone $T/adm/ 2>/dev/null || true
+	mkdir -p $T/386/lib $T/386/bin
+	for b in rc ls cat echo date mkdir rm mv cp wc sed awk grep sort \
+		 test tr uniq basename cmp touch tail xd mk ar yacc \
+		 8c 8l 8a; do
+		cp $N/amd64/bin/$b $T/amd64/bin/
+	done
+	cp -a $N/sys/include $T/sys/
+	cp -a $N/sys/lib/yaccpar $N/sys/lib/yaccpars $T/sys/lib/
+	cp -a $N/lib/ucd $T/lib/
+	cp -a $N/sys/src/mkfile.proto $N/sys/src/libc $N/sys/src/libbio \
+	      $T/sys/src/
+	for f in mksyslib mkone mkmany mklib rc cc 8c 8l \
+		 cat.c echo.c ls.c wc.c; do
+		cp -a $N/sys/src/cmd/$f $T/sys/src/cmd/
+	done
+	chmod -R a+x $T/amd64/bin $T/rc/bin
+	for f in $T/amd64/bin/* $T/rc/bin/*; do
+		[ -f "$f" ] || continue
+		ln -s ..${f#$T} $T/bin/$(basename $f)
+	done
+	chmod 1777 $T/tmp
 	rm -rf "$TMP"
 fi
 if want illumos && [ ! -e "$DEST/illumos/lib/amd64/ld.so.1" ]; then

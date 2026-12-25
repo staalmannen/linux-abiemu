@@ -404,12 +404,23 @@ Working (tested):
   `text`, `segment`, `note` and the `ctl` messages `hang`, `stop`,
   `waitstop`, `startstop` and `start`.
 * `/proc/N/wait`, as `aux/listen1 -p` and APE's `wait4(WNOHANG)` use it.
+* Plan 9 386 programs (`8.out`, magic `0x01EB`) on an x86-64 kernel: they
+  run in 32-bit mode with Plan 9's 386 layout (text at 0x1000, the stack
+  under the `Tos` page below 0xF0000000) and its 386 system call
+  convention (`INT $64`, arguments on the stack, `vlong` in two words;
+  the stubs are rewritten to `int $0x80` as Glendix's were). Notes get
+  the 386 `Ureg`. Text at 0x1000 is below Linux's default
+  `vm.mmap_min_addr` (65536): lower it to 4096 (or run as root with
+  `CAP_SYS_RAWIO`). The test (`make run-9front386`) builds 9front's 386
+  `libc`, `libbio`, `rc`, `cat`, `echo`, `ls`, `wc` and the compiler with
+  9front's own `8c`/`8l` in the chroot, runs them, and checks that the
+  compiler built as a 386 program produces the same object and binary as
+  the amd64 one.
 
 Not done yet (roughly in order of importance):
 * illumos: stops for signals that are blocked or ignored when sent,
   `PCUNKILL`, watchpoints on larger areas than the debug registers cover
-  or on the kernel's accesses outside system calls, floating
-  point registers through `ctl`; `usage`, `xmap`; door
+  or on the kernel's accesses outside system calls; `usage`, `xmap`; door
   unreferenced notifications (`DOOR_UNREF`),
   setting privileges (accepted, no effect), event ports, `lwp_sema_*` and `lwp_rwlock`
   (process-shared semaphores and rwlocks), `lwp_suspend` of a running
@@ -424,9 +435,9 @@ Not done yet (roughly in order of importance):
 * Plan 9 kernel devices without a Linux counterpart here (`#¶`,
   `#l`, `#S`, `#r`, …) give "file does not exist"; a spec after the
   letter (`#S0`) is ignored; `/proc/N/wait` can only be read by process N
-  itself; `fpregs` shows `MXCSRMASK` as 0 (Linux does not keep it); Plan 9
-  i386 binaries
-  (`int $64`, as in Glendix's samples).
+  itself; `fpregs` shows `MXCSRMASK` as 0 (Linux does not keep it).
+* Plan 9 386 programs: `/proc/N/regs`, `fpregs` and acid are amd64
+  only; `segattach` and the 9P mount calls are untested.
 * Plan 9: the user set by `/dev/capuse` is only the Plan 9 name (the
   Linux uid stays the same); TLS has no SSLv3 and no RC4 or 3DES; `/net/cs` reads only
   `/lib/ndb/local`; mothra (the browser in the default plumbing rules)
@@ -437,7 +448,60 @@ Not done yet (roughly in order of importance):
   are untested (the test VM's CPU has AVX only); a 32-bit controller's
   `PCSXREG` is untested.
 * `/dev/draw`: arcs; line end styles.
-* Other architectures; 32-bit binaries of the other personalities.
+* 32-bit (i386) binaries of the BSD personalities.
+* Other architectures (see "Architectures" below).
+
+## Architectures
+
+Everything so far runs on x86-64, with 32-bit x86 programs of illumos
+and Plan 9 on the same kernel. The plan for other architectures, in
+this order:
+
+1. **386** (32-bit x86 on an x86-64 kernel): illumos and Plan 9 done;
+   the BSDs next (their i386 ABI is close to Linux's, with arguments on
+   the stack as for Plan 9).
+2. **arm64**: FreeBSD, NetBSD and OpenBSD have arm64 releases, and
+   9front's `7c`/`7l` build arm64 Plan 9 programs inside the amd64 9front
+   chroot (kencc is a cross compiler). illumos has an unofficial arm64
+   port only.
+3. **arm** (32-bit): on an arm kernel, or on arm64 where the CPU still
+   runs AArch32 code (`5c`/`5l` for Plan 9).
+4. **mips64**, then **mips** (9front has `vc`/`vl` for 32-bit mips, and
+   no mips64 compiler).
+5. **sparc64**: illumos/OpenSolaris and, for older programs, Solaris
+   itself, whose system calls and ELF files are close to illumos' (and
+   the 32-bit sparc programs of the same systems; Linux had a Solaris
+   layer for sparc until 2.6.25). 9front's `kc`/`kl` build sparc Plan 9
+   programs. Other old
+   Unix systems become possible where Linux still runs on their
+   hardware: HP-UX on PA-RISC (Linux once had an HP-UX layer there, in
+   `arch/parisc/hpux`, removed in 4.14) and AIX on POWER (XCOFF
+   binaries whose system calls are imported from the kernel by name).
+6. **power64**, **power** (`9c`/`9l` and `qc`/`ql` for Plan 9).
+7. **risc-v** (FreeBSD, NetBSD and OpenBSD have riscv64 releases; 9front
+   has no risc-v compiler).
+
+What a port needs:
+* The system call interception (tracepoints on `sys_enter`/`sys_exit`)
+  works on every architecture that has them, which includes all of the
+  above. The core reads and sets x86 registers directly in a few places
+  (`core/syscall.c`, `core/signal.c`); these move to the generic
+  `asm/syscall.h` helpers or to small per-architecture headers.
+* How a foreign call reaches the kernel differs: FreeBSD and NetBSD on
+  arm64 use `svc #0` with the number in `x8`, as Linux does; Plan 9 puts
+  the number in `R0` and the arguments on the stack; Solaris on sparc
+  uses trap numbers that Linux no longer routes to its system calls, so
+  they must be rewritten as `INT $64` is for Plan 9 386.
+* Each personality's signal frames, `ucontext` and register files
+  (illumos `/proc`, Plan 9's `Ureg`, `/proc/N/regs`) are per
+  architecture; most of the 13 000 lines of the illumos module and the
+  Plan 9 module are not.
+* Loaders: the ELF brand of each system on that architecture, and the
+  Plan 9 a.out magic and layout of each (`a.out.h`; the 64-bit ones have
+  `HDR_MAGIC` and a 64-bit entry after the header, as amd64 does).
+* Tests: the suite runs in `qemu-system-x86_64`; other architectures use
+  QEMU's system emulation for that architecture with a distribution
+  kernel, and the foreign roots of that architecture.
 
 ## History and references
 

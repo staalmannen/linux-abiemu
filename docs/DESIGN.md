@@ -403,6 +403,42 @@ so the Linux console does not see them; the pointer events of a grabbed
 device (a wireless receiver or laptop that is both) are handed on to the
 mouse.
 
+### Plan 9 386 programs
+
+`p9_load_binary()` also takes 386 a.outs (`I_MAGIC`, 0x01EB) when the
+kernel has `CONFIG_IA32_EMULATION`. The layout is 8l's: a 32-byte header,
+text at `0x1000` with the header in its first bytes, data on the next
+page, the entry in the header's fifth word. `set_personality_ia32()`
+makes the task a 32-bit one (`TIF_ADDR32`, `TS_COMPAT`), and after
+`start_thread()` the code and stack segments are set to `__USER32_CS`
+and `__USER_DS`, as Linux's own `compat_start_thread()` does (it is not
+exported). The stack ends under the `Tos` page at `0xeffff000`, below
+the kernel at `0xf0000000` as on Plan 9: libc's `sprint()` passes a
+65536-byte buffer to `vsnprint()`, and with Linux's ia32 stack top near
+4 GB, `buf + 65536` would wrap around. The `Tos` page is mapped after
+`setup_arg_pages()`, which refuses to move the stack past another
+mapping. The 386 `Tos` is 56 bytes (`pid` at 48).
+
+A 386 system call is `MOVL $n, AX; INT $64` (`b8 nn 00 00 00 cd 40`).
+Vector 64 has no Linux gate, so the loader rewrites the `cd 40` of each
+such stub in the text to `cd 80` before the program runs, as Glendix
+did. The call then arrives as an i386 Linux system call: `orig_ax` is the
+Plan 9 number, and `p9_decode()` takes the arguments from the stack, one
+32-bit word each above the return address, two for a `vlong`. The
+handlers are the 64-bit ones (`sysent32` is the same table). Where they
+call Linux, `abi_native()` maps the number to the i386 one; calls with a
+different i386 shape are named directly: `seek` uses `_llseek` (the
+offset in halves, the result through a pointer), `pread`/`pwrite` the
+i386 `pread64`/`pwrite64`, `sleep` `clock_nanosleep_time64`, and
+`await` and `alarm` read the 32-bit `rusage` and `itimerval`.
+
+Notes take the Linux ia32 frame (`pretcode`, `sig`, `pinfo`, `puc`) and
+build the 386 `Ureg` (19 words: `di si bp nsp bx dx cx ax gs fs es ds
+trap ecode pc cs flags sp ss`) under it, with the note text and the
+handler's arguments `(0, Ureg*, note)` on the stack, as 9front's
+`pc/trap.c` `notify()` does. `noted()` copies the `Ureg` back into the
+frame's `sigcontext` and returns through it.
+
 ## BSD sockets and threads
 
 The three BSDs share the 4.4BSD socket call numbers, so `bsd/socket.c`

@@ -7,6 +7,10 @@
 #include "syscall_nr.h"
 
 #define P9_ERRMAX	128
+
+/* a Linux call by name, or for a 386 program the i386 call numbered n32 */
+#define P9_NR(name, n32) \
+	(abi_user32(ctx->regs) ? ABI_NR_I386 + (n32) : __NR_##name)
 #define P9_UTZERO	0x200000UL
 #define P9_USTKSIZE	(16UL << 20)	/* the stack of a process */
 #define P9_S_MAGIC	0x8a97		/* amd64, with HDR_MAGIC */
@@ -17,6 +21,30 @@
 #define P9_TOS_SIZE	72
 #define P9_TOS		(P9_TOS_PAGE + PAGE_SIZE - P9_TOS_SIZE)
 #define P9_TOS_PID	64		/* offsetof(Tos, pid) */
+
+/*
+ * 386 binaries (8l): text at 4096 + the 32 byte header, data on the next
+ * page, the entry point a 32-bit word.  They run as 32-bit (compat)
+ * processes; their Tos, with 4 byte pointers, is on a page of its own.
+ */
+#define P9_I_MAGIC	0x01eb		/* 386 */
+#define P9_UTZERO386	0x1000UL
+#define P9_HDRSZ386	32
+#define P9_TOS386_PAGE	0xeffff000UL
+#define P9_TOS386_SIZE	56
+#define P9_TOS386	(P9_TOS386_PAGE + PAGE_SIZE - P9_TOS386_SIZE)
+#define P9_TOS386_PID	48
+
+/* the Tos and its pid of the current program, by model */
+static inline unsigned long p9_tos(struct pt_regs *regs)
+{
+	return abi_user32(regs) ? P9_TOS386 : P9_TOS;
+}
+
+static inline unsigned long p9_tos_pid(struct pt_regs *regs)
+{
+	return abi_user32(regs) ? P9_TOS386 + P9_TOS386_PID : P9_TOS + P9_TOS_PID;
+}
 
 /* open modes */
 #define P9_OREAD	0

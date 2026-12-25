@@ -225,6 +225,66 @@ long p9_sys_notify(struct abi_ctx *ctx)
 	return abi_sigaction(ctx, p9_note_sigs[t->notify_idx], &act, false);
 }
 
+/*
+ * A 386 program's notes: the same, with its 19 word Ureg (ureg.h) and
+ * 4 byte words, from the Linux ia32 frame (pretcode, sig, pinfo, puc;
+ * the ucontext's sigcontext is at puc + 20).  The handler gets
+ * (0, Ureg *, note) on the stack, as 9front's pc/trap.c notify() does.
+ */
+enum { U386_DI, U386_SI, U386_BP, U386_NSP, U386_BX, U386_DX, U386_CX,
+       U386_AX, U386_GS, U386_FS, U386_ES, U386_DS, U386_TRAP, U386_ECODE,
+       U386_PC, U386_CS, U386_FLAGS, U386_SP, U386_SS, U386_N };
+#define U386_SIZE	(U386_N * 4)
+#define UC32_MCONTEXT	20
+
+static int p9_sig_deliver386(struct abi_ctx *ctx, int lsig,
+			     unsigned long handler, unsigned long lframe)
+{
+	struct p9_task *t = p9_task();
+	struct pt_regs *regs = ctx->regs;
+	struct abi_linux_sigframe32 f;
+	struct abi_sigcontext32 sc;
+	char note[P9_ERRMAX], buf[P9_ERRMAX];
+	u32 u[U386_N], args[3], addr = 0;
+	unsigned long sp, nureg, msg;
+
+	if (!t)
+		return -ENOMEM;
+	if (copy_from_user(&f, (void __user *)lframe, sizeof(f)) ||
+	    copy_from_user(&sc, (void __user *)(unsigned long)f.puc +
+			   UC32_MCONTEXT, sizeof(sc)))
+		return -EFAULT;
+	get_user(addr, (u32 __user *)((unsigned long)f.pinfo + 12));
+	u[U386_DI] = sc.di; u[U386_SI] = sc.si; u[U386_BP] = sc.bp;
+	u[U386_NSP] = sc.sp; u[U386_BX] = sc.bx; u[U386_DX] = sc.dx;
+	u[U386_CX] = sc.cx; u[U386_AX] = sc.ax; u[U386_GS] = sc.gs;
+	u[U386_FS] = sc.fs; u[U386_ES] = sc.es; u[U386_DS] = sc.ds;
+	u[U386_TRAP] = sc.trapno; u[U386_ECODE] = sc.err; u[U386_PC] = sc.ip;
+	u[U386_CS] = sc.cs; u[U386_FLAGS] = sc.flags; u[U386_SP] = sc.sp;
+	u[U386_SS] = sc.ss;
+	strscpy(note, p9_note_name(lsig, buf, addr, sc.ip), sizeof(note));
+
+	sp = (lframe - 256 - U386_SIZE) & ~15UL;
+	nureg = sp;
+	sp -= 4 + P9_ERRMAX;
+	msg = sp;
+	sp -= 3 * 4;
+	args[0] = 0;
+	args[1] = nureg;
+	args[2] = msg;
+	if (copy_to_user((void __user *)nureg, u, sizeof(u)) ||
+	    copy_to_user((void __user *)msg, note, P9_ERRMAX) ||
+	    copy_to_user((void __user *)sp, args, sizeof(args)) ||
+	    put_user((u32)lframe, (u32 __user *)(nureg + U386_SIZE)) ||
+	    put_user((u32)t->note_ureg, (u32 __user *)(nureg - 4)))
+		return -EFAULT;
+	t->note_ureg = nureg;
+	t->notified = true;
+	regs->sp = sp;
+	regs->ip = handler;
+	return 0;
+}
+
 int p9_sig_deliver(struct abi_ctx *ctx, int lsig, unsigned long handler,
 		   unsigned long lframe)
 {
@@ -239,8 +299,11 @@ int p9_sig_deliver(struct abi_ctx *ctx, int lsig, unsigned long handler,
 	long ret;
 
 	/* a breakpoint: for the debugger, or with no handler the default */
-	if (lsig == SIGTRAP && p9_dbg_trap(ctx, handler, lframe, &ret))
+	if (lsig == SIGTRAP && !abi_user32(regs) &&
+	    p9_dbg_trap(ctx, handler, lframe, &ret))
 		return ret;
+	if (abi_user32(regs))
+		return p9_sig_deliver386(ctx, lsig, handler, lframe);
 	if (!t)
 		return -ENOMEM;
 	lf = kmalloc(sizeof(*lf), GFP_KERNEL);
@@ -299,6 +362,56 @@ out:
  * others may come and go, so each Ureg has the one before it in the word
  * below, as in the kernel, and here its Linux frame in the word above.
  */
+/* noted() of a 386 program: as below, with its Ureg and ia32 frame */
+static long p9_noted386(struct abi_ctx *ctx, struct p9_task *t,
+			unsigned long arg)
+{
+	struct abi_linux_sigframe32 f;
+	struct abi_sigcontext32 sc;
+	char note[P9_ERRMAX];
+	u32 u[U386_N], lframe, prev, args[2];
+	unsigned long nureg = t->note_ureg, uc;
+
+	if (!nureg || copy_from_user(u, (void __user *)nureg, sizeof(u)) ||
+	    get_user(lframe, (u32 __user *)(nureg + U386_SIZE)) ||
+	    get_user(prev, (u32 __user *)(nureg - 4)) ||
+	    copy_from_user(&f, (void __user *)(unsigned long)lframe,
+			   sizeof(f))) {
+		p9_exitmsg_put("Suicide");
+		return abi_native1(ctx, __NR_exit_group, 1);
+	}
+	if (arg != P9_NCONT && arg != P9_NSAVE && arg != P9_NRSTR) {
+		if (strncpy_from_user(note, (char __user *)(nureg - 4 -
+							    P9_ERRMAX),
+				      sizeof(note)) < 0)
+			strscpy(note, "note", sizeof(note));
+		note[P9_ERRMAX - 1] = 0;
+		p9_exitmsg_put(note);
+		return abi_native1(ctx, __NR_exit_group, 1);
+	}
+	uc = (unsigned long)f.puc + UC32_MCONTEXT;
+	if (copy_from_user(&sc, (void __user *)uc, sizeof(sc)))
+		return -EFAULT;
+	sc.di = u[U386_DI]; sc.si = u[U386_SI]; sc.bp = u[U386_BP];
+	sc.bx = u[U386_BX]; sc.dx = u[U386_DX]; sc.cx = u[U386_CX];
+	sc.ax = u[U386_AX]; sc.ip = u[U386_PC]; sc.sp = u[U386_SP];
+	sc.flags = u[U386_FLAGS];
+	if (arg == P9_NSAVE) {
+		sc.sp = nureg - 4 * 4 - P9_ERRMAX;
+		args[0] = 0;
+		args[1] = nureg;
+		if (copy_to_user((void __user *)(unsigned long)sc.sp, args,
+				 sizeof(args)))
+			return -EFAULT;
+	} else {
+		t->note_ureg = prev;
+	}
+	if (copy_to_user((void __user *)uc, &sc, sizeof(sc)))
+		return -EFAULT;
+	t->notified = false;
+	return abi_sigreturn(ctx, lframe);
+}
+
 long p9_sys_noted(struct abi_ctx *ctx)
 {
 	struct p9_task *t = p9_task();
@@ -311,6 +424,8 @@ long p9_sys_noted(struct abi_ctx *ctx)
 
 	if (!t || (!t->notified && arg != P9_NRSTR))
 		return p9_error(ctx, "bad arg in system call");
+	if (abi_user32(ctx->regs))
+		return p9_noted386(ctx, t, arg);
 	nureg = t->note_ureg;
 	if (!nureg || copy_from_user(&u, (void __user *)nureg, sizeof(u)) ||
 	    get_user(lframe, (unsigned long __user *)(nureg + sizeof(u))) ||

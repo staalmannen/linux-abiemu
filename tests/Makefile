@@ -10,7 +10,7 @@ export KVER
 
 SUITES = freebsd netbsd
 
-run: run-rawsys run-plan9 run-9front run-bsdnet run-threads run-omnios $(SUITES:%=run-%)
+run: run-rawsys run-plan9 run-9front run-9front386 run-bsdnet run-threads run-omnios $(SUITES:%=run-%)
 
 # Freestanding raw system call programs, one per OS; no roots needed.
 run-rawsys:
@@ -37,6 +37,14 @@ run-9front:
 			9front/expected.txt ../scripts/abiemu-chroot tools/uiput tools/peek tools/ptyrun | \
 			grep -a -E '^(RESULT|MISSING|\[)'; \
 	else echo "RESULT 9front: SKIP (no roots/9front)"; fi
+
+# 386 Plan 9 programs, built in the guest by 9front's compilers
+run-9front386:
+	@if [ -x roots/9front386/amd64/bin/8c ]; then \
+		./run-qemu.sh -t 1800 -r 9front386=roots/9front386 9front386/guest.sh \
+			9front386/build.rc 9front386/t386.c ../scripts/abiemu-chroot | \
+			grep -a -E '^(RESULT|not ok|\[)'; \
+	else echo "RESULT 9front386: SKIP (no roots/9front386)"; fi
 
 # OmniOS's own process tools (ptools, truss, mdb) on illumos /proc
 run-omnios:
@@ -68,4 +76,4 @@ run-threads:
 			grep -a -E '^(RESULT|counter|\[)'; \
 	else echo "RESULT threads: SKIP (needs roots/freebsd, netbsd or illumos)"; fi
 
-.PHONY: run run-rawsys run-plan9 run-9front run-bsdnet run-threads run-omnios
+.PHONY: run run-rawsys run-plan9 run-9front run-9front386 run-bsdnet run-threads run-omnios

@@ -292,7 +292,7 @@ static long p9_sys_open(struct abi_ctx *ctx)
 	len = strncpy_from_user(name, (const char __user *)ctx->args[0],
 				sizeof(name));
 	if (p9_fd_name((const char __user *)ctx->args[0], &fd))
-		return abi_native3(ctx, __NR_fcntl, fd,
+		return abi_native3(ctx, P9_NR(fcntl, 55), fd,
 				   (ctx->args[1] & P9_OCEXEC) ? F_DUPFD_CLOEXEC :
 								F_DUPFD, 0);
 	if (p9_fdctl_name((const char __user *)ctx->args[0], &fd))
@@ -486,7 +486,7 @@ static long p9_sys_create(struct abi_ctx *ctx)
 	/* of a file that exists, create is an open: rc's >/fd/1 */
 	if (!(perm & P9_DMDIR) &&
 	    p9_fd_name((const char __user *)ctx->args[0], &fd))
-		return abi_native3(ctx, __NR_fcntl, fd,
+		return abi_native3(ctx, P9_NR(fcntl, 55), fd,
 				   (ctx->args[1] & P9_OCEXEC) ? F_DUPFD_CLOEXEC :
 								F_DUPFD, 0);
 
@@ -632,6 +632,10 @@ static long p9_sys_pread(struct abi_ctx *ctx)
 	if ((long)ctx->args[3] == -1 || p9_noseek(ctx->args[0], FMODE_PREAD))
 		return abi_native3(ctx, __NR_read, ctx->args[0], ctx->args[1],
 				   ctx->args[2]);
+	if (abi_user32(ctx->regs))	/* i386 pread64: the offset in halves */
+		return abi_native5(ctx, ABI_NR_I386 + 180, ctx->args[0],
+				   ctx->args[1], ctx->args[2], (u32)ctx->args[3],
+				   ctx->args[3] >> 32);
 	return abi_native4(ctx, __NR_pread64, ctx->args[0], ctx->args[1],
 			   ctx->args[2], ctx->args[3]);
 }
@@ -654,6 +658,10 @@ static long p9_sys_pwrite(struct abi_ctx *ctx)
 	if ((long)ctx->args[3] == -1 || p9_noseek(ctx->args[0], FMODE_PWRITE))
 		return abi_native3(ctx, __NR_write, ctx->args[0], ctx->args[1],
 				   ctx->args[2]);
+	if (abi_user32(ctx->regs))
+		return abi_native5(ctx, ABI_NR_I386 + 181, ctx->args[0],
+				   ctx->args[1], ctx->args[2], (u32)ctx->args[3],
+				   ctx->args[3] >> 32);
 	return abi_native4(ctx, __NR_pwrite64, ctx->args[0], ctx->args[1],
 			   ctx->args[2], ctx->args[3]);
 }
@@ -673,9 +681,14 @@ static long p9_sys_old_write(struct abi_ctx *ctx)
 /* seek(vlong *ret, int fd, vlong n, int type) */
 static long p9_seek_post(struct abi_ctx *ctx, long ret)
 {
+	s64 off = ret;
+
 	if (abi_is_error(ret))
 		return ret;
-	return put_user(ret, (s64 __user *)ctx->args[0]) ? -EFAULT : 0;
+	/* i386 _llseek left the offset in the gap */
+	if (ctx->priv[0] && get_user(off, (s64 __user *)ctx->priv[0]))
+		return -EFAULT;
+	return put_user(off, (s64 __user *)ctx->args[0]) ? -EFAULT : 0;
 }
 
 static long p9_sys_seek(struct abi_ctx *ctx)
@@ -690,6 +703,15 @@ static long p9_sys_seek(struct abi_ctx *ctx)
 			return p9_error(ctx, "seek on a directory");
 	}
 	ctx->post = p9_seek_post;
+	ctx->priv[0] = 0;
+	if (abi_user32(ctx->regs)) {	/* _llseek(fd, hi, lo, &res, whence) */
+		void __user *g = abi_gap(ctx, sizeof(s64));
+
+		ctx->priv[0] = (unsigned long)g;
+		return abi_native5(ctx, ABI_NR_I386 + 140, ctx->args[1],
+				   ctx->args[2] >> 32, (u32)ctx->args[2],
+				   (unsigned long)g, ctx->args[3]);
+	}
 	return abi_native3(ctx, __NR_lseek, ctx->args[1], ctx->args[2],
 			   ctx->args[3]);
 }
@@ -1242,6 +1264,15 @@ static long p9_await_post(struct abi_ctx *ctx, long ret)
 	if (get_user(status, (int __user *)ctx->priv[0]) ||
 	    copy_from_user(&ru, (void __user *)ctx->priv[1], sizeof(ru)))
 		return -EFAULT;
+	if (abi_user32(ctx->regs)) {	/* compat rusage: 32-bit timevals */
+		s32 *tv = (s32 *)&ru;
+		s32 us = tv[0], uu = tv[1], ss = tv[2], su = tv[3];
+
+		ru.ru_utime.tv_sec = us;
+		ru.ru_utime.tv_usec = uu;
+		ru.ru_stime.tv_sec = ss;
+		ru.ru_stime.tv_usec = su;
+	}
 
 	if (!p9_exitmsg_take(ret, msg)) {
 		if ((status & 0x7f) == 0) {
@@ -1334,6 +1365,9 @@ static long p9_sys_sleep(struct abi_ctx *ctx)
 	if (copy_to_user(g, &ts, sizeof(ts)))
 		return -EFAULT;
 	ctx->flags |= ABI_F_NORESTART;
+	if (abi_user32(ctx->regs))	/* clock_nanosleep_time64 */
+		return abi_native4(ctx, ABI_NR_I386 + 407, CLOCK_MONOTONIC, 0,
+				   (unsigned long)g, 0);
 	return abi_native2(ctx, __NR_nanosleep, (unsigned long)g, 0);
 }
 
@@ -1344,6 +1378,13 @@ static long p9_alarm_post(struct abi_ctx *ctx, long ret)
 
 	if (ret)
 		return ret;
+	if (abi_user32(ctx->regs)) {	/* compat itimerval: 4 x s32 */
+		s32 o[4];
+
+		if (copy_from_user(o, (void __user *)ctx->priv[0], sizeof(o)))
+			return -EFAULT;
+		return (long)o[2] * 1000 + o[3] / 1000;
+	}
 	if (copy_from_user(&old, (void __user *)ctx->priv[0], sizeof(old)))
 		return -EFAULT;
 	return old.it_value.tv_sec * 1000 + old.it_value.tv_usec / 1000;
@@ -1358,8 +1399,14 @@ static long p9_sys_alarm(struct abi_ctx *ctx)
 	it.it_value.tv_usec = (ms % 1000) * 1000;
 	g = abi_gap(ctx, sizeof(it));
 	gold = abi_gap(ctx, sizeof(it));
-	if (copy_to_user(g, &it, sizeof(it)))
+	if (abi_user32(ctx->regs)) {	/* compat itimerval: 4 x s32 */
+		s32 n[4] = { 0, 0, ms / 1000, (ms % 1000) * 1000 };
+
+		if (copy_to_user(g, n, sizeof(n)))
+			return -EFAULT;
+	} else if (copy_to_user(g, &it, sizeof(it))) {
 		return -EFAULT;
+	}
 	ctx->priv[0] = (unsigned long)gold;
 	ctx->post = p9_alarm_post;
 	return abi_native3(ctx, __NR_setitimer, ITIMER_REAL, (unsigned long)g,

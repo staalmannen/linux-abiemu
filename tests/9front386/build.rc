@@ -1,0 +1,55 @@
+#!/bin/rc
+# Runs in the 9front386 root: build 386 libraries and programs with
+# 9front's own compilers (amd64 binaries, cross-compiling), run them,
+# then build the compiler as a 386 program and check that it makes
+# the same object and binary.  Lines starting "ok"/"not ok" are checked.
+objtype=386
+fn step { if(! eval $*) echo not ok $1 }
+cd /sys/src/libc && step mk install >/dev/null >[2=1]
+cd /sys/src/libbio && step mk install >/dev/null >[2=1]
+cd /sys/src/cmd/rc && step mk install >/dev/null >[2=1]
+cd /sys/src/cmd
+for(c in cat echo ls wc){
+	if(8c $c.c >/dev/null && 8l -o /386/bin/$c $c.8) echo ok build $c
+	if not echo not ok build $c
+}
+cd /usr/glenda
+8c t386.c && 8l -o t386 t386.8 && ./t386 a b
+
+# the 386 rc running a script with 386 commands
+cat > s.rc <<'XEOF'
+x=(a b c)
+echo $#x words: $x
+fn f { echo in f $* }
+f 1 2
+for(i in 1 2 3) echo -n $i
+echo
+echo piped | /386/bin/cat
+/386/bin/echo hello there | /386/bin/wc -w
+/386/bin/wc s.rc
+/386/bin/ls -d /usr/glenda
+if(~ $x(2) b) echo match
+XEOF
+/386/bin/rc s.rc > s.out
+fn has { if(grep -s $2 s.out) echo ok $1; if not echo not ok $1 }
+has 'rc386 lists' '^3 words: a b c$'
+has 'rc386 functions' '^in f 1 2$'
+has 'rc386 loop' '^123$'
+has 'cat386 in a pipe' '^piped$'
+has 'wc386 counts words' '^ *2$'
+has 'wc386 counts a file' '^ *11 +[0-9]+ +[0-9]+ s.rc$'
+has 'ls386' '^/usr/glenda$'
+has 'rc386 pattern match' '^match$'
+
+# the compiler as a 386 program
+cd /sys/src/cmd/cc && step mk install >/dev/null >[2=1]
+cd /sys/src/cmd/8c && mk 8.out >/dev/null >[2=1] && cp 8.out /386/bin/8c
+cd /sys/src/cmd/8l && mk 8.out >/dev/null >[2=1] && cp 8.out /386/bin/8l
+mkdir -p /usr/glenda/o && cd /usr/glenda/o
+8c ../t386.c && 8l -o t t386.8 && mv t386.8 ../a.8 && mv t ../a.out
+if(/386/bin/8c ../t386.c && /386/bin/8l -o t t386.8) echo ok 386 compiler runs
+if not echo not ok 386 compiler runs
+if(cmp -s ../a.8 t386.8) echo ok 386 compiler: same object
+if not echo not ok 386 compiler: same object
+if(cmp -s ../a.out t) echo ok 386 compiler: same binary
+if not echo not ok 386 compiler: same binary

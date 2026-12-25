@@ -25,6 +25,8 @@
 #include <linux/sched/task_stack.h>
 #include <linux/sched/mm.h>
 #include <asm/processor.h>
+#include <asm/elf.h>
+#include <asm/segment.h>
 
 #include "plan9.h"
 
@@ -208,12 +210,58 @@ static const char *const p9_argtypes[] = {
 	[PLAN9_SYS_pwrite] = "ipiv",	[PLAN9_SYS_tsemacquire] = "pu",
 };
 
+/*
+ * A 386 call (int $64, rewritten): the number in AX, the arguments in
+ * 4 byte slots above the return address, a vlong in two (va_arg, as the
+ * Plan 9 kernel reads them).
+ */
+static int p9_decode386(struct abi_ctx *ctx, const char *types)
+{
+	u32 __user *ap = (u32 __user *)(ctx->regs->sp + 4);
+	int i, slot = 0;
+
+	for (i = 0; i < 6; i++) {
+		char ty = types && i < strlen(types) ? types[i] : 0;
+		u32 lo = 0, hi = 0;
+
+		if (get_user(lo, ap + slot))
+			lo = 0;
+		slot++;
+		if (ty == 'v') {
+			if (get_user(hi, ap + slot))
+				hi = 0;
+			slot++;
+			ctx->args[i] = ((u64)hi << 32) | lo;
+		} else if (ty == 'i') {
+			ctx->args[i] = (long)(s32)lo;
+		} else {
+			ctx->args[i] = lo;
+		}
+		if (ty == 'n') {
+			long err = p9_devpath(ctx, i);
+
+			if (err)
+				return err;
+		}
+	}
+	return 0;
+}
+
 static int p9_decode(struct abi_ctx *ctx)
 {
 	unsigned long __user *ap = (unsigned long __user *)(ctx->regs->sp + 8);
 	const char *types = NULL;
 	int i;
 
+	if (abi_user32(ctx->regs)) {
+		ctx->nr = (u32)ctx->regs->orig_ax;
+		p9_errsave_take(NULL, 0);
+		if (p9_mlock_prologue(ctx))
+			return 0;
+		if (ctx->nr < ARRAY_SIZE(p9_argtypes))
+			types = p9_argtypes[ctx->nr];
+		return p9_decode386(ctx, types);
+	}
 	ctx->nr = ctx->regs->bp;
 	p9_errsave_take(NULL, 0);
 	if (p9_mlock_prologue(ctx))
@@ -281,7 +329,7 @@ static void p9_fork_return(struct pt_regs *regs)
 	recalc_sigpending();
 	spin_unlock_irq(&current->sighand->siglock);
 
-	put_user(pid, (u32 __user *)(P9_TOS + P9_TOS_PID));
+	put_user(pid, (u32 __user *)p9_tos_pid(regs));
 	p9_mem_fork_return();
 }
 
@@ -328,54 +376,140 @@ static int p9_copy_from_file(struct file *file, loff_t pos,
 	return err;
 }
 
-/* sp -> argc, argv[0..argc-1], nil; no environment (that is /env) */
-static int p9_create_tables(struct linux_binprm *bprm, unsigned long *spp)
+/*
+ * sp -> argc, argv[0..argc-1], nil; no environment (that is /env).
+ * The words are 8 bytes for amd64, 4 for 386 (@w).
+ */
+static int p9_put_word(unsigned long sp, int i, unsigned long v, int w)
+{
+	return w == 4 ? put_user((u32)v, (u32 __user *)sp + i) :
+			put_user(v, (unsigned long __user *)sp + i);
+}
+
+static int p9_create_tables(struct linux_binprm *bprm, unsigned long *spp,
+			    int w)
 {
 	struct mm_struct *mm = current->mm;
 	unsigned long p = mm->arg_start, sp;
-	unsigned long __user *ap;
 	int i, argc = bprm->argc;
 
-	sp = (bprm->p & ~7UL) - (argc + 2) * sizeof(long);
-	ap = (unsigned long __user *)sp;
-	if (put_user((unsigned long)argc, ap++))
+	sp = (bprm->p & ~7UL) - (argc + 2) * w;
+	sp &= ~7UL;
+	if (p9_put_word(sp, 0, argc, w))
 		return -EFAULT;
 	for (i = 0; i < argc; i++) {
 		long len = strnlen_user((const char __user *)p, MAX_ARG_STRLEN);
 
 		if (!len || len > MAX_ARG_STRLEN)
 			return -EINVAL;
-		if (put_user(p, ap++))
+		if (p9_put_word(sp, 1 + i, p, w))
 			return -EFAULT;
 		p += len;
 	}
-	if (put_user(0UL, ap))
+	if (p9_put_word(sp, 1 + argc, 0, w))
 		return -EFAULT;
 	mm->arg_end = mm->env_start = mm->env_end = p;
 	*spp = sp;
 	return 0;
 }
 
+/*
+ * A 386 program's system calls are "movl $N, %eax; int $64" (the stubs
+ * libc's 9syscall/mkfile makes, and APE's), which on Linux is a general
+ * protection fault.  As compat32.c does for illumos, the stubs in the
+ * text are rewritten to Linux's 32-bit gate, int $0x80, which is just as
+ * long; the calls then come in through the core's hook.  The text is a
+ * private mapping: the rewritten pages are private copies.
+ */
+static int p9_patch386(struct file *file, unsigned long text)
+{
+	static const u8 pat[] = { 0xb8, 0, 0, 0, 0, 0xcd, 0x40 };
+	loff_t pos = 0;
+	unsigned long off = 0, n = 0;
+	u8 *buf;
+	int err = 0;
+
+	buf = kmalloc(PAGE_SIZE + sizeof(pat), GFP_KERNEL);
+	if (!buf)
+		return -ENOMEM;
+	text += P9_HDRSZ386;		/* the header is mapped too */
+	while (off < text && !err) {
+		size_t want = min_t(unsigned long, text - off,
+				    PAGE_SIZE + sizeof(pat) - 1);
+		ssize_t r, i;
+
+		pos = off;
+		r = kernel_read(file, buf, want, &pos);
+		if (r <= 0)
+			break;
+		for (i = 0; i + (ssize_t)sizeof(pat) <= r; i++) {
+			u8 b = 0x80;
+
+			if (buf[i] != 0xb8 || buf[i + 2] || buf[i + 3] ||
+			    buf[i + 4] || buf[i + 5] != 0xcd ||
+			    buf[i + 6] != 0x40)
+				continue;
+			if (access_process_vm(current,
+					      P9_UTZERO386 + off + i + 6, &b, 1,
+					      FOLL_FORCE | FOLL_WRITE) != 1) {
+				err = -EFAULT;
+				break;
+			}
+			n++;
+		}
+		if (r < (ssize_t)sizeof(pat))
+			break;
+		off += r - (sizeof(pat) - 1);
+	}
+	kfree(buf);
+	return err;
+}
+
+/* the process in 32-bit (compat) or 64-bit mode, for the new image */
+static void p9_set_model(bool is386)
+{
+	if (is386) {
+		set_personality_ia32(false);
+		return;
+	}
+	/* as set_personality_64bit() (not exported): after a 386 image */
+	clear_thread_flag(TIF_ADDR32);
+#ifdef TS_COMPAT
+	current_thread_info()->status &= ~TS_COMPAT;
+#endif
+}
+
 static int p9_load_binary(struct linux_binprm *bprm)
 {
 	const u8 *h = bprm->buf;
 	unsigned long text, data, bss, entry, textend, adata, abss, ebss, sp;
-	unsigned long addr;
+	unsigned long addr, utzero, hdrsz, tospage;
+	bool is386;
 	int err;
 
-	if (be32(h) != P9_S_MAGIC)
+	if (be32(h) == P9_S_MAGIC)
+		is386 = false;
+	else if (be32(h) == P9_I_MAGIC && IS_ENABLED(CONFIG_IA32_EMULATION))
+		is386 = true;
+	else
 		return -ENOEXEC;
+	utzero = is386 ? P9_UTZERO386 : P9_UTZERO;
+	hdrsz = is386 ? P9_HDRSZ386 : P9_HDRSZ;
+	tospage = is386 ? P9_TOS386_PAGE : P9_TOS_PAGE;
 	text = be32(h + 4);
 	data = be32(h + 8);
 	bss = be32(h + 12);
-	entry = ((u64)be32(h + 32) << 32) | be32(h + 36);
-	textend = P9_UTZERO + P9_HDRSZ + text;
-	if (entry < P9_UTZERO + P9_HDRSZ || entry >= textend)
+	entry = is386 ? be32(h + 20) :
+			((u64)be32(h + 32) << 32) | be32(h + 36);
+	textend = utzero + hdrsz + text;
+	if (entry < utzero + hdrsz || entry >= textend)
 		return -ENOEXEC;
-	adata = ALIGN(textend, 0x200000);
+	adata = is386 ? PAGE_ALIGN(textend) : ALIGN(textend, 0x200000);
 	abss = PAGE_ALIGN(adata + data);
 	ebss = PAGE_ALIGN(adata + data + bss);
-	if (i_size_read(file_inode(bprm->file)) < P9_HDRSZ + text + data)
+	if (is386 && ebss > tospage)
+		return -ENOEXEC;
+	if (i_size_read(file_inode(bprm->file)) < hdrsz + text + data)
 		return -ENOEXEC;
 
 	/* finalize_exec() makes this the limit of the process */
@@ -386,33 +520,51 @@ static int p9_load_binary(struct linux_binprm *bprm)
 	err = begin_new_exec(bprm);
 	if (err)
 		return err;
+	p9_set_model(is386);
 	setup_new_exec(bprm);
 
-	/* the text segment starts with the header, at file offset 0 */
-	addr = vm_mmap(bprm->file, P9_UTZERO, P9_HDRSZ + text,
+	/*
+	 * The text segment starts with the header, at file offset 0.  A 386
+	 * program's is at 4096, below the usual vm.mmap_min_addr: mapping it
+	 * needs CAP_SYS_RAWIO, or vm.mmap_min_addr lowered to 4096.
+	 */
+	addr = vm_mmap(bprm->file, utzero, hdrsz + text,
 		       PROT_READ | PROT_EXEC, MAP_PRIVATE | MAP_FIXED, 0);
-	if (IS_ERR_VALUE(addr))
+	if (IS_ERR_VALUE(addr)) {
+		if (is386 && (addr == -EPERM || addr == -EACCES))
+			pr_warn_once("abi_plan9: a 386 program's text is at 0x1000: needs CAP_SYS_RAWIO or vm.mmap_min_addr=4096\n");
 		return addr;
+	}
+	if (is386) {
+		err = p9_patch386(bprm->file, text);
+		if (err)
+			return err;
+	}
 	/* data is not page aligned in the file: copy it */
 	if (ebss > adata) {
 		addr = vm_mmap(NULL, adata, ebss - adata, PROT_READ | PROT_WRITE,
 			       MAP_PRIVATE | MAP_FIXED | MAP_ANONYMOUS, 0);
 		if (IS_ERR_VALUE(addr))
 			return addr;
-		err = p9_copy_from_file(bprm->file, P9_HDRSZ + text, adata, data);
+		err = p9_copy_from_file(bprm->file, hdrsz + text, adata, data);
 		if (err)
 			return err;
 	}
-	addr = vm_mmap(NULL, P9_TOS_PAGE, PAGE_SIZE, PROT_READ | PROT_WRITE,
+	/*
+	 * A 386 stack ends under the Tos page, below 0xf0000000 as on
+	 * Plan 9: near 4 GB, sprint()'s buf + 65536 would wrap around.
+	 */
+	err = setup_arg_pages(bprm, is386 ? tospage : STACK_TOP,
+			      EXSTACK_DISABLE_X);
+	if (err)
+		return err;
+	/* after the stack moved: it may not pass another mapping */
+	addr = vm_mmap(NULL, tospage, PAGE_SIZE, PROT_READ | PROT_WRITE,
 		       MAP_PRIVATE | MAP_FIXED | MAP_ANONYMOUS, 0);
 	if (IS_ERR_VALUE(addr))
 		return addr;
 
-	err = setup_arg_pages(bprm, STACK_TOP, EXSTACK_DISABLE_X);
-	if (err)
-		return err;
-
-	current->mm->start_code = P9_UTZERO;
+	current->mm->start_code = utzero;
 	current->mm->end_code = textend;
 	current->mm->start_data = adata;
 	current->mm->end_data = adata + data;
@@ -420,11 +572,18 @@ static int p9_load_binary(struct linux_binprm *bprm)
 	current->mm->arg_start = bprm->p;
 	current->mm->start_stack = bprm->p;
 
-	err = p9_create_tables(bprm, &sp);
+	err = p9_create_tables(bprm, &sp, is386 ? 4 : 8);
 	if (err)
 		return err;
 	finalize_exec(bprm);
 	start_thread(current_pt_regs(), entry, sp);
+	if (is386) {
+		/* as compat_start_thread() (not exported) */
+		current_pt_regs()->cs = __USER32_CS;
+		current_pt_regs()->ss = __USER_DS;
+		loadsegment(ds, __USER_DS);
+		loadsegment(es, __USER_DS);
+	}
 	return 0;
 }
 
@@ -433,8 +592,8 @@ static void p9_exec_setup(struct pt_regs *regs)
 {
 	u32 pid = task_tgid_vnr(current);
 
-	put_user(pid, (u32 __user *)(P9_TOS + P9_TOS_PID));
-	regs->ax = P9_TOS;
+	put_user(pid, (u32 __user *)p9_tos_pid(regs));
+	regs->ax = p9_tos(regs);
 	regs->bx = regs->cx = regs->dx = regs->si = regs->di = regs->bp = 0;
 	p9_env_exec();
 	p9_dbg_exec();		/* "hang": stop before the first instruction */
@@ -461,6 +620,9 @@ static int __init abi_plan9_init(void)
 	int err;
 
 	plan9_personality.nsysent = plan9_nsysent;
+	/* 386 programs: the same calls, decoded from 4 byte slots */
+	plan9_personality.sysent32 = plan9_sysent;
+	plan9_personality.nsysent32 = plan9_nsysent;
 	err = p9_devcons_init();
 	if (err)
 		return err;
