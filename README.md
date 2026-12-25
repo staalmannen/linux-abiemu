@@ -433,8 +433,9 @@ Not done yet (roughly in order of importance):
   is not in the test root.
 * illumos 32-bit programs: the 64-bit tools debug 32-bit processes only
   as far as their 64-bit view goes.
-* illumos `/proc`: setting `xregs` (`PCSXREG`); the AVX-512 items of
-  `xregs` are untested (the test VM's CPU has AVX only).
+* illumos `/proc`: the AVX-512 items of `xregs` (read and `PCSXREG`)
+  are untested (the test VM's CPU has AVX only); a 32-bit controller's
+  `PCSXREG` is untested.
 * `/dev/draw`: arcs; line end styles.
 * Other architectures; 32-bit binaries of the other personalities.
 

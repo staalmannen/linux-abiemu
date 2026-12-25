@@ -22,6 +22,10 @@ struct timespec { long tv_sec, tv_nsec; };
 #define O_RDONLY	0
 #define WNOHANG		0x40
 #define SYS_getpid	20
+#define SYS_getuid	24
+#define PCSXREG		20
+#define PRX_XSAVE	2
+#define PRX_YMM		3
 
 enum { PCSTOP = 1, PCDSTOP, PCWSTOP, PCTWSTOP, PCRUN, PCCSIG, PCCFAULT,
        PCSSIG, PCKILL, PCUNKILL, PCSHOLD, PCSTRACE, PCSFAULT, PCSENTRY,
@@ -236,6 +240,20 @@ static void child_loop(void)
 			close(pp[0]);
 			close(pp[1]);
 		}
+		if (shm[16] == 1) {	/* %ymm1 across a (stopped) getuid() */
+			unsigned long y[4], ax;
+
+			shm[16] = 0;
+			__asm__ volatile("vpxor %%ymm1, %%ymm1, %%ymm1\n\t"
+					 "movl $24, %%eax\n\t"
+					 "syscall\n\t"
+					 "vmovdqu %%ymm1, (%1)\n\t"
+					 "vzeroupper"
+					 : "=&a"(ax) : "r"(y)
+					 : "rcx", "rdx", "r11", "xmm1", "memory");
+			memcpy((void *)&shm[24], y, sizeof(y));
+			shm[30] = 1;
+		}
 		if (shm[13] == 1) {
 			pthread_t w;
 
@@ -314,6 +332,51 @@ int main(void)
 	ok("getpid() returned the changed value", shm[4] == 1);
 	usleep(50000);
 	ok("running again", shm[1] == a);
+
+	/* PCSXREG: the upper half of %ymm1, set while stopped */
+	shm[30] = 0;
+	ok("PCSEXIT getuid", ctl_set(fd, PCSEXIT, SYS_getuid));
+	shm[16] = 1;
+	ok("PCWSTOP at getuid's exit", ctl1(fd, PCWSTOP) && status(a) &&
+	   LWPS(LW_WHY) == PR_SYSEXIT && LWPS(LW_WHAT) == SYS_getuid);
+	{
+		static unsigned char xb[8 + 8192];
+		unsigned int *h = (unsigned int *)(xb + 8), i, sz;
+		unsigned char *ymm = 0, *xs = 0;
+		int xf, n;
+
+		snprintf(path, sizeof(path), "/proc/%d/lwp/1/xregs", a);
+		xf = open(path, O_RDONLY);
+		n = xf >= 0 ? read(xf, xb + 8, 8192) : -1;
+		close(xf);
+		sz = n > 32 ? h[1] : 0;
+		ok("read xregs", n > 32 && h[0] == 1 && sz == (unsigned)n);
+		for (i = 0; sz && i < h[7]; i++) {
+			if (h[8 + 4 * i] == PRX_YMM)
+				ymm = xb + 8 + h[8 + 4 * i + 3];
+			if (h[8 + 4 * i] == PRX_XSAVE)
+				xs = xb + 8 + h[8 + 4 * i + 3];
+		}
+		ok("xregs: XSAVE and YMM items", xs && ymm);
+		if (xs && ymm) {
+			*(long *)xb = PCSXREG;
+			for (i = 0; i < 16; i++)	/* %ymm1's upper half */
+				ymm[16 + i] = 0xa0 + i;
+			*(unsigned long *)(xs + 512) |= 4;	/* xstate_bv: YMM */
+			ok("PCSXREG", write(fd, xb, 8 + sz) == 8 + (int)sz);
+			h[0] = 2;		/* not PR_TYPE_XSAVE */
+			ok("PCSXREG: a bad header is refused",
+			   write(fd, xb, 8 + sz) < 0);
+			h[0] = 1;
+		}
+	}
+	ok("clear PCSEXIT, PCRUN", ctl_set(fd, PCSEXIT, 0) && ctl2(fd, PCRUN, 0));
+	for (err = 0; err < 50 && !shm[30]; err++)
+		usleep(10000);
+	ok("%ymm1: low half as it was, upper half as set",
+	   shm[30] && shm[24] == 0 && shm[25] == 0 &&
+	   (unsigned long)shm[26] == 0xa7a6a5a4a3a2a1a0UL &&
+	   (unsigned long)shm[27] == 0xafaeadacabaaa9a8UL);
 
 	/* a signal stop; then the handler runs */
 	ok("PCSTRACE SIGUSR1", ctl_set4(fd, PCSTRACE, SIGUSR1, 0, 0));

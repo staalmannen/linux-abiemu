@@ -641,7 +641,7 @@ static int fpregs_set(struct task_struct *t, const u8 *in)
  * as XCR0 has them.  They are cut from Linux's NT_X86_XSTATE regset,
  * which is the standard (uncompacted) XSAVE layout; a component's
  * offset there is CPUID leaf 0xd's.  For a 32-bit reader the legacy
- * area has i386's eip, cs, dp and ds.  Not settable (PCSXREG).
+ * area has i386's eip, cs, dp and ds.  PCSXREG sets them: xregs_set().
  */
 enum { PRX_XCR = 1, PRX_XSAVE, PRX_YMM, PRX_OPMASK, PRX_ZMM, PRX_HI_ZMM };
 
@@ -711,6 +711,9 @@ static ssize_t gen_xregs(struct task_struct *t, void **out)
 		case PRX_XSAVE:
 			memcpy(d, xs, min(576U, xsz));
 			memset(d + 464, 0, 48);	/* not the software bytes */
+			/* xstate_bv: only states with an item (no PKRU) */
+			*(u64 *)(d + 512) &= 3 | (xcr0 & (BIT(2) | BIT(5) |
+						      BIT(6) | BIT(7)));
 			if (abi_user32(current_pt_regs())) {
 				u32 dp = *(u32 *)(d + 16);
 
@@ -730,6 +733,97 @@ static ssize_t gen_xregs(struct task_struct *t, void **out)
 	kvfree(xs);
 	*out = o;
 	return off;
+}
+
+/*
+ * PCSXREG: a prxregset_t of @len bytes into a stopped @t, checked as
+ * illumos' fpu_proc_xregs_set() does: known items of the right size, in
+ * the buffer and aligned; an XSAVE item; nothing in its xstate_bv
+ * without its item.  The whole extended state is set: a component
+ * whose xstate_bv bit is clear goes to its initial state (Linux's
+ * NT_X86_XSTATE set does that from the header).  XCR is read-only.
+ * States illumos has no item for (PKRU) keep their current value.
+ */
+static const struct { u32 type, size, align, bit; u64 bits; } xitems[] = {
+	{ PRX_XCR, 32, 8, 0, 0 },
+	{ PRX_XSAVE, 576, 16, 0, 3 },		/* x87, SSE */
+	{ PRX_YMM, 256, 32, 2, BIT(2) },
+	{ PRX_OPMASK, 64, 8, 5, BIT(5) },
+	{ PRX_ZMM, 512, 64, 6, BIT(6) },
+	{ PRX_HI_ZMM, 1024, 64, 7, BIT(7) },
+};
+
+static int xregs_set(struct task_struct *t, const u8 *in, u32 len)
+{
+	const struct user_regset_view *view = task_user_regset_view(t);
+	const struct user_regset *rs = NULL;
+	const u32 *hdr = (const u32 *)in;
+	u64 xcr0 = xgetbv(XCR_XFEATURE_ENABLED_MASK), found = 0, bv, keep;
+	const u8 *xsave = NULL;
+	u32 eax, ebx, ecx, edx, i, j, xsz;
+	u8 *xs;
+	int err;
+
+	for (i = 0; i < view->n; i++)
+		if (view->regsets[i].core_note_type == NT_X86_XSTATE)
+			rs = &view->regsets[i];
+	if (!rs || !rs->set)
+		return -EINVAL;
+	if (len < 32 || hdr[0] != 1 || hdr[1] != len || !hdr[7] ||
+	    hdr[7] > 64 || 32 + 16 * hdr[7] > len)
+		return -EINVAL;
+	for (i = 0; i < hdr[7]; i++) {
+		const u32 *info = hdr + 8 + 4 * i;
+
+		for (j = 0; j < ARRAY_SIZE(xitems); j++)
+			if (info[0] == xitems[j].type)
+				break;
+		if (j == ARRAY_SIZE(xitems) || info[2] != xitems[j].size ||
+		    info[3] % xitems[j].align || info[3] < 32 + 16 * hdr[7] ||
+		    info[3] > len || len - info[3] < info[2])
+			return -EINVAL;
+		if (xitems[j].bit && !(xcr0 & BIT_ULL(xitems[j].bit)))
+			return -EINVAL;		/* a state the CPU lacks */
+		if (info[0] == PRX_XSAVE)
+			xsave = in + info[3];
+		found |= xitems[j].bits;
+	}
+	if (!xsave)
+		return -EINVAL;
+	bv = *(const u64 *)(xsave + 512);
+	if (bv & ~found)
+		return -EINVAL;
+	xsz = rs->n * rs->size;
+	if (xsz < 576)
+		return -EINVAL;
+	xs = kvzalloc(xsz, GFP_KERNEL);
+	if (!xs)
+		return -ENOMEM;
+	if (regset_get(t, rs, xsz, xs) < 0) {
+		kvfree(xs);
+		return -EIO;
+	}
+	keep = *(u64 *)(xs + 512) & ~(u64)(3 | BIT(2) | BIT(5) | BIT(6) |
+					   BIT(7));
+	memcpy(xs, xsave, 464);		/* the legacy area */
+	*(u32 *)(xs + 24) &= 0xffff;	/* mxcsr: no reserved bits */
+	memset(xs + 512, 0, 64);	/* the XSAVE header */
+	*(u64 *)(xs + 512) = bv | keep;
+	for (i = 0; i < hdr[7]; i++) {
+		const u32 *info = hdr + 8 + 4 * i;
+
+		for (j = 0; j < ARRAY_SIZE(xitems); j++)
+			if (info[0] == xitems[j].type)
+				break;
+		if (!xitems[j].bit)
+			continue;		/* XCR, XSAVE: done */
+		cpuid_count(0xd, xitems[j].bit, &eax, &ebx, &ecx, &edx);
+		if (ebx && ebx + info[2] <= xsz)
+			memcpy(xs + ebx, in + info[3], info[2]);
+	}
+	err = rs->set(t, rs, 0, xsz, xs, NULL);
+	kvfree(xs);
+	return err;
 }
 
 static void fill_lwpstatus(struct task_struct *t, struct il_lwpstatus *l)
@@ -1839,7 +1933,7 @@ static const struct file_operations file_fops = {
 enum {
 	PCSTOP = 1, PCDSTOP, PCWSTOP, PCTWSTOP, PCRUN, PCCSIG, PCCFAULT,
 	PCSSIG, PCKILL, PCUNKILL, PCSHOLD, PCSTRACE, PCSFAULT, PCSENTRY,
-	PCSEXIT, PCSET, PCUNSET, PCSREG, PCSFPREG, PCNICE = 21,
+	PCSEXIT, PCSET, PCUNSET, PCSREG, PCSFPREG, PCSXREG, PCNICE,
 	PCWATCH = 23, PCAGENT, PCREAD, PCWRITE,
 };
 
@@ -2188,6 +2282,17 @@ static int ctl_op(struct ctlfile *cf, long code, const void *arg)
 		err = (f & IL_PR_STOPPED) ? fpregs_set(t, arg) : -EBUSY;
 		put_task_struct(t);
 		break;
+	case PCSXREG:		/* the size was checked: the header's */
+		t = ctl_lwp(cf);
+		if (!t) {
+			err = -ENOENT;
+			break;
+		}
+		ilctl_lwp_state(c, t, &f, &why, &what, &sysnr);
+		err = (f & IL_PR_STOPPED) ?
+		      xregs_set(t, arg, ((const u32 *)arg)[1]) : -EBUSY;
+		put_task_struct(t);
+		break;
 	case PCREAD:
 	case PCWRITE:
 		t = ctl_lwp(cf);
@@ -2282,6 +2387,17 @@ static void ctl_widen32(long code, const void *in, void *out)
 	}
 }
 
+/* PCSXREG's operand is as long as its header says (pr_size) */
+static int ctl_xregsize(const void *p, size_t left)
+{
+	u32 sz;
+
+	if (left < 32)
+		return -1;
+	sz = ((const u32 *)p)[1];
+	return sz >= 32 && sz <= left ? sz : -1;
+}
+
 /*
  * Control messages: a long code and its operand, one after another.  A
  * writev() is one write, as on illumos (libproc sends PCSET, PCRUN, ...
@@ -2295,7 +2411,7 @@ static ssize_t ctl_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	int err = 0, sz;
 	long code;
 
-	if (n > PAGE_SIZE)
+	if (n > 2 * PAGE_SIZE)		/* a prxregset_t with AVX-512 fits */
 		return -E2BIG;
 	buf = kmalloc(n ?: 1, GFP_KERNEL);
 	if (!buf)
@@ -2311,9 +2427,16 @@ static ssize_t ctl_write_iter(struct kiocb *iocb, struct iov_iter *from)
 			code = *(s32 *)(buf + off);
 			off += 4;
 			sz = ctl_argsize32(code);
+			if (code == PCSXREG)
+				sz = ctl_xregsize(buf + off, n - off);
 			if (sz < 0 || off + sz > n) {
 				err = -EINVAL;
 				break;
+			}
+			if (code == PCSXREG) {	/* the same in both models */
+				err = ctl_op(cf, code, buf + off);
+				off += sz;
+				continue;
 			}
 			ctl_widen32(code, buf + off, wide);
 			err = ctl_op(cf, code, wide);
@@ -2326,6 +2449,8 @@ static ssize_t ctl_write_iter(struct kiocb *iocb, struct iov_iter *from)
 		code = *(long *)(buf + off);
 		off += sizeof(long);
 		sz = ctl_argsize(code);
+		if (code == PCSXREG)
+			sz = ctl_xregsize(buf + off, n - off);
 		if (sz < 0 || off + sz > n) {
 			err = -EINVAL;
 			break;

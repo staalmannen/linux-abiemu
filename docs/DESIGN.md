@@ -589,7 +589,17 @@ items at their alignments (XCR0; the fxsave area with the XSAVE
 header; the AVX upper halves, AVX-512 opmask, ZMM_Hi256 and Hi16_ZMM
 as XCR0 has them). They are cut from Linux's `NT_X86_XSTATE` regset,
 which is the standard XSAVE layout, at CPUID leaf 0xd's offsets; XCR0
-is read with `xgetbv`.
+is read with `xgetbv`. Its `xstate_bv` names only states that have an
+item: Linux's also has PKRU, which illumos has no item for.
+
+`PCSXREG` writes one back, checked as illumos' `fpu_proc_xregs_set()`
+does (known items of the right size, aligned and inside the buffer; an
+XSAVE item; no `xstate_bv` bit without its item; XCR is read-only). Its
+operand is as long as the header's `pr_size`. It sets the whole
+extended state: a state whose bit is clear goes to its initial value,
+which Linux's `NT_X86_XSTATE` set does from the header. States without
+an item (PKRU) are taken from the thread's current state, so they keep
+their value.
 
 Doors in a 32-bit process use the same machinery: `door_desc_t` and
 `door_info_t` have one layout in both models, and `door_arg_t`,
