@@ -429,34 +429,45 @@ static int p9_create_tables(struct linux_binprm *bprm, unsigned long *spp,
  * text are rewritten to Linux's 32-bit gate, int $0x80, which is just as
  * long; the calls then come in through the core's hook.  The text is a
  * private mapping: the rewritten pages are private copies.
+ *
+ * Go's Syscall and Syscall6 take the number as an argument, and move the
+ * others down over it: "movsl; movsl; movsl; int $64".
  */
+static bool p9_is_int64(const u8 *p)
+{
+	static const u8 movs[] = { 0xa5, 0xa5, 0xa5, 0xcd, 0x40 };
+
+	if (p[0] == 0xb8 && !p[2] && !p[3] && !p[4])
+		return p[5] == 0xcd && p[6] == 0x40;
+	return !memcmp(p + 2, movs, sizeof(movs));
+}
+
+#define P9_INT64_LEN	7	/* what p9_is_int64 looks at; the last is the 64 */
+
 static int p9_patch386(struct file *file, unsigned long text)
 {
-	static const u8 pat[] = { 0xb8, 0, 0, 0, 0, 0xcd, 0x40 };
 	loff_t pos = 0;
 	unsigned long off = 0, n = 0;
 	u8 *buf;
 	int err = 0;
 
-	buf = kmalloc(PAGE_SIZE + sizeof(pat), GFP_KERNEL);
+	buf = kmalloc(PAGE_SIZE + P9_INT64_LEN, GFP_KERNEL);
 	if (!buf)
 		return -ENOMEM;
 	text += P9_HDRSZ386;		/* the header is mapped too */
 	while (off < text && !err) {
 		size_t want = min_t(unsigned long, text - off,
-				    PAGE_SIZE + sizeof(pat) - 1);
+				    PAGE_SIZE + P9_INT64_LEN - 1);
 		ssize_t r, i;
 
 		pos = off;
 		r = kernel_read(file, buf, want, &pos);
 		if (r <= 0)
 			break;
-		for (i = 0; i + (ssize_t)sizeof(pat) <= r; i++) {
+		for (i = 0; i + P9_INT64_LEN <= r; i++) {
 			u8 b = 0x80;
 
-			if (buf[i] != 0xb8 || buf[i + 2] || buf[i + 3] ||
-			    buf[i + 4] || buf[i + 5] != 0xcd ||
-			    buf[i + 6] != 0x40)
+			if (!p9_is_int64(buf + i))
 				continue;
 			if (access_process_vm(current,
 					      P9_UTZERO386 + off + i + 6, &b, 1,
@@ -466,9 +477,9 @@ static int p9_patch386(struct file *file, unsigned long text)
 			}
 			n++;
 		}
-		if (r < (ssize_t)sizeof(pat))
+		if (r < P9_INT64_LEN)
 			break;
-		off += r - (sizeof(pat) - 1);
+		off += r - (P9_INT64_LEN - 1);
 	}
 	kfree(buf);
 	return err;
