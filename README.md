@@ -434,8 +434,8 @@ Not done yet (roughly in order of importance):
 * illumos 32-bit programs: `truss -f` (32-bit `truss` lacks
   some call names); the 64-bit tools debug 32-bit processes only as far
   as their 64-bit view goes.
-* illumos `/proc`: the `xregs` file (AVX state; `mdb` warns and shows
-  the FPU and SSE registers from `lwpstatus`).
+* illumos `/proc`: setting `xregs` (`PCSXREG`); the AVX-512 items of
+  `xregs` are untested (the test VM's CPU has AVX only).
 * `/dev/draw`: arcs; line end styles.
 * Other architectures; 32-bit binaries of the other personalities.
 

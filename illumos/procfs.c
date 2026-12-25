@@ -32,6 +32,7 @@
 #include <linux/ptrace.h>
 #include <linux/regset.h>
 #include <linux/elf.h>
+#include <asm/fpu/xcr.h>
 #include <linux/sched/cputime.h>
 #include <linux/sched/mm.h>
 #include <linux/sched/signal.h>
@@ -176,7 +177,7 @@ enum {
 	N_NPIDFILES,
 	/* below path/, fd/, fdinfo/, lwp/, object/ */
 	N_PATHENT = N_NPIDFILES, N_FDENT, N_FDINFOENT, N_LWP, N_LWPSINFO, N_LWPSTATUS,
-	N_LWPCTL, N_OBJENT,
+	N_LWPCTL, N_OBJENT, N_XREGS,
 };
 
 static const struct {
@@ -331,6 +332,7 @@ static struct inode *node_inode(struct super_block *sb, int kind,
 		inode->i_fop = &file_fops;
 		break;
 	case N_LWPSTATUS:
+	case N_XREGS:
 		inode->i_mode = S_IFREG | 0600;
 		inode->i_op = &file_iops;
 		inode->i_fop = &file_fops;
@@ -630,6 +632,104 @@ static int fpregs_set(struct task_struct *t, const u8 *in)
 	err = rs->set(t, rs, 0, FXSAVE, fx, NULL);
 	kfree(fx);
 	return err;
+}
+
+/*
+ * xregs: illumos' prxregset_t, a header, an index of items and the items
+ * (each at its alignment): XCR0, the fxsave area with the XSAVE header,
+ * then the AVX upper halves, the AVX-512 opmask, ZMM_Hi256 and Hi16_ZMM
+ * as XCR0 has them.  They are cut from Linux's NT_X86_XSTATE regset,
+ * which is the standard (uncompacted) XSAVE layout; a component's
+ * offset there is CPUID leaf 0xd's.  For a 32-bit reader the legacy
+ * area has i386's eip, cs, dp and ds.  Not settable (PCSXREG).
+ */
+enum { PRX_XCR = 1, PRX_XSAVE, PRX_YMM, PRX_OPMASK, PRX_ZMM, PRX_HI_ZMM };
+
+static ssize_t gen_xregs(struct task_struct *t, void **out)
+{
+	static const struct { u32 type, size, align, bit; } items[] = {
+		{ PRX_XCR, 32, 8, 0 },		/* bit 0: always */
+		{ PRX_XSAVE, 576, 16, 0 },
+		{ PRX_YMM, 256, 32, 2 },
+		{ PRX_OPMASK, 64, 8, 5 },
+		{ PRX_ZMM, 512, 64, 6 },
+		{ PRX_HI_ZMM, 1024, 64, 7 },
+	};
+	const struct user_regset_view *view = task_user_regset_view(t);
+	const struct user_regset *rs = NULL;
+	unsigned int i, n = 0, xsz, off, cur;
+	u32 eax, ebx, ecx, edx, *hdr;
+	u8 *xs, *o;
+	/* the user state components the kernel enabled */
+	u64 xcr0 = xgetbv(XCR_XFEATURE_ENABLED_MASK);
+
+	for (i = 0; i < view->n; i++)
+		if (view->regsets[i].core_note_type == NT_X86_XSTATE)
+			rs = &view->regsets[i];
+	if (!rs)
+		return 0;			/* no XSAVE: empty, as illumos */
+	xsz = rs->n * rs->size;
+	xs = kvzalloc(xsz, GFP_KERNEL);
+	if (!xs)
+		return -ENOMEM;
+	if (regset_get(t, rs, xsz, xs) < 0) {
+		kvfree(xs);
+		return -EIO;
+	}
+	for (i = 0; i < ARRAY_SIZE(items); i++)
+		if (!items[i].bit || (xcr0 & BIT_ULL(items[i].bit)))
+			n++;
+	off = 32 + 16 * n;
+	for (i = 0; i < ARRAY_SIZE(items); i++)
+		if (!items[i].bit || (xcr0 & BIT_ULL(items[i].bit)))
+			off = ALIGN(off, items[i].align) + items[i].size;
+	o = kvzalloc(off, GFP_KERNEL);
+	if (!o) {
+		kvfree(xs);
+		return -ENOMEM;
+	}
+	hdr = (u32 *)o;
+	hdr[0] = 1;				/* PR_TYPE_XSAVE */
+	hdr[1] = off;
+	hdr[7] = n;
+	cur = 32 + 16 * n;
+	for (i = 0, n = 0; i < ARRAY_SIZE(items); i++) {
+		u32 *info = hdr + 8 + 4 * n;
+		u8 *d;
+
+		if (items[i].bit && !(xcr0 & BIT_ULL(items[i].bit)))
+			continue;
+		cur = ALIGN(cur, items[i].align);
+		info[0] = items[i].type;
+		info[2] = items[i].size;
+		info[3] = cur;
+		d = o + cur;
+		switch (items[i].type) {
+		case PRX_XCR:
+			*(u64 *)d = xcr0;	/* xfd: 0 */
+			break;
+		case PRX_XSAVE:
+			memcpy(d, xs, min(576U, xsz));
+			memset(d + 464, 0, 48);	/* not the software bytes */
+			if (abi_user32(current_pt_regs())) {
+				u32 dp = *(u32 *)(d + 16);
+
+				*(u32 *)(d + 12) = __USER32_CS;
+				*(u32 *)(d + 16) = dp;
+				*(u32 *)(d + 20) = __USER_DS;
+			}
+			break;
+		default:
+			cpuid_count(0xd, items[i].bit, &eax, &ebx, &ecx, &edx);
+			if (ebx && ebx + items[i].size <= xsz)
+				memcpy(d, xs + ebx, items[i].size);
+		}
+		cur += items[i].size;
+		n++;
+	}
+	kvfree(xs);
+	*out = o;
+	return off;
 }
 
 static void fill_lwpstatus(struct task_struct *t, struct il_lwpstatus *l)
@@ -1127,6 +1227,9 @@ static ssize_t gen_file64(struct ilnode *n, void **out)
 		if (data)
 			fill_lwpstatus(t, data);
 		len = sizeof(struct il_lwpstatus);
+		break;
+	case N_XREGS:
+		len = gen_xregs(t, &data);
 		break;
 	case N_CRED:
 		len = gen_cred(t, &data);
@@ -2793,12 +2896,15 @@ static struct dentry *lwp_lookup(struct inode *dir, struct dentry *d,
 		return node_splice(dir, d, N_LWPSTATUS, n->pid, n->tid, 0);
 	if (!strcmp(d->d_name.name, "lwpctl"))
 		return node_splice(dir, d, N_LWPCTL, n->pid, n->tid, 0);
+	if (!strcmp(d->d_name.name, "xregs"))
+		return node_splice(dir, d, N_XREGS, n->pid, n->tid, 0);
 	return ERR_PTR(-ENOENT);
 }
 
 static int lwp_iterate(struct file *file, struct dir_context *ctx)
 {
-	static const char *const names[] = { "lwpsinfo", "lwpstatus", "lwpctl" };
+	static const char *const names[] = { "lwpsinfo", "lwpstatus", "lwpctl",
+					     "xregs" };
 	struct inode *dir = file_inode(file);
 
 	if (!dir_emit_dots(file, ctx))

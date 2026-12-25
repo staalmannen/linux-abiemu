@@ -572,6 +572,13 @@ in a 32-bit process's executable mappings the `as` file and
 original `int $0x91` (and turn one written back), which is also what
 `mdb` disassembles.
 
+`lwp/N/xregs` is illumos' `prxregset_t`: a header, an index, then the
+items at their alignments (XCR0; the fxsave area with the XSAVE
+header; the AVX upper halves, AVX-512 opmask, ZMM_Hi256 and Hi16_ZMM
+as XCR0 has them). They are cut from Linux's `NT_X86_XSTATE` regset,
+which is the standard XSAVE layout, at CPUID leaf 0xd's offsets; XCR0
+is read with `xgetbv`.
+
 Doors in a 32-bit process use the same machinery: `door_desc_t` and
 `door_info_t` have one layout in both models, and `door_arg_t`,
 `door_return_desc_t` and the server's `struct door_results32` are
