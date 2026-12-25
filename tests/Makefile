@@ -54,7 +54,7 @@ run-bsdnet:
 	else echo "RESULT bsdnet: SKIP (needs roots/freebsd and roots/netbsd)"; fi
 
 # POSIX threads (and illumos sockets) with each system's own libraries
-XL_PROGS = xlink/pthreads-freebsd xlink/pthreads32-omnios xlink/kqueue-freebsd xlink/pshared-freebsd \
+XL_PROGS = xlink/pthreads-freebsd xlink/pthreads32-omnios xlink/sockets32-omnios xlink/kqueue-freebsd xlink/pshared-freebsd \
 	xlink/robust-freebsd \
 	xlink/pthreads-netbsd xlink/pshared-netbsd xlink/pthreads-illumos \
 	xlink/sockets-illumos xlink/doors-illumos xlink/procfs-illumos \

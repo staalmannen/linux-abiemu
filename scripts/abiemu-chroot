@@ -159,18 +159,31 @@ else
 		# /etc/mnttab (mntfs on illumos): the mounts inside the root,
 		# with the dev= that statvfs(2) gives as f_fsid
 		M="$ROOT/tmp/.abiemu-mnttab"
+		# (when the root is no mount of its own, / is the mount that
+		# holds it)
 		awk -v root="$ROOT" -v now="$(date +%s)" '
+		function line(src, mp, fs, opt, majmin,   d, dev) {
+			split(majmin, d, ":")
+			dev = (d[1] % 16384) * 262144 + (d[2] % 262144)
+			return sprintf("%s\t%s\t%s\t%s,dev=%x\t%s\n", src, mp,
+			    fs == "ilproc" ? "proc" : "zfs",
+			    (opt ~ /^ro/) ? "ro" : "rw", dev, now)
+		}
 		{
 			for (i = 7; $i != "-"; i++) ;
 			mp = $5; fs = $(i + 1); src = $(i + 2)
-			if (mp != root && index(mp, root "/") != 1) next
+			if (mp != root && index(mp, root "/") != 1) {
+				if ((mp == "/" || index(root, mp "/") == 1) &&
+				    length(mp) >= length(hold))
+					{ hold = mp; top = line(src, "/", fs, $6, $3) }
+				next
+			}
 			mp = substr(mp, length(root) + 1); if (mp == "") mp = "/"
-			split($3, d, ":")
-			dev = (d[1] % 16384) * 262144 + (d[2] % 262144)
-			ro = ($6 ~ /^ro/) ? "ro" : "rw"
-			printf "%s\t%s\t%s\t%s,dev=%x\t%s\n", src, mp,
-			    fs == "ilproc" ? "proc" : "zfs", ro, dev, now
-		}' /proc/self/mountinfo > "$M"
+			if (mp == "/") gotroot = 1
+			out = out line(src, mp, fs, $6, $3)
+		}
+		END { printf "%s%s", gotroot ? "" : top, out }
+		' /proc/self/mountinfo > "$M"
 		[ -e "$ROOT/etc/mnttab" ] || : > "$ROOT/etc/mnttab"
 		mounted "$ROOT/etc/mnttab" || mount --bind "$M" "$ROOT/etc/mnttab"
 	fi

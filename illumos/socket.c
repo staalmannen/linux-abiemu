@@ -636,6 +636,159 @@ long il_so_recvmsg(struct abi_ctx *ctx)
 }
 
 /*
+ * 32-bit sendmsg(), recvmsg().  illumos' msghdr32, iovec32 and its
+ * control messages (a 12 byte header, data aligned to 4) have the shape
+ * of Linux's compat ones, so the call goes to the i386 sendmsg/recvmsg
+ * with only the address, the flags and the levels and types renamed.
+ */
+struct il_msghdr32 {
+	u32	name, namelen, iov;
+	s32	iovlen;
+	u32	control, controllen;
+	s32	flags;
+};
+
+/* rename the SCM_RIGHTS headers in @buf (illumos <-> Linux), drop
+ * the rest; returns the length kept */
+static size_t il32_cmsg_fix(u8 *buf, size_t len, bool in)
+{
+	size_t i = 0, o = 0;
+
+	while (i + sizeof(struct il_cmsghdr) <= len) {
+		struct il_cmsghdr *c = (void *)(buf + i);
+		size_t clen = c->len;
+
+		if (clen < sizeof(*c) || i + clen > len)
+			break;
+		if (in ? (c->level == IL_SOL_SOCKET && c->type == IL_SCM_RIGHTS)
+		       : (c->level == SOL_SOCKET && c->type == SCM_RIGHTS)) {
+			c->level = in ? SOL_SOCKET : IL_SOL_SOCKET;
+			c->type = in ? SCM_RIGHTS : IL_SCM_RIGHTS;
+			memmove(buf + o, c, clen);
+			o += IL_CMSG_ALIGN(clen);
+		}
+		i += IL_CMSG_ALIGN(clen);
+	}
+	return min(o, len);
+}
+
+static long il32_msg_in(struct abi_ctx *ctx, bool send)
+{
+	struct il_msghdr32 m, lm;
+	struct il_msghdr32 __user *glm;
+	u8 *ctl;
+
+	if (copy_from_user(&m, (void __user *)ctx->args[1], sizeof(m)))
+		return -EFAULT;
+	lm = m;
+	lm.flags = 0;
+	if (m.name) {
+		if (send) {
+			int llen;
+			void __user *sa = il_sa_in(ctx, m.name, m.namelen, &llen);
+
+			if (IS_ERR(sa))
+				return PTR_ERR(sa);
+			lm.name = (unsigned long)sa;
+			lm.namelen = llen;
+		} else {
+			lm.name = (unsigned long)abi_gap(ctx,
+					sizeof(struct sockaddr_storage));
+			lm.namelen = sizeof(struct sockaddr_storage);
+		}
+	}
+	lm.control = lm.controllen = 0;
+	if (m.control && m.controllen) {
+		size_t n = min_t(size_t, m.controllen, MAXCTL);
+		void __user *g = abi_gap(ctx, n);
+
+		if (send) {
+			ctl = memdup_user((void __user *)(unsigned long)m.control, n);
+			if (IS_ERR(ctl))
+				return PTR_ERR(ctl);
+			n = il32_cmsg_fix(ctl, n, true);
+			if (copy_to_user(g, ctl, n)) {
+				kfree(ctl);
+				return -EFAULT;
+			}
+			kfree(ctl);
+		}
+		if (n) {
+			lm.control = (unsigned long)g;
+			lm.controllen = n;
+		}
+	}
+	glm = abi_gap(ctx, sizeof(lm));
+	if (copy_to_user(glm, &lm, sizeof(lm)))
+		return -EFAULT;
+	ctx->priv[2] = (unsigned long)glm;
+	return 0;
+}
+
+long il32_so_sendmsg(struct abi_ctx *ctx)
+{
+	long err = il32_msg_in(ctx, true);
+
+	if (err)
+		return err;
+	return abi_native3(ctx, __NR_sendmsg, ctx->args[0], ctx->priv[2],
+			   il_msgflags(ctx->args[2], true));
+}
+
+static long il32_recvmsg_post(struct abi_ctx *ctx, long ret)
+{
+	unsigned long um = ctx->args[1];
+	struct il_msghdr32 lm, m;
+	u8 *ctl = NULL;
+	long err;
+
+	if (abi_is_error(ret))
+		return ret;
+	if (copy_from_user(&lm, (void __user *)ctx->priv[2], sizeof(lm)) ||
+	    copy_from_user(&m, (void __user *)um, sizeof(m)))
+		return -EFAULT;
+	if (m.name && lm.name) {
+		unsigned long ulen = um + offsetof(struct il_msghdr32, namelen);
+
+		err = il_sa_out((void __user *)(unsigned long)lm.name,
+				lm.namelen, m.name, ulen);
+		if (err)
+			return err;
+		if (!lm.namelen)
+			put_user(0U, (u32 __user *)ulen);
+	}
+	m.controllen = 0;
+	if (m.control && lm.control && lm.controllen) {
+		ctl = memdup_user((void __user *)(unsigned long)lm.control,
+				  lm.controllen);
+		if (IS_ERR(ctl))
+			return PTR_ERR(ctl);
+		m.controllen = il32_cmsg_fix(ctl, lm.controllen, false);
+		err = copy_to_user((void __user *)(unsigned long)m.control,
+				   ctl, m.controllen) ? -EFAULT : 0;
+		kfree(ctl);
+		if (err)
+			return err;
+	}
+	m.flags = il_msgflags(lm.flags, false);
+	return put_user(m.controllen, (u32 __user *)(um +
+			offsetof(struct il_msghdr32, controllen))) ||
+	       put_user(m.flags, (s32 __user *)(um +
+			offsetof(struct il_msghdr32, flags))) ? -EFAULT : ret;
+}
+
+long il32_so_recvmsg(struct abi_ctx *ctx)
+{
+	long err = il32_msg_in(ctx, false);
+
+	if (err)
+		return err;
+	ctx->post = il32_recvmsg_post;
+	return abi_native3(ctx, __NR_recvmsg, ctx->args[0], ctx->priv[2],
+			   il_msgflags(ctx->args[2], true));
+}
+
+/*
  * Socket options
  */
 enum { FIX_NONE, FIX_ERRNO, FIX_TYPE, FIX_DOMAIN };

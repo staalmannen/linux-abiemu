@@ -34,6 +34,7 @@
 #define PRIV_SETSIZE		3	/* 32 bit chunks: 96 >= 85 */
 
 #define ZONE_GETATTR		2
+#define ZONE_LIST		4
 #define ZONE_LOOKUP		6
 #define ZONE_ATTR_NAME		2
 #define ZONE_ATTR_PRIVSET	4
@@ -405,6 +406,17 @@ long il_zone(struct abi_ctx *ctx)
 	switch (ctx->args[0]) {
 	case ZONE_LOOKUP:
 		return 0;
+	case ZONE_LIST: {		/* (zoneid_t *list, uint_t *nzones) */
+		u32 __user *np = (u32 __user *)ctx->args[2];
+		u32 cap;
+
+		if (get_user(cap, np))
+			return -EFAULT;
+		if (cap && ctx->args[1] &&
+		    put_user(0, (s32 __user *)ctx->args[1]))
+			return -EFAULT;
+		return put_user(1U, np) ? -EFAULT : 0;
+	}
 	case ZONE_GETATTR:
 		if (ctx->args[1] != 0)
 			return -EINVAL;

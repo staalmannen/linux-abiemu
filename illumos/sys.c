@@ -471,7 +471,7 @@ struct illumos_statvfs {
 	char	f_fstr[32];
 };
 
-static long il_put_statvfs(const struct path *path, void __user *u)
+static int il_fill_statvfs(const struct path *path, struct illumos_statvfs *s)
 {
 	struct illumos_statvfs sv;
 	struct kstatfs kst;
@@ -496,8 +496,117 @@ static long il_put_statvfs(const struct path *path, void __user *u)
 	if (kst.f_flags & ST_NOSUID)
 		sv.f_flag |= 0x2;		/* ST_NOSUID */
 	sv.f_namemax = kst.f_namelen;
+	*s = sv;
+	return 0;
+}
+
+/*
+ * 32-bit: statvfs32_t (32-bit counts; EOVERFLOW past them, as illumos'
+ * cstatvfs32) and statvfs64_32_t (64-bit counts at 4 byte alignment).
+ * wide = statvfs64.
+ */
+struct il_statvfs32 {
+	u32	f_bsize, f_frsize;
+	u32	f_blocks, f_bfree, f_bavail, f_files, f_ffree, f_favail;
+	u32	f_fsid;
+	char	f_basetype[16];
+	u32	f_flag, f_namemax;
+	char	f_fstr[32];
+	u32	f_filler[16];
+};
+static_assert(sizeof(struct il_statvfs32) == 156);
+
+struct il_statvfs64_32 {
+	u32	f_bsize, f_frsize;
+	u32	f_cnt[12];	/* blocks bfree bavail files ffree favail */
+	u32	f_fsid;
+	char	f_basetype[16];
+	u32	f_flag, f_namemax;
+	char	f_fstr[32];
+	u32	f_filler[16];
+} __packed;
+static_assert(sizeof(struct il_statvfs64_32) == 180);
+
+static long il32_put_statvfs(const struct path *path, void __user *u,
+			     bool wide)
+{
+	struct illumos_statvfs sv;
+	u64 c[6];
+	int i, err = il_fill_statvfs(path, &sv);
+
+	if (err)
+		return err;
+	c[0] = sv.f_blocks; c[1] = sv.f_bfree; c[2] = sv.f_bavail;
+	c[3] = sv.f_files; c[4] = sv.f_ffree; c[5] = sv.f_favail;
+	if (wide) {
+		struct il_statvfs64_32 w = { };
+
+		w.f_bsize = sv.f_bsize; w.f_frsize = sv.f_frsize;
+		for (i = 0; i < 6; i++) {
+			w.f_cnt[2 * i] = c[i];
+			w.f_cnt[2 * i + 1] = c[i] >> 32;
+		}
+		w.f_fsid = sv.f_fsid; w.f_flag = sv.f_flag;
+		w.f_namemax = sv.f_namemax;
+		memcpy(w.f_basetype, sv.f_basetype, 16);
+		return copy_to_user(u, &w, sizeof(w)) ? -EFAULT : 0;
+	} else {
+		struct il_statvfs32 n = { };
+		u32 *p = &n.f_blocks;
+
+		if (sv.f_bsize > U32_MAX || sv.f_frsize > U32_MAX)
+			return -EOVERFLOW;
+		for (i = 0; i < 6; i++) {
+			/* free counts are capped, the totals must fit */
+			if (c[i] > U32_MAX && (i == 0 || i == 3))
+				return -EOVERFLOW;
+			p[i] = min_t(u64, c[i], U32_MAX);
+		}
+		n.f_bsize = sv.f_bsize; n.f_frsize = sv.f_frsize;
+		n.f_fsid = sv.f_fsid; n.f_flag = sv.f_flag;
+		n.f_namemax = sv.f_namemax;
+		memcpy(n.f_basetype, sv.f_basetype, 16);
+		return copy_to_user(u, &n, sizeof(n)) ? -EFAULT : 0;
+	}
+}
+
+static long il_put_statvfs(const struct path *path, void __user *u)
+{
+	struct illumos_statvfs sv;
+	int err = il_fill_statvfs(path, &sv);
+
+	if (err)
+		return err;
 	return copy_to_user(u, &sv, sizeof(sv)) ? -EFAULT : 0;
 }
+
+static long il32_statvfs_common(struct abi_ctx *ctx, bool wide)
+{
+	struct path path;
+	long ret = user_path_at(AT_FDCWD, (const char __user *)ctx->args[0],
+				LOOKUP_FOLLOW, &path);
+
+	if (ret)
+		return ret;
+	ret = il32_put_statvfs(&path, (void __user *)ctx->args[1], wide);
+	path_put(&path);
+	return ret;
+}
+
+static long il32_fstatvfs_common(struct abi_ctx *ctx, bool wide)
+{
+	CLASS(fd, f)(ctx->args[0]);
+
+	if (fd_empty(f))
+		return -EBADF;
+	return il32_put_statvfs(&fd_file(f)->f_path,
+				(void __user *)ctx->args[1], wide);
+}
+
+static long il32_statvfs(struct abi_ctx *ctx) { return il32_statvfs_common(ctx, false); }
+static long il32_statvfs64(struct abi_ctx *ctx) { return il32_statvfs_common(ctx, true); }
+static long il32_fstatvfs(struct abi_ctx *ctx) { return il32_fstatvfs_common(ctx, false); }
+static long il32_fstatvfs64(struct abi_ctx *ctx) { return il32_fstatvfs_common(ctx, true); }
 
 static long il_statvfs(struct abi_ctx *ctx)
 {
@@ -927,12 +1036,117 @@ static long il_tcsets(struct abi_ctx *ctx, unsigned int lcmd)
 	return abi_native3(ctx, __NR_ioctl, ctx->args[0], lcmd, (unsigned long)g);
 }
 
+/*
+ * /etc/mnttab is mntfs on illumos, and getextmntent() (df, mount -p)
+ * reads it only through MNTIOC_GETEXTMNTENT: the next entry, its text
+ * copied into the caller's buffer and pointed at from its extmnttab,
+ * with the major and minor numbers.  Here /etc/mnttab is a text file
+ * (abiemu-chroot writes it, with dev=); the ioctl reads its next line
+ * from the file offset, so rewinding with lseek works as on mntfs.
+ * Returns 0, MNTFS_EOF (1) or MNTFS_TOOLONG (2).
+ */
+static long il_mnttab_ioctl(unsigned int fd, unsigned long arg, bool ext)
+{
+	enum { NF = 5 };
+	CLASS(fd, f)(fd);
+	bool is32 = abi_user32(current_pt_regs());
+	u64 emp, ubuf, bufsize, ptr[NF] = { 0 };
+	unsigned int maj = 0, min = 0;
+	char *k, *nl, *p, *dev;
+	loff_t pos;
+	ssize_t n;
+	size_t len;
+	long ret = 0;
+	int i;
+
+	if (fd_empty(f))
+		return -EBADF;
+	if (!S_ISREG(file_inode(fd_file(f))->i_mode) ||
+	    !strstr(fd_file(f)->f_path.dentry->d_name.name, "mnttab"))
+		return -ENOTTY;
+	if (is32) {
+		u32 b[3];
+
+		if (copy_from_user(b, (void __user *)arg, sizeof(b)))
+			return -EFAULT;
+		emp = b[0]; bufsize = b[1]; ubuf = b[2];
+	} else {
+		u64 b[3];
+
+		if (copy_from_user(b, (void __user *)arg, sizeof(b)))
+			return -EFAULT;
+		emp = b[0]; bufsize = b[1]; ubuf = b[2];
+	}
+	k = kmalloc(PAGE_SIZE + 1, GFP_KERNEL);
+	if (!k)
+		return -ENOMEM;
+	pos = fd_file(f)->f_pos;
+	n = kernel_read(fd_file(f), k, PAGE_SIZE, &pos);
+	if (n <= 0) {
+		ret = n < 0 ? n : 1;		/* MNTFS_EOF */
+		goto out;
+	}
+	k[n] = 0;
+	nl = strchr(k, '\n');
+	len = nl ? nl - k : n;
+	k[len] = 0;
+	if (len + 1 > bufsize) {
+		ret = 2;			/* MNTFS_TOOLONG */
+		goto out;
+	}
+	/* the fields, each NUL terminated, at their offsets in the buffer */
+	for (i = 0, p = k; i < NF && p; i++) {
+		char *tab = strchr(p, '\t');
+
+		if (tab)
+			*tab = 0;
+		ptr[i] = ubuf + (p - k);
+		p = tab ? tab + 1 : NULL;
+	}
+	dev = ptr[3] ? strstr(k + (ptr[3] - ubuf), "dev=") : NULL;
+	if (dev) {
+		unsigned long d = simple_strtoul(dev + 4, NULL, 16);
+
+		maj = d >> 18;
+		min = d & 0x3ffff;
+	}
+	if (copy_to_user((void __user *)ubuf, k, len + 1)) {
+		ret = -EFAULT;
+		goto out;
+	}
+	if (is32) {
+		u32 e[NF + 2];
+
+		for (i = 0; i < NF; i++)
+			e[i] = ptr[i];
+		e[NF] = maj;
+		e[NF + 1] = min;
+		ret = copy_to_user((void __user *)emp, e,
+				   ext ? sizeof(e) : NF * 4) ? -EFAULT : 0;
+	} else {
+		struct { u64 p[NF]; u32 maj, min; } e;
+
+		memcpy(e.p, ptr, sizeof(e.p));
+		e.maj = maj;
+		e.min = min;
+		ret = copy_to_user((void __user *)emp, &e,
+				   ext ? sizeof(e) : sizeof(e.p)) ? -EFAULT : 0;
+	}
+	if (!ret)
+		fd_file(f)->f_pos += nl ? len + 1 : len;
+out:
+	kfree(k);
+	return ret;
+}
+
 static long il_ioctl(struct abi_ctx *ctx)
 {
 	unsigned long fd = ctx->args[0], arg = ctx->args[2];
 	u32 cmd = ctx->args[1];
 
 	switch (cmd) {
+	case 0x6d07: return il_mnttab_ioctl(fd, arg, false); /* GETMNTENT */
+	case 0x6d08: return il_mnttab_ioctl(fd, arg, true);  /* GETEXTMNTENT */
 	case 0x540d: {					/* TCGETS */
 		void __user *g = abi_gap(ctx, sizeof(struct termios));
 
@@ -1697,6 +1911,13 @@ const struct abi_sysent illumos_sysent32[] = {
 	S(recv)		= ABI_EMUL("recv", 4, il_so_recv),
 	S(sendto)	= ABI_EMUL("sendto", 6, il_so_sendto),
 	S(recvfrom)	= ABI_EMUL("recvfrom", 6, il_so_recvfrom),
+	S(ucredsys)	= ABI_EMUL("ucredsys", 3, il_ucredsys),
+	S(sendmsg)	= ABI_EMUL("sendmsg", 3, il32_so_sendmsg),
+	S(recvmsg)	= ABI_EMUL("recvmsg", 3, il32_so_recvmsg),
+	S(statvfs)	= ABI_EMUL("statvfs", 2, il32_statvfs),
+	S(fstatvfs)	= ABI_EMUL("fstatvfs", 2, il32_fstatvfs),
+	S(statvfs64)	= ABI_EMUL("statvfs64", 2, il32_statvfs64),
+	S(fstatvfs64)	= ABI_EMUL("fstatvfs64", 2, il32_fstatvfs64),
 	S(acl)		= ABI_EMUL("acl", 4, il_acl),
 	S(facl)		= ABI_EMUL("facl", 4, il_facl),
 	S(utimesys)	= ABI_EMUL("utimesys", 5, il_utimesys),

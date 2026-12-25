@@ -324,7 +324,10 @@ Working (tested):
   `sigact`, ...) and may send 32-bit `ctl` messages, so the 32-bit `mdb`
   runs, attaches to, steps and watches a 32-bit process and `truss`
   traces one; a 32-bit process shows as `_ILP32` to the 64-bit tools
-  (`pflags`, `pargs`, `ps`).
+  (`pflags`, `pargs`, `ps`). `sendmsg`/`recvmsg` (descriptor passing
+  included) and `statvfs`/`statvfs64` have their 32-bit forms.
+  `/etc/mnttab` answers mntfs' `MNTIOC_GETMNTENT`/`GETEXTMNTENT` ioctls,
+  which `getextmntent()` needs, so `df` and `mount -p` work.
   `acl()`/`facl()` answer with the trivial ACL made from the mode bits
   (for 64-bit programs too), `utimesys` sets file times; `pathconf`,
   `fpathconf` and `rusagesys` (`getrusage`) are there in both models.
@@ -425,8 +428,7 @@ Not done yet (roughly in order of importance):
   Linux uid stays the same); TLS has no SSLv3 and no RC4 or 3DES; `/net/cs` reads only
   `/lib/ndb/local`; mothra (the browser in the default plumbing rules)
   is not in the test root.
-* illumos 32-bit programs: `sendmsg`/`recvmsg`, `statvfs`, doors; the
-  32-bit floating point registers in `/proc` (`pr_fpreg`, `PCSFPREG`);
+* illumos 32-bit programs: doors; the 32-bit floating point registers in `/proc` (`pr_fpreg`, `PCSFPREG`);
   the agent LWP in a 32-bit process; `truss -f` (32-bit `truss` lacks
   some call names); the 64-bit tools debug 32-bit processes only as far
   as their 64-bit view goes.

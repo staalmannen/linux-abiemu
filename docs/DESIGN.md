@@ -558,7 +558,22 @@ status, map and sigact files of a 64-bit process are refused to a
 32-bit reader with `EOVERFLOW`, as on illumos (the 32-bit `mdb` then
 execs the 64-bit one). A 32-bit writer of `ctl` sends `int` codes and
 32-bit operands (`prgregset32_t`, `priovec32_t`, `prwatch32_t`), which
-are widened before they are acted on. A 32-bit process has `pr_dmodel` `PR_MODEL_ILP32` and 32-bit
+are widened before they are acted on.
+
+illumos' 32-bit `msghdr`, `iovec` and control messages (a 12-byte
+header, data aligned to 4) have the shape of Linux's compat ones, so a
+32-bit `sendmsg`/`recvmsg` goes to the i386 call with only the address,
+the flags and `SCM_RIGHTS`' level and type renamed. `statvfs32_t`
+fails with `EOVERFLOW` when the totals do not fit, as illumos'
+`cstatvfs32` does; `statvfs64_32_t` has the 64-bit counts.
+
+On illumos `/etc/mnttab` is mntfs, and `getextmntent()` (`df`,
+`mount -p`) reads it only through `MNTIOC_GETEXTMNTENT`. Here it is the
+text file `abiemu-chroot` writes, and the module answers that ioctl
+(and `MNTIOC_GETMNTENT`) on it: the next line from the file offset,
+copied to the caller's buffer, with the major and minor numbers from its
+`dev=` option. `abiemu-chroot` lists `/` even when the root is no mount
+point of its own (the mount that holds it). A 32-bit process has `pr_dmodel` `PR_MODEL_ILP32` and 32-bit
 `pr_argv`/`pr_envp`.
 
 Signals use the same trampoline as for 64-bit programs, with a second

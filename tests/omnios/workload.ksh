@@ -140,4 +140,10 @@ check "32-bit mdb ::step, :c" "$out" "*main+4:*root:*"
 out=$(print 'main::bp\n::run /etc/passwd\nenviron::wp -r\n:c\n::status\n::delete all\n:c\n::quit' | /usr/bin/mdb /usr/bin/cat 2>&1)
 check "32-bit mdb ::wp -r" "$out" "*stop on read of \[cat\`environ*read access to*"
 check "truss of a 32-bit program" "$(/usr/bin/truss /usr/bin/cat /etc/passwd 2>&1)" "*llseek(3, 0, SEEK_CUR)*_exit(0)*"
+# df is 32-bit only: statvfs64 and the mnttab ioctls (getextmntent)
+out=$(/usr/bin/df -k / /tmp 2>&1)
+check "32-bit df" "$out" "*Filesystem*1024-blocks*/*tmpfs*/tmp*"
+check "32-bit df -n" "$(/usr/bin/df -n /proc 2>&1)" "/proc*: proc*"
+check "df with no arguments (zone_list)" "$(/usr/bin/df -k 2>&1)" "*Mounted on*/proc*"
+check "mount -p" "$(/usr/sbin/mount -p 2>&1)" "* - / zfs - no rw*none - /proc proc - no rw*"
 print "omnios fails: $fails"
