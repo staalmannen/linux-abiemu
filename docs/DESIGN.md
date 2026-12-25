@@ -572,6 +572,18 @@ in a 32-bit process's executable mappings the `as` file and
 original `int $0x91` (and turn one written back), which is also what
 `mdb` disassembles.
 
+Inherit-on-fork (`PR_FORK`, `truss -f`): the parent's fork hook, which
+may not sleep, notes which control state a new process inherits; the
+child copies its tracing sets and flags on its first return to user
+mode and stops there at the exit of `forksys` if that is traced. On
+illumos a `vfork` parent stops at the exit before it waits for the
+child (`vfwait()`), which is how `truss` learns the child's pid; Linux
+waits inside `clone()`. So a traced process's `vfork` is a
+`clone(CLONE_VM)` without `CLONE_VFORK`, and the parent waits after its
+exit stop until the child has exec'd or exited. A 32-bit call's
+arguments are saved at entry, as illumos keeps them, since a `vfork`
+child may write over the stack they were on.
+
 `lwp/N/xregs` is illumos' `prxregset_t`: a header, an index, then the
 items at their alignments (XCR0; the fxsave area with the XSAVE
 header; the AVX upper halves, AVX-512 opmask, ZMM_Hi256 and Hi16_ZMM

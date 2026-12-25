@@ -154,6 +154,8 @@ static void illumos_set_result(struct abi_ctx *ctx, long ret)
 	else
 		regs->r11 = regs->flags;
 	ilctl_syscall_exit(ctx);	/* a traced exit stops here */
+	/* then a traced vfork waits (an error has the carry flag) */
+	ilctl_vfwait(ctx, (regs->flags & X86_EFLAGS_CF) ? -1 : (long)regs->ax);
 }
 
 /* forksys(): the child sees rval1 = parent pid, rval2 = 1 */

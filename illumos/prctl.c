@@ -247,6 +247,15 @@ int ilctl_syscall_entry(struct abi_ctx *ctx)
 		return 0;
 	th = ilctl_thr(c, current, true);
 	nr = entry_nr(ctx->regs);
+	if (th && abi_user32(ctx->regs)) {
+		/* as illumos keeps them (lwp_ap): a vfork child may write
+		 * over the stack before the exit stop */
+		if (copy_from_user(th->args32,
+				   (void __user *)(ctx->regs->sp + 4),
+				   sizeof(th->args32)))
+			memset(th->args32, 0, sizeof(th->args32));
+		WRITE_ONCE(th->args_nr, nr);
+	}
 	if (th) {
 		WRITE_ONCE(th->sysnr, nr);
 		ilctl_watch_entry(c, th);
@@ -282,6 +291,111 @@ void ilctl_syscall_exit(struct abi_ctx *ctx)
 	if (set_has(c->sysexit, 16, ctx->nr))
 		il_stop(c, IL_PR_SYSEXIT, ctx->nr);
 	ilctl_put(c);
+}
+
+/* the arguments saved at the entry of call @nr, if they were */
+bool ilctl_lwp_args32(struct ilctl *c, struct task_struct *t, int nr, u32 *a)
+{
+	struct ilthr *th = ilctl_thr(c, t, false);
+	bool ok = false;
+
+	if (!th)
+		return false;
+	spin_lock_irq(&c->lock);
+	if (th->args_nr == nr) {
+		memcpy(a, th->args32, sizeof(th->args32));
+		ok = true;
+	}
+	spin_unlock_irq(&c->lock);
+	return ok;
+}
+
+/*
+ * Inherit-on-fork (PR_FORK): a child forked by a traced process gets
+ * the tracing sets and flags, and stops at the exit of its fork(), where
+ * truss -f grabs it.  The parent's fork hook (which may not sleep) only
+ * notes which control state the child inherits; the child copies it on
+ * its first return to user mode.
+ */
+static DEFINE_XARRAY(il_forked);	/* child tid -> parent's ilctl */
+
+bool ilctl_inherits(void)
+{
+	struct ilctl *c = ilctl_find(current);
+	bool r = c && (READ_ONCE(c->flags) & IL_PR_FORK);
+
+	ilctl_put(c);
+	return r;
+}
+
+void ilctl_fork_task(struct task_struct *child)
+{
+	struct ilctl *c = ilctl_find(current);
+
+	if (c && (READ_ONCE(c->flags) & IL_PR_FORK) &&
+	    !xa_is_err(xa_store(&il_forked, task_pid_nr(child), c,
+				GFP_ATOMIC)))
+		return;			/* the child takes the reference */
+	ilctl_put(c);
+}
+
+void ilctl_fork_return(void)
+{
+	struct ilctl *p = xa_erase(&il_forked, task_pid_nr(current)), *c;
+	bool stop;
+
+	if (!p)
+		return;
+	c = ilctl_get(current);
+	if (!c) {
+		ilctl_put(p);
+		return;
+	}
+	spin_lock_irq(&p->lock);
+	spin_lock(&c->lock);
+	c->flags = p->flags & (IL_PR_FORK | IL_PR_RLC | IL_PR_KLC | IL_PR_ASYNC);
+	memcpy(c->sysentry, p->sysentry, sizeof(c->sysentry));
+	memcpy(c->sysexit, p->sysexit, sizeof(c->sysexit));
+	memcpy(c->sigtrace, p->sigtrace, sizeof(c->sigtrace));
+	memcpy(c->flttrace, p->flttrace, sizeof(c->flttrace));
+	spin_unlock(&c->lock);
+	spin_unlock_irq(&p->lock);
+	ilctl_put(p);
+	stop = set_has(c->sysexit, 16, ILLUMOS_SYS_forksys);
+	if (stop)
+		il_stop(c, IL_PR_SYSEXIT, ILLUMOS_SYS_forksys);
+	ilctl_put(c);
+}
+
+/*
+ * A traced vfork is a clone(CLONE_VM) without CLONE_VFORK, so that the
+ * parent's exit stop comes first, as illumos stops before vfwait();
+ * then the parent waits here until the child has exec'd or exited.
+ */
+void ilctl_vfwait(struct abi_ctx *ctx, long ret)
+{
+	struct pid *pid;
+
+	if (!(ctx->flags & IL_F_VFORK) || abi_is_error(ret) || ret <= 0)
+		return;
+	ctx->flags &= ~IL_F_VFORK;
+	pid = find_get_pid(ret);
+	if (!pid)
+		return;
+	for (;;) {
+		struct task_struct *t;
+		bool done;
+
+		rcu_read_lock();
+		t = pid_task(pid, PIDTYPE_PID);
+		done = !t || t->exit_state || (t->flags & PF_EXITING) ||
+		       READ_ONCE(t->mm) != current->mm;
+		rcu_read_unlock();
+		if (done || fatal_signal_pending(current))
+			break;
+		schedule_timeout_killable(1);
+	}
+	put_pid(pid);
 }
 
 /*

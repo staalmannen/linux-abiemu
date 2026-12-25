@@ -808,10 +808,15 @@ static void fill_lwpstatus(struct task_struct *t, struct il_lwpstatus *l)
 		l->pr_syscall = sysnr ?: l->pr_what;
 		l->pr_nsysarg = 6;
 		if (task_is32(t)) {	/* on the stack, above the return */
+			struct ilctl *sc = ilctl_find(t);
 			u32 a[6] = { 0 };
 			int i;
 
-			access_process_vm(t, r->sp + 4, a, sizeof(a), FOLL_FORCE);
+			/* as saved at the entry, else from the stack */
+			if (!sc || !ilctl_lwp_args32(sc, t, l->pr_syscall, a))
+				access_process_vm(t, r->sp + 4, a, sizeof(a),
+						  FOLL_FORCE);
+			ilctl_put(sc);
 			for (i = 0; i < 6; i++)
 				l->pr_sysarg[i] = a[i];
 		} else {

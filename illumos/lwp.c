@@ -121,8 +121,11 @@ void illumos_lwp_fork_task(struct abi_ctx *parent, struct task_struct *child)
 {
 	sigset_t set;
 
-	if (!(parent->flags & BSD_F_THREAD))
+	if (!(parent->flags & BSD_F_THREAD)) {
+		if (!(parent->flags & IL_F_AGENT))
+			ilctl_fork_task(child);	/* PR_FORK */
 		return;
+	}
 	set.sig[0] = parent->priv[0];
 	sigdelsetmask(&set, sigmask(SIGKILL) | sigmask(SIGSTOP));
 	child->blocked = set;		/* not running yet */
@@ -143,6 +146,7 @@ void illumos_lwp_fork_return(struct pt_regs *regs)
 		xa_erase(&il_held, tid);
 	ilctl_watch_thread();
 	ilctl_agent_fork_return();
+	ilctl_fork_return();
 }
 
 static struct task_struct *il_find(u32 id)

@@ -112,19 +112,32 @@ static long il_fork_post(struct abi_ctx *ctx, long ret)
 	return ret;
 }
 
+/*
+ * vfork: a native one, unless the process is traced with inherit-on-fork
+ * (truss -f): then the parent must stop at the exit before it waits for
+ * the child (ilctl_vfwait()), so the wait is ours.
+ */
+static long il_vfork_common(struct abi_ctx *ctx)
+{
+	if (!ilctl_inherits())
+		return abi_native0(ctx, __NR_vfork);
+	ctx->flags |= IL_F_VFORK;
+	return abi_native5(ctx, __NR_clone, CLONE_VM | SIGCHLD, 0, 0, 0, 0);
+}
+
 /* forksys(int subcode, int flags): 0 forkx, 1 forkallx, 2 vforkx */
 static long il_forksys(struct abi_ctx *ctx)
 {
 	ctx->post = il_fork_post;
 	if (ctx->args[0] == 2)
-		return abi_native0(ctx, __NR_vfork);
+		return il_vfork_common(ctx);
 	return abi_native0(ctx, __NR_fork);
 }
 
 static long il_vfork(struct abi_ctx *ctx)
 {
 	ctx->post = il_fork_post;
-	return abi_native0(ctx, __NR_vfork);
+	return il_vfork_common(ctx);
 }
 
 /* pgrpsys(int subcode, ...) */

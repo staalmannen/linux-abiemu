@@ -44,6 +44,13 @@ out=$(/usr/bin/truss /usr/bin/ksh93 -c 'print traced' 2>&1)
 check "truss" "$out" "*execvex(\"/usr/bin/ksh93\"*write(1, \" t r a c e d\\\\n\", 7)*= 7*_exit(0)*"
 check "truss -c" "$(/usr/bin/truss -c /usr/bin/ksh93 -c 'print x' 2>&1)" "*sys totals:*"
 check "truss -f" "$(/usr/bin/truss -f /usr/bin/ksh93 -c 'print x' 2>&1)" "+([0-9]):*_exit(0)*"
+# PR_FORK: the children are followed, through fork and (traced) vfork
+out=$(/usr/bin/truss -f -t execve,forksys,exit /usr/bin/ksh93 -c '/usr/bin/echo f1; /usr/bin/true' 2>&1)
+check "truss -f follows a vfork child" "$out" "*vforkx(0)*= +([0-9])*returning as child*execvex(\"/usr/bin/true\"*"
+out=$(print a | /usr/bin/truss -f -t execve,forksys,exit /usr/bin/xargs /usr/bin/echo 2>&1)
+check "32-bit truss -f follows a fork child" "$out" "*forkx(FORK_NOSIGCHLD)*returning as child*execvex(\"/usr/bin/echo\"*"
+out=$(/usr/bin/truss -f -t execve,forksys,exit /usr/bin/sh -c '/usr/bin/echo f2; /usr/bin/true' 2>&1)
+check "32-bit truss -f: vforkx decoded" "$out" "*vforkx(0)*returning as child*"
 # attach and detach: the target must be left running, not stopped
 /usr/bin/truss -p $P > /dev/null 2>&1 &
 T=$!
