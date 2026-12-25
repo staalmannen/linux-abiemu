@@ -580,9 +580,11 @@ illumos a `vfork` parent stops at the exit before it waits for the
 child (`vfwait()`), which is how `truss` learns the child's pid; Linux
 waits inside `clone()`. So a traced process's `vfork` is a
 `clone(CLONE_VM)` without `CLONE_VFORK`, and the parent waits after its
-exit stop until the child has exec'd or exited. A 32-bit call's
-arguments are saved at entry, as illumos keeps them, since a `vfork`
-child may write over the stack they were on.
+exit stop until the child has exec'd or exited. A traced call's
+arguments (`pr_sysarg`) are saved at its entry, as illumos keeps them:
+at the exit stop of a successful `exec` the registers are the new
+image's, and a `vfork` child may write over the stack a 32-bit call's
+arguments were on.
 
 `lwp/N/xregs` is illumos' `prxregset_t`: a header, an index, then the
 items at their alignments (XCR0; the fxsave area with the XSAVE

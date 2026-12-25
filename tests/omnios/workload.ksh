@@ -42,7 +42,11 @@ check "pfiles no agent left" "$(/usr/bin/pflags $Q 2>&1)" "!(*AGENT*)"
 kill $Q
 
 out=$(/usr/bin/truss /usr/bin/ksh93 -c 'print traced' 2>&1)
-check "truss" "$out" "*execvex(\"/usr/bin/ksh93\"*write(1, \" t r a c e d\\\\n\", 7)*= 7*_exit(0)*"
+# the backslash as [\\], not \\\\: ksh93 (93u+m on Linux too) can miss
+# a match of a pattern with an escaped backslash after another *
+check "truss" "$out" "*execvex(\"/usr/bin/ksh93\"*write(1, \" t r a c e d[\\\\]n\", 7)*= 7*_exit(0)*"
+# the arguments at the exec's exit stop are the ones it was called with
+check "truss: execvex arguments" "$out" "execvex(\"/usr/bin/ksh93\", 0x[1-9A-F]*, 0x[1-9A-F]*"
 check "truss -c" "$(/usr/bin/truss -c /usr/bin/ksh93 -c 'print x' 2>&1)" "*sys totals:*"
 check "truss -f" "$(/usr/bin/truss -f /usr/bin/ksh93 -c 'print x' 2>&1)" "+([0-9]):*_exit(0)*"
 # PR_FORK: the children are followed, through fork and (traced) vfork

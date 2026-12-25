@@ -247,13 +247,25 @@ int ilctl_syscall_entry(struct abi_ctx *ctx)
 		return 0;
 	th = ilctl_thr(c, current, true);
 	nr = entry_nr(ctx->regs);
-	if (th && abi_user32(ctx->regs)) {
-		/* as illumos keeps them (lwp_ap): a vfork child may write
-		 * over the stack before the exit stop */
-		if (copy_from_user(th->args32,
-				   (void __user *)(ctx->regs->sp + 4),
-				   sizeof(th->args32)))
-			memset(th->args32, 0, sizeof(th->args32));
+	if (th) {
+		/* as illumos keeps them (lwp_ap): a successful exec has
+		 * new registers at its exit stop, and a vfork child may
+		 * write over a 32-bit caller's stack */
+		struct pt_regs *r = ctx->regs;
+		u32 a[6];
+		int i;
+
+		if (abi_user32(r)) {
+			if (copy_from_user(a, (void __user *)(r->sp + 4),
+					   sizeof(a)))
+				memset(a, 0, sizeof(a));
+			for (i = 0; i < 6; i++)
+				th->args[i] = a[i];
+		} else {
+			th->args[0] = r->di; th->args[1] = r->si;
+			th->args[2] = r->dx; th->args[3] = r->r10;
+			th->args[4] = r->r8; th->args[5] = r->r9;
+		}
 		WRITE_ONCE(th->args_nr, nr);
 	}
 	if (th) {
@@ -294,7 +306,7 @@ void ilctl_syscall_exit(struct abi_ctx *ctx)
 }
 
 /* the arguments saved at the entry of call @nr, if they were */
-bool ilctl_lwp_args32(struct ilctl *c, struct task_struct *t, int nr, u32 *a)
+bool ilctl_lwp_args(struct ilctl *c, struct task_struct *t, int nr, u64 *a)
 {
 	struct ilthr *th = ilctl_thr(c, t, false);
 	bool ok = false;
@@ -303,7 +315,7 @@ bool ilctl_lwp_args32(struct ilctl *c, struct task_struct *t, int nr, u32 *a)
 		return false;
 	spin_lock_irq(&c->lock);
 	if (th->args_nr == nr) {
-		memcpy(a, th->args32, sizeof(th->args32));
+		memcpy(a, th->args, sizeof(th->args));
 		ok = true;
 	}
 	spin_unlock_irq(&c->lock);

@@ -72,8 +72,8 @@ struct ilthr {
 	int	dropsig;		/* Linux number: cleared after it was
 					   taken; its handler is skipped */
 	s16	sysnr;			/* stopped at the entry of this call */
-	s16	args_nr;		/* a 32-bit call's arguments, saved */
-	u32	args32[6];		/* at its entry (the stack may change) */
+	s16	args_nr;		/* the arguments of this call, saved at */
+	u64	args[6];		/* its entry: exec and vfork change them */
 	bool	abort;			/* PRSABORT: it fails with EINTR */
 	bool	step;			/* PRSTEP: we set the trap flag */
 	/* watchpoints (watch.c): this thread's breakpoints, the last hit */
@@ -147,8 +147,7 @@ bool ilctl_inherits(void);
 void ilctl_fork_task(struct task_struct *child);
 void ilctl_fork_return(void);
 void ilctl_vfwait(struct abi_ctx *ctx, long ret);
-bool ilctl_lwp_args32(struct ilctl *c, struct task_struct *t, int nr,
-		      u32 *a);
+bool ilctl_lwp_args(struct ilctl *c, struct task_struct *t, int nr, u64 *a);
 int ilctl_dstop(struct ilctl *c, struct task_struct *only);
 int ilctl_wstop(struct ilctl *c, struct task_struct *only, long msec);
 int ilctl_run(struct ilctl *c, struct task_struct *only, unsigned long flags);
