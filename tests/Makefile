@@ -43,7 +43,7 @@ run-omnios:
 	@if [ -x roots/omnios/usr/bin/ksh93 ]; then \
 		./run-qemu.sh -r omnios=roots/omnios omnios/guest.sh \
 			omnios/workload.ksh ../scripts/abiemu-chroot | \
-			grep -a -E '^(RESULT|not ok|\[)'; \
+			grep -a -E '^(RESULT|not ok|# |\[)'; \
 	else echo "RESULT omnios: SKIP (no roots/omnios)"; fi
 
 # BSD networking between the FreeBSD and NetBSD roots

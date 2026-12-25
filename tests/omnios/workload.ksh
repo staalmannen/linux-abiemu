@@ -6,7 +6,8 @@ check() {	# check name output pattern
 		print "ok $1"
 	else
 		print "not ok $1"
-		print -r -- "$2" | head -c 600
+		# the output, kept by the suite's filter: "# " lines
+		print -r -- "$2" | head -c 1500 | sed 's/^/# /'
 		print
 		fails=$((fails + 1))
 	fi
