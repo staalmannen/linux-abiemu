@@ -132,6 +132,42 @@ int main(int argc, char **argv)
 	flush();
 	readpix(0, 650, 395, px, 1);
 	check(isrgb(px, 0, 255, 0), "filled polygon");
+	/* a thin line of (2,1) never ended, in the kernel */
+	{
+		int x, y, bad = 0;
+
+		for (x = -5; x <= 5; x++)
+			for (y = -5; y <= 5; y++) {
+				allocimage(5, XRGB32, 0, 0, 0, 100, 100, 0x000000FF);
+				bc('L'); bl(5); bpt(50, 50); bpt(50 + x, 50 + y);
+				bl(0); bl(0); bl(0); bl(2); bpt(0, 0);
+				flush();
+				readpix(5, 50 + x, 50 + y, px, 1);
+				bad += !isrgb(px, 0, 255, 0);
+				readpix(5, 50, 50, px, 1);
+				bad += !isrgb(px, 0, 255, 0);
+				bc('f'); bl(5);
+			}
+		check(!bad, "short lines in every direction reach their end");
+	}
+	/* coordinates far outside cost no more than the part that shows */
+	allocimage(5, XRGB32, 0, 0, 0, 100, 100, 0x000000FF);
+	bc('L'); bl(5); bpt(0, 0); bpt(1000000000, 500000000);
+	bl(0); bl(0); bl(0); bl(2); bpt(0, 0);
+	bc('L'); bl(5); bpt(-1000000000, 70); bpt(1000000000, 70);
+	bl(0); bl(0); bl(0); bl(2); bpt(0, 0);
+	flush();
+	readpix(5, 80, 40, px, 1);
+	i = isrgb(px, 0, 255, 0);
+	readpix(5, 99, 70, px, 1);
+	check(i && isrgb(px, 0, 255, 0), "lines that end far outside the image");
+	bc('E'); bl(5); bl(1); bpt(50, 50); bl(1000000000); bl(1000000000);
+	bl(-1); bpt(0, 0); bl(0); bl(0);
+	flush();
+	readpix(5, 99, 99, px, 1);
+	check(isrgb(px, 255, 0, 0), "an ellipse far larger than the image");
+	bc('f'); bl(5);
+	flush();
 
 	/* loading pixel data, plain and compressed */
 	allocimage(5, GREY8, 0, 0, 0, 9, 1, 0);

@@ -144,6 +144,26 @@ bool p9_exitmsg_take(pid_t pid, char *buf)
 	return true;
 }
 
+/*
+ * A new process has no exit message yet.  One kept for its pid is that of an
+ * earlier process whose parent never waited, and once the pids had come round
+ * await() gave it to the new one's parent: a compile that had gone well was
+ * reported as "php 9152: exit".
+ */
+void p9_exitmsg_forget(pid_t pid)
+{
+	struct p9_exitmsg *e, *n;
+
+	spin_lock(&p9_exitmsg_lock);
+	list_for_each_entry_safe(e, n, &p9_exitmsgs, list)
+		if (e->pid == pid) {
+			list_del(&e->list);
+			p9_nexitmsg--;
+			kfree(e);
+		}
+	spin_unlock(&p9_exitmsg_lock);
+}
+
 static void p9_exitmsg_flush(void)
 {
 	struct p9_exitmsg *e, *n;
