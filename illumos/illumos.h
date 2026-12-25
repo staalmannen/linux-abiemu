@@ -174,6 +174,7 @@ void ilctl_last_close(struct ilctl *c);
 
 /* signals.c */
 int illumos_sig_to_linux(int sig);
+bool illumos_sig_inert(int sig);
 int illumos_sig_from_linux(int sig);
 #define ILLUMOS_SIGACT_SIZE	(73 * 32)
 size_t illumos_fill_sigact(struct task_struct *t, void *buf);

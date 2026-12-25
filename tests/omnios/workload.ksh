@@ -104,6 +104,23 @@ check "32-bit tar" "$(cd /tmp/d32 && /usr/bin/tar cf t.tar p && /usr/bin/tar tf 
 check "32-bit xargs (fork, exec, wait)" "$(print a b | /usr/bin/xargs /usr/bin/echo X 2>&1)" "X a b"
 /usr/bin/rm -r /tmp/d32
 check "32-bit mdb on a 32-bit file" "$(/usr/bin/mdb -e 'main::dis -n 1' /usr/bin/cat < /dev/null 2>&1)" "main:*%esp*"
+# signal handlers: the 32-bit frame, libc's sigacthandler, setcontext()
+print 'echo csh ok\nonintr caught\nkill -INT $$\necho notreached\ncaught:\necho caught SIGINT' > /tmp/t.csh
+check "32-bit csh: handler, setcontext" "$(/usr/bin/csh -f /tmp/t.csh 2>&1)" "csh ok*caught SIGINT"
+check "32-bit csh pipe" "$(/usr/bin/csh -fc 'echo hello | /usr/bin/tr a-z A-Z' 2>&1)" "HELLO"
+/usr/bin/rm /tmp/t.csh
+/usr/bin/dd if=/dev/zero of=/dev/null bs=1 count=50000000 2> /tmp/dd.err &
+D=$!
+sleep 0.5
+kill -INFO $D
+sleep 0.3
+kill -USR1 $D
+sleep 0.3
+check "32-bit dd: SIGINFO, SIGUSR1 handlers return" "$(/usr/bin/ps -o s= -p $D 2>&1)" "*[RSO]*"
+kill $D
+wait $D
+check "32-bit dd: both reports" "$(cat /tmp/dd.err)" "*records in*records out*records in*records out*"
+/usr/bin/rm /tmp/dd.err
 /usr/bin/sleep 60 &
 P=$!
 sleep 0.5

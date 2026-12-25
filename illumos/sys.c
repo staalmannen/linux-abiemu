@@ -658,6 +658,78 @@ static long il_utimesys(struct abi_ctx *ctx)
 	return abi_native4(ctx, nr, dfd, path, (unsigned long)g, flag);
 }
 
+/*
+ * pathconf(path, name), fpathconf(fd, name): illumos' limits, with the
+ * name length from the file system; no ACLs (libsec then uses the
+ * POSIX draft interface, see il_acl) and no extended attributes.
+ */
+static long il_pathconf_do(const struct path *path, int name)
+{
+	struct kstatfs st;
+
+	switch (name) {
+	case 1:  return 32767;			/* _PC_LINK_MAX */
+	case 2:  return 256;			/* _PC_MAX_CANON */
+	case 3:  return 512;			/* _PC_MAX_INPUT */
+	case 4:					/* _PC_NAME_MAX */
+		if (vfs_statfs(path, &st))
+			return 255;
+		return min_t(long, st.f_namelen, 255);
+	case 5:  return 1024;			/* _PC_PATH_MAX */
+	case 6:  return PIPE_BUF;		/* _PC_PIPE_BUF */
+	case 7:  return 1;			/* _PC_NO_TRUNC */
+	case 8:  return 0;			/* _PC_VDISABLE */
+	case 9:  return 1;			/* _PC_CHOWN_RESTRICTED */
+	case 12: return 1;			/* _PC_SYNC_IO */
+	case 10: case 11: case 13: case 14: case 15: case 16: case 17:
+		return 0;
+	case 18: return 1024;			/* _PC_SYMLINK_MAX */
+	case 19: return 1;			/* _PC_2_SYMLINKS */
+	case 20: return 0;			/* _PC_ACL_ENABLED */
+	case 21: return PAGE_SIZE;		/* _PC_MIN_HOLE_SIZE */
+	case 22: case 23: case 24: case 25:
+		return 0;
+	case 26: return 1;			/* _PC_TIMESTAMP_RESOLUTION */
+	case 67: return 64;			/* _PC_FILESIZEBITS */
+	case 100: case 101:
+		return 0;			/* _PC_XATTR_* */
+	}
+	return -EINVAL;
+}
+
+static long il_pathconf(struct abi_ctx *ctx)
+{
+	struct path path;
+	long ret = user_path_at(AT_FDCWD, (const char __user *)ctx->args[0],
+				LOOKUP_FOLLOW, &path);
+
+	if (ret)
+		return ret;
+	ret = il_pathconf_do(&path, ctx->args[1]);
+	path_put(&path);
+	return ret;
+}
+
+static long il_fpathconf(struct abi_ctx *ctx)
+{
+	CLASS(fd, f)(ctx->args[0]);
+
+	if (fd_empty(f))
+		return -EBADF;
+	return il_pathconf_do(&fd_file(f)->f_path, ctx->args[1]);
+}
+
+/* rusagesys(code, rusage *): struct rusage is Linux's, in both models */
+static long il_rusagesys(struct abi_ctx *ctx)
+{
+	static const int who[] = { RUSAGE_SELF, RUSAGE_CHILDREN, RUSAGE_THREAD };
+
+	if (ctx->args[0] >= ARRAY_SIZE(who))
+		return -EINVAL;
+	return abi_native2(ctx, __NR_getrusage, who[ctx->args[0]],
+			   ctx->args[1]);
+}
+
 static long il_fstatvfs(struct abi_ctx *ctx)
 {
 	CLASS(fd, f)(ctx->args[0]);
@@ -1155,6 +1227,9 @@ const struct abi_sysent illumos_sysent[] = {
 	S(acl)		= ABI_EMUL("acl", 4, il_acl),
 	S(facl)		= ABI_EMUL("facl", 4, il_facl),
 	S(utimesys)	= ABI_EMUL("utimesys", 5, il_utimesys),
+	S(pathconf)	= ABI_EMUL("pathconf", 2, il_pathconf),
+	S(fpathconf)	= ABI_EMUL("fpathconf", 2, il_fpathconf),
+	S(rusagesys)	= ABI_EMUL("rusagesys", 2, il_rusagesys),
 };
 
 const unsigned int illumos_nsysent = ARRAY_SIZE(illumos_sysent);
@@ -1589,6 +1664,9 @@ const struct abi_sysent illumos_sysent32[] = {
 	S(lwp_sigmask)	= ABI_EMUL("lwp_sigmask", 4, illumos_sys_lwp_sigmask),
 	S(open)		= ABI_EMUL("open", 3, il32_open),
 	S(context)	= ABI_EMUL("context", 2, il32_sys_context),
+	S(pathconf)	= ABI_EMUL("pathconf", 2, il_pathconf),
+	S(fpathconf)	= ABI_EMUL("fpathconf", 2, il_fpathconf),
+	S(rusagesys)	= ABI_EMUL("rusagesys", 2, il_rusagesys),
 	S(sigaltstack)	= ABI_EMUL("sigaltstack", 2, il32_sys_sigaltstack),
 	S(sigsuspend)	= ABI_EMUL("sigsuspend", 1, illumos_sys_sigsuspend),
 	S(pollsys)	= ABI_EMUL("pollsys", 4, il_pollsys),
@@ -1670,7 +1748,6 @@ const struct abi_sysent illumos_sysent32[] = {
 	S(setrlimit64)	= ABI_EMUL("setrlimit64", 2, il32_setrlimit64),
 	S(lwp_private)	= ABI_EMUL("lwp_private", 3, il32_lwp_private),
 	S(getpagesizes)	= ABI_EMUL("getpagesizes", 2, il32_getpagesizes),
-	/* sigaction: SIG_DFL and SIG_IGN only (no 32-bit signal frames yet) */
 	S(sigaction)	= ABI_EMUL("sigaction", 3, il32_sys_sigaction),
 };
 

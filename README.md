@@ -312,8 +312,9 @@ Working (tested):
   `pwait` and NetBSD's `tail -F` use it.
 * illumos 32-bit (i386) programs: OmniOS's 32-bit `cat`, `ls`, `cp`,
   `grep`, `sed`, `nawk`, `tar`, `pax`, `diff`, `find`, `xargs`, `date`,
-  `pgrep`, `getfacl`, `touch` and many more run alongside the 64-bit
-  ones. `libc`'s `int $0x91` system calls and `int $0xd2` fast traps are
+  `pgrep`, `getfacl`, `touch`, `dd`, `csh` and many more run alongside
+  the 64-bit ones, signal handlers included (the 32-bit frame of
+  illumos' `sendsig32`). `libc`'s `int $0x91` system calls and `int $0xd2` fast traps are
   rewritten to `int $0x80` as they are mapped; the 32-bit structures
   (`stat32`, `stat64` packed, `dirent32`, `rlimit32`, `ucontext32_t`,
   `siginfo32_t`, `stack32_t`, the split 64-bit offsets) are converted;
@@ -321,7 +322,11 @@ Working (tested):
   32-bit `auxv`, `psinfo` and `lwpsinfo`, and a 32-bit process shows as
   `_ILP32` to the 64-bit tools (`pflags`, `pargs`, `ps`).
   `acl()`/`facl()` answer with the trivial ACL made from the mode bits
-  (for 64-bit programs too), `utimesys` sets file times.
+  (for 64-bit programs too), `utimesys` sets file times; `pathconf`,
+  `fpathconf` and `rusagesys` (`getrusage`) are there in both models.
+  `SIGINFO` is Linux signal 32 (so `dd` reports on `kill -INFO`), and
+  `sigaction` on the illumos signals that are never sent here
+  (`SIGWAITING`, `SIGLWP`, `SIGCANCEL`, ...) succeeds without effect.
 * illumos: `mmapobj` (how `ld.so.1` maps libraries), fast traps
   (`int $0xd2`: `gethrtime`, `gettimeofday`), LWPs (`lwp_create` held
   until `lwp_continue`, park/unpark, `lwp_wait`), the kernel side of
@@ -416,9 +421,7 @@ Not done yet (roughly in order of importance):
   Linux uid stays the same); TLS has no SSLv3 and no RC4 or 3DES; `/net/cs` reads only
   `/lib/ndb/local`; mothra (the browser in the default plumbing rules)
   is not in the test root.
-* illumos 32-bit programs: signal handlers (`sigaction` takes only
-  `SIG_DFL` and `SIG_IGN`: no 32-bit signal frames yet, so `dd` and
-  `csh` fail), threads (`lwp_create`), `sendmsg`/`recvmsg`, `statvfs`,
+* illumos 32-bit programs: threads (`lwp_create`), `sendmsg`/`recvmsg`, `statvfs`,
   doors, and the 32-bit `/proc` files other than `auxv`, `psinfo`,
   `lwpsinfo` and `lpsinfo` (refused with `EOVERFLOW`, so the 32-bit
   `mdb` can examine a 32-bit file but not run a process; the 64-bit

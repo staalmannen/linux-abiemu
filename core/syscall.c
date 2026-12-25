@@ -204,8 +204,8 @@ void abi_sys_enter(void *data, struct pt_regs *regs, long id)
 	abi_save_regs(ctx, regs);
 
 	/* calls made by our signal trampoline, see signal.c */
-	if (unlikely(regs->ip - 2 - ABI_TRAMP_ADDR < 12)) {
-		ctx->nr = regs->ip - 2 - ABI_TRAMP_ADDR;
+	if (unlikely(regs->ip - 2 - ABI_TRAMP_ADDR < 28)) {
+		ctx->nr = (regs->ip - 2 - ABI_TRAMP_ADDR) & 15;	/* 32-bit: +16 */
 		memset(ctx->args, 0, sizeof(ctx->args));
 		ret = abi_sig_trap(ctx);
 		if (ctx->state == ABI_ST_NATIVE)
@@ -324,7 +324,7 @@ void abi_sys_exit(void *data, struct pt_regs *regs, long ret)
 			p = abi_task_bind(t, per);
 			if (p && setup && p->exec_setup)
 				p->exec_setup(regs);
-			/* (no 32-bit signal frames yet) */
+			/* (32-bit programs need no traps: compat32.c) */
 			if (p && (p->trap || p->catch_sigs) &&
 			    !abi_user32(regs))
 				abi_trap_setup(p);

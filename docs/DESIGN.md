@@ -553,8 +553,18 @@ reader gets `auxv32_t` (Linux keeps a 32-bit process's saved aux vector
 as 32-bit words), `psinfo32_t` and `lwpsinfo32_t`; the files with no
 32-bit version here yet are refused with `EOVERFLOW` rather than
 misread. A 32-bit process has `pr_dmodel` `PR_MODEL_ILP32` and 32-bit
-`pr_argv`/`pr_envp`. Signal frames, threads and the rest of `/proc` for
-32-bit programs are still to come.
+`pr_argv`/`pr_envp`.
+
+Signals use the same trampoline as for 64-bit programs, with a second
+set of stubs (`int $0x80` at `ABI_TRAMP_ENTRY32` and on) that the
+kernel's i386 `rt_sigaction` is given. Linux builds its
+`rt_sigframe_ia32`; the illumos frame is built below it as
+`sendsig32()` does: `{ retaddr, signo, sip, ucp }` at the stack
+pointer, the `ucontext32_t` and `siginfo32_t` above, entered with the
+stack aligned as after a call. libc's `sigacthandler` leaves through
+`setcontext()`, which on one of these frames copies the registers and
+mask into the Linux frame and ends in the i386 `rt_sigreturn`. Threads
+and the rest of `/proc` for 32-bit programs are still to come.
 
 ## illumos doors
 

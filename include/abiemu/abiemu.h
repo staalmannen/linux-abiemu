@@ -268,6 +268,10 @@ int abi_elf_interp(struct linux_binprm *bprm, const struct elfhdr *eh,
 #define ABI_TRAMP_ENTRY		(ABI_TRAMP_ADDR + 0)
 #define ABI_TRAMP_RETURN	(ABI_TRAMP_ADDR + 4)
 #define ABI_TRAMP_CALL		(ABI_TRAMP_ADDR + 8)	/* ->tramp_call() */
+/* the same three for 32-bit tasks ("int $0x80"); ctx->nr is 0, 4, 8 */
+#define ABI_TRAMP_ENTRY32	(ABI_TRAMP_ADDR + 16)
+#define ABI_TRAMP_RETURN32	(ABI_TRAMP_ADDR + 20)
+#define ABI_TRAMP_CALL32	(ABI_TRAMP_ADDR + 24)
 #define ABI_TRAMP_DATA		(ABI_TRAMP_ADDR + PAGE_SIZE)
 
 struct abi_sigact {
@@ -281,6 +285,36 @@ struct abi_linux_sigframe {
 	u64			pretcode;
 	struct ucontext		uc;
 	struct siginfo		info;
+};
+
+/*
+ * ... and for a 32-bit task (rt_sigframe_ia32): the handler is entered
+ * with sp at pretcode, and pinfo and puc point at the siginfo and the
+ * ucontext_ia32 (flags, link, stack_t, sigcontext_32, sigmask).
+ */
+struct abi_linux_sigframe32 {
+	u32	pretcode;
+	s32	sig;
+	u32	pinfo;
+	u32	puc;
+};
+
+struct abi_sigcontext32 {
+	u16	gs, gsh, fs, fsh, es, esh, ds, dsh;
+	u32	di, si, bp, sp, bx, dx, cx, ax, trapno, err, ip;
+	u16	cs, csh;
+	u32	flags, sp_at_signal;
+	u16	ss, ssh;
+	u32	fpstate, oldmask, cr2;
+};
+
+struct abi_ucontext32 {
+	u32	uc_flags, uc_link;
+	u32	ss_sp;
+	s32	ss_flags;
+	u32	ss_size;
+	struct abi_sigcontext32 uc_mcontext;
+	u32	uc_sigmask[2];
 };
 
 long abi_sigaction(struct abi_ctx *ctx, int lsig,

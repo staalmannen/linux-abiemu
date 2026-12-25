@@ -27,11 +27,23 @@ static const unsigned char il_to_linux[42] = {
 	[20] = SIGWINCH, [21] = SIGURG, [22] = SIGIO, [23] = SIGSTOP,
 	[24] = SIGTSTP, [25] = SIGCONT, [26] = SIGTTIN, [27] = SIGTTOU,
 	[28] = SIGVTALRM, [29] = SIGPROF, [30] = SIGXCPU, [31] = SIGXFSZ,
+	/* no Linux SIGINFO: the first real time signal is free (see below) */
+	[41] = 32,
 };
+
+/*
+ * illumos signals that are never sent here (SIGWAITING, SIGLWP,
+ * SIGFREEZE, SIGTHAW, SIGCANCEL, SIGLOST, SIGXRES, SIGJVM1, SIGJVM2):
+ * sigaction() on them succeeds and does nothing, as libc and csh expect.
+ */
+bool illumos_sig_inert(int sig)
+{
+	return sig >= 32 && sig <= 40;
+}
 
 int illumos_sig_to_linux(int sig)
 {
-	if (sig >= 0 && sig < IL_SIGRTMIN)
+	if (sig >= 0 && sig < IL_SIGRTMIN)	/* (and SIGINFO, 41) */
 		return sig ? (il_to_linux[sig] ?: -1) : 0;
 	if (sig < IL_NSIG && SIGRTMIN + 2 + sig - IL_SIGRTMIN <= _NSIG)
 		return SIGRTMIN + 2 + sig - IL_SIGRTMIN;
@@ -173,6 +185,13 @@ long illumos_sys_sigaction(struct abi_ctx *ctx)
 	struct illumos_sigaction isa;
 	struct abi_sigact act;
 
+	if (lsig <= 0 && illumos_sig_inert(ctx->args[0])) {
+		memset(&isa, 0, sizeof(isa));		/* SIG_DFL */
+		if (ctx->args[2] &&
+		    copy_to_user((void __user *)ctx->args[2], &isa, sizeof(isa)))
+			return -EFAULT;
+		return 0;
+	}
 	if (lsig <= 0)
 		return -EINVAL;
 	if (ctx->args[1]) {
@@ -530,6 +549,10 @@ struct illumos_sigframe {
 
 #define ILLUMOS_FRAME_MAGIC	0x616269696c6c756dULL
 
+static int il32_sig_deliver(struct abi_ctx *ctx, int lsig,
+			    unsigned long handler, unsigned long lframe);
+static long il32_sigreturn_frame(struct abi_ctx *ctx, unsigned long uc);
+
 int illumos_sig_deliver(struct abi_ctx *ctx, int lsig, unsigned long handler,
 			unsigned long lframe)
 {
@@ -557,6 +580,8 @@ int illumos_sig_deliver(struct abi_ctx *ctx, int lsig, unsigned long handler,
 		spin_unlock_irq(&current->sighand->siglock);
 		return abi_sigreturn(ctx, lframe);
 	}
+	if (abi_user32(regs))
+		return il32_sig_deliver(ctx, lsig, handler, lframe);
 
 	lf = kmalloc(sizeof(*lf), GFP_KERNEL);
 	f = kzalloc(sizeof(*f), GFP_KERNEL);
@@ -646,6 +671,8 @@ out:
 long illumos_sig_return(struct abi_ctx *ctx)
 {
 	/* %rsp points at the pad word that follows the return address */
+	if (abi_user32(ctx->regs))	/* at signo: the ucontext is 12 on */
+		return il32_sigreturn_frame(ctx, ctx->regs->sp + 12);
 	return illumos_sigreturn_frame(ctx, ctx->regs->sp + 8);
 }
 
@@ -838,8 +865,13 @@ long il32_sys_context(struct abi_ctx *ctx)
 	switch ((int)ctx->args[0]) {
 	case 0:
 		return il32_getcontext(ctx, ctx->args[1]);
-	case 1:
-		return il32_setcontext(ctx, ctx->args[1]);
+	case 1: {
+		long ret = il32_sigreturn_frame(ctx, ctx->args[1]);
+
+		if (ret == -EINVAL)
+			ret = il32_setcontext(ctx, ctx->args[1]);
+		return ret;
+	}
 	case 2:		/* no user level thread stack recorded */
 		return put_user(0U, (u32 __user *)ctx->args[1]) ? -EFAULT : 0;
 	case 3:
@@ -889,21 +921,21 @@ long il32_sys_waitsys(struct abi_ctx *ctx)
 
 /*
  * sigaction() of a 32-bit program: struct sigaction32 is { int
- * sa_flags; u32 handler; u32 sa_mask[4]; int resv[2]; }.  Only SIG_DFL
- * and SIG_IGN for now (they need no signal frame), through the i386
- * rt_sigaction() and its struct { handler, flags, restorer, mask[2] }.
+ * sa_flags; u32 handler; u32 sa_mask[4]; int resv[2]; }.  The rest is
+ * as for 64-bit programs: handlers go through the trampoline.
  */
 static long il32_sigaction_post(struct abi_ctx *ctx, long ret)
 {
-	u32 l[5], isa[8] = { 0 };
+	u32 isa[8] = { 0 };
+	struct abi_sigact old;
 
 	if (ret || !ctx->args[2])
 		return ret;
-	if (copy_from_user(l, (void __user *)ctx->priv[0], sizeof(l)))
+	if (abi_sigaction_old(ctx, &old))
 		return -EFAULT;
-	isa[0] = il_saflags_conv(l[1], false);
-	isa[1] = l[0];
-	illumos_sigset_from_linux((u64)l[4] << 32 | l[3], &isa[2]);
+	isa[0] = il_saflags_conv(old.flags, false);
+	isa[1] = old.handler;
+	illumos_sigset_from_linux(old.mask, &isa[2]);
 	return copy_to_user((void __user *)ctx->args[2], isa, sizeof(isa)) ?
 	       -EFAULT : 0;
 }
@@ -911,35 +943,28 @@ static long il32_sigaction_post(struct abi_ctx *ctx, long ret)
 long il32_sys_sigaction(struct abi_ctx *ctx)
 {
 	int lsig = illumos_sig_to_linux(ctx->args[0]);
-	u32 __user *gact = NULL, *gold = NULL;
+	struct abi_sigact act;
+	u32 isa[8];
 
+	if (lsig <= 0 && illumos_sig_inert(ctx->args[0])) {
+		memset(isa, 0, sizeof(isa));		/* SIG_DFL */
+		if (ctx->args[2] &&
+		    copy_to_user((void __user *)ctx->args[2], isa, sizeof(isa)))
+			return -EFAULT;
+		return 0;
+	}
 	if (lsig <= 0)
 		return -EINVAL;
 	if (ctx->args[1]) {
-		u32 isa[8], l[5];
-		u64 mask;
-
 		if (copy_from_user(isa, (void __user *)ctx->args[1], sizeof(isa)))
 			return -EFAULT;
-		if (isa[1] > 1)		/* a handler: no 32-bit frames yet */
-			return -ENOSYS;
-		mask = illumos_sigset_to_linux(&isa[2]);
-		l[0] = isa[1];
-		l[1] = il_saflags_conv(isa[0], true) & ~SA_RESTORER;
-		l[2] = 0;
-		l[3] = mask;
-		l[4] = mask >> 32;
-		gact = abi_gap(ctx, sizeof(l));
-		if (copy_to_user(gact, l, sizeof(l)))
-			return -EFAULT;
+		act.handler = isa[1];
+		act.flags = il_saflags_conv(isa[0], true);
+		act.mask = illumos_sigset_to_linux(&isa[2]);
 	}
-	if (ctx->args[2]) {
-		gold = abi_gap(ctx, 5 * sizeof(u32));
-		ctx->priv[0] = (unsigned long)gold;
-		ctx->post = il32_sigaction_post;
-	}
-	return abi_native4(ctx, __NR_rt_sigaction, lsig, (unsigned long)gact,
-			   (unsigned long)gold, 8);
+	ctx->post = il32_sigaction_post;
+	return abi_sigaction(ctx, lsig, ctx->args[1] ? &act : NULL,
+			     ctx->args[2] != 0);
 }
 
 /*
@@ -982,4 +1007,143 @@ long il32_sys_sigaltstack(struct abi_ctx *ctx)
 	ctx->post = il32_sigaltstack_post;
 	return abi_native2(ctx, __NR_sigaltstack, (unsigned long)gss,
 			   (unsigned long)goss);
+}
+
+/*
+ * Signal frames for 32-bit programs, as illumos' sendsig32() builds
+ * them: the handler is entered with sp at { retaddr, signo, sip, ucp },
+ * the ucontext32_t and the siginfo32_t above.  Like the 64-bit one the
+ * frame is built from the Linux (rt_sigframe_ia32) frame below it, and
+ * libc's sigacthandler leaves through setcontext() on our ucontext,
+ * which is then a sigreturn; so is a plain return to retaddr.
+ */
+struct il32_sigframe {
+	u32			retaddr, signo, sip, ucp;
+	struct il_ucontext32	uc;
+	s32			si[32];
+	u64			magic;
+	u32			lframe, pad;
+};
+
+/* Linux's compat siginfo (at @l) as illumos' siginfo32_t */
+static void il32_siginfo_from_linux(const s32 *l, s32 *si, int lsig,
+				    int trapno)
+{
+	memset(si, 0, 128);
+	si[0] = illumos_sig_from_linux(lsig);
+	si[1] = l[2];			/* si_code */
+	si[2] = l[1];			/* si_errno */
+	switch (lsig) {
+	case SIGSEGV: case SIGBUS: case SIGILL: case SIGFPE: case SIGTRAP:
+		si[3] = l[3];		/* si_addr */
+		si[4] = trapno;
+		break;
+	case SIGCHLD:
+		si[3] = l[3];		/* pid */
+		si[4] = l[6];		/* utime */
+		si[5] = l[2] == CLD_EXITED ? l[5] : illumos_sig_from_linux(l[5]);
+		si[6] = l[7];		/* stime */
+		break;
+	default:
+		si[3] = l[3];		/* pid */
+		si[4] = l[4];		/* uid */
+		si[5] = l[5];		/* sigval */
+	}
+}
+
+static int il32_sig_deliver(struct abi_ctx *ctx, int lsig,
+			    unsigned long handler, unsigned long lframe)
+{
+	struct pt_regs *regs = ctx->regs;
+	struct abi_linux_sigframe32 lh;
+	struct abi_ucontext32 luc;
+	struct abi_sigcontext32 *sc = &luc.uc_mcontext;
+	struct il32_sigframe *f;
+	s32 linfo[32];
+	unsigned long sp;
+	u32 *g;
+	int err = -EFAULT;
+
+	if (copy_from_user(&lh, (void __user *)lframe, sizeof(lh)) ||
+	    copy_from_user(&luc, (void __user *)(unsigned long)lh.puc, sizeof(luc)) ||
+	    copy_from_user(linfo, (void __user *)(unsigned long)lh.pinfo, sizeof(linfo)))
+		return -EFAULT;
+	f = kzalloc(sizeof(*f), GFP_KERNEL);
+	if (!f)
+		return -ENOMEM;
+	sp = ((lframe - sizeof(*f)) & ~15UL) - 4;	/* as after a call */
+	f->retaddr = ABI_TRAMP_RETURN32;
+	f->signo = illumos_sig_from_linux(lsig);
+	f->sip = sp + offsetof(struct il32_sigframe, si);
+	f->ucp = sp + offsetof(struct il32_sigframe, uc);
+	f->magic = ILLUMOS_FRAME_MAGIC;
+	f->lframe = lframe;
+	f->uc.uc_flags = UC_SIGMASK | UC_STACK | UC_CPU;
+	illumos_sigset_from_linux((u64)luc.uc_sigmask[1] << 32 | luc.uc_sigmask[0],
+				  f->uc.uc_sigmask);
+	f->uc.ss_sp = luc.ss_sp;
+	f->uc.ss_size = luc.ss_size;
+	f->uc.ss_flags = (luc.ss_flags & SS_ONSTACK) ? 1 : 0;
+	g = f->uc.gregs;
+	g[G32_GS] = sc->gs; g[G32_FS] = sc->fs; g[G32_ES] = sc->es;
+	g[G32_DS] = sc->ds; g[G32_EDI] = sc->di; g[G32_ESI] = sc->si;
+	g[G32_EBP] = sc->bp; g[G32_ESP] = sc->sp; g[G32_EBX] = sc->bx;
+	g[G32_EDX] = sc->dx; g[G32_ECX] = sc->cx; g[G32_EAX] = sc->ax;
+	g[G32_TRAPNO] = sc->trapno; g[G32_ERR] = sc->err;
+	g[G32_EIP] = sc->ip; g[G32_CS] = sc->cs; g[G32_EFL] = sc->flags;
+	g[G32_UESP] = sc->sp; g[G32_SS] = sc->ss;
+	f->uc.fpregs[0] = 0x37f;
+	f->uc.fpregs[28] = 0x1f80;
+	il32_siginfo_from_linux(linfo, f->si, lsig, sc->trapno);
+	if (copy_to_user((void __user *)sp, f, sizeof(*f)))
+		goto out;
+	regs->sp = sp;
+	regs->ip = handler;
+	regs->ax = 0;
+	err = 0;
+out:
+	kfree(f);
+	return err;
+}
+
+/* setcontext() on one of our frames' ucontexts, or a return to retaddr */
+static long il32_sigreturn_frame(struct abi_ctx *ctx, unsigned long uc)
+{
+	unsigned long base = uc - offsetof(struct il32_sigframe, uc);
+	struct abi_linux_sigframe32 lh;
+	struct abi_ucontext32 __user *luc;
+	struct abi_sigcontext32 sc;
+	struct il32_sigframe *f;
+	long ret = -EFAULT;
+	u64 mask;
+	u32 *g;
+
+	f = kmalloc(sizeof(*f), GFP_KERNEL);
+	if (!f)
+		return -ENOMEM;
+	if (copy_from_user(f, (void __user *)base, sizeof(*f)))
+		goto out;
+	ret = -EINVAL;
+	if (f->magic != ILLUMOS_FRAME_MAGIC)
+		goto out;
+	ret = -EFAULT;
+	if (copy_from_user(&lh, (void __user *)(unsigned long)f->lframe, sizeof(lh)))
+		goto out;
+	luc = (void __user *)(unsigned long)lh.puc;
+	if (copy_from_user(&sc, &luc->uc_mcontext, sizeof(sc)))
+		goto out;
+	g = f->uc.gregs;
+	sc.di = g[G32_EDI]; sc.si = g[G32_ESI]; sc.bp = g[G32_EBP];
+	sc.sp = g[G32_UESP]; sc.bx = g[G32_EBX]; sc.dx = g[G32_EDX];
+	sc.cx = g[G32_ECX]; sc.ax = g[G32_EAX]; sc.ip = g[G32_EIP];
+	sc.flags = g[G32_EFL];
+	mask = illumos_sigset_to_linux(f->uc.uc_sigmask);
+	if (copy_to_user(&luc->uc_mcontext, &sc, sizeof(sc)) ||
+	    put_user((u32)mask, &luc->uc_sigmask[0]) ||
+	    put_user((u32)(mask >> 32), &luc->uc_sigmask[1]))
+		goto out;
+	ret = abi_sigreturn(ctx, f->lframe);
+out:
+	kfree(f);
+	return ret;
 }
