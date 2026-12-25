@@ -113,6 +113,16 @@ int main(int argc, char **argv)
 	readpix(0, 20, 20, px, 1);
 	check(isrgb(px, 127, 0, 128), "alpha compositing: half blue over red");
 
+	/* a font cache is one row of characters, however large they are */
+	check(allocimage(5, GREY8, 0, 0, 0, 40000, 200, 0x000000FF) > 0, "an image wider than 16384");
+	draw(5, 3, 3, 39990, 190, 40000, 200, 0, 0);
+	flush();
+	check(readpix(5, 39995, 195, px, 1) == 1 && px[0] == 255, "... and its far corner");
+	check(allocimage(6, GREY8, 0, 0, 0, 1 << 20, 1 << 20, 0x000000FF) < 0, "one of 2^40 pixels is refused");
+	check(allocimage(6, GREY8, 0, -0x7fffffff, 0, 0x7fffffff, 1, 0x000000FF) < 0, "and one wider than an int");
+	bc('f'); bl(5);
+	flush();
+
 	/* line, ellipse, polygon */
 	bc('L'); bl(0); bpt(200, 100); bpt(300, 100); bl(0); bl(0); bl(2);
 	bl(2); bpt(0, 0);
