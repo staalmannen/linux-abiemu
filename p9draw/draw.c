@@ -202,10 +202,16 @@ struct dimg *dimg_alloc(u32 chan, bool repl, struct rect r, struct rect clipr,
 	u32 p;
 	int depth = chan_depth(chan);
 
+	s64 dx = (s64)r.max.x - r.min.x, dy = (s64)r.max.y - r.min.y;
+
+	/*
+	 * The area is what costs memory.  libdraw keeps the characters of a
+	 * font side by side in one image, far wider than any screen.
+	 */
 	if (depth <= 0 || depth > 32 || rect_empty(&r) ||
-	    rect_dx(&r) > 16384 || rect_dy(&r) > 16384)
+	    dx > 1 << 24 || dy > 1 << 24 || dx * dy > 1 << 28)
 		return NULL;
-	npx = (size_t)rect_dx(&r) * rect_dy(&r);
+	npx = dx * dy;
 	i = kzalloc(sizeof(*i), GFP_KERNEL);
 	if (!i)
 		return NULL;
