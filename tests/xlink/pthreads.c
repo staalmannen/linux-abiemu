@@ -47,10 +47,14 @@ static pthread_mutex_t lock;
 static pthread_cond_t cv;
 static sem_t sem;
 static int counter, ready, go;
+static pthread_t self[NTHREAD];
 
 static void *worker(void *arg)
 {
 	int i;
+
+	/* the thread's own id, through its thread pointer (%fs, %gs) */
+	self[(long)arg - 1] = pthread_self();
 
 	pthread_mutex_lock(&lock);
 	ready++;
@@ -95,6 +99,10 @@ int main(void)
 	for (i = 0; i < NTHREAD; i++) {
 		if (pthread_join(t[i], &ret) || ret != (void *)(long)(i + 1))
 			ok = 0;
+		if (self[i] != t[i]) {
+			printf("thread %d: pthread_self() is not its id\n", i + 1);
+			ok = 0;
+		}
 	}
 	printf("counter %d (expect %d), joins %s\n", counter, NTHREAD * NLOOP,
 	       ok ? "ok" : "FAILED");

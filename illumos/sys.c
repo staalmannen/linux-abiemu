@@ -1664,6 +1664,13 @@ const struct abi_sysent illumos_sysent32[] = {
 	S(lwp_sigmask)	= ABI_EMUL("lwp_sigmask", 4, illumos_sys_lwp_sigmask),
 	S(open)		= ABI_EMUL("open", 3, il32_open),
 	S(context)	= ABI_EMUL("context", 2, il32_sys_context),
+	/* threads: lwp_create reads a ucontext32_t, the rest pass ids */
+	S(lwp_create)	= ABI_EMUL("lwp_create", 3, il32_lwp_create),
+	S(lwp_exit)	= ABI_EMUL("lwp_exit", 0, il_lwp_exit),
+	S(lwp_continue)	= ABI_EMUL("lwp_continue", 1, il_lwp_continue),
+	S(lwp_suspend)	= ABI_EMUL("lwp_suspend", 1, il_lwp_suspend),
+	S(lwp_wait)	= ABI_EMUL("lwp_wait", 2, il_lwp_wait),
+	S(lwp_detach)	= ABI_EMUL("lwp_detach", 1, il_lwp_detach),
 	S(pathconf)	= ABI_EMUL("pathconf", 2, il_pathconf),
 	S(fpathconf)	= ABI_EMUL("fpathconf", 2, il_fpathconf),
 	S(rusagesys)	= ABI_EMUL("rusagesys", 2, il_rusagesys),

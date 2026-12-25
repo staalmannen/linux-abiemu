@@ -143,6 +143,27 @@ unsigned int il32_set_gs(unsigned long base)
 	return sel;
 }
 
+/*
+ * The same for a new thread that has not run yet: its own copy of the
+ * TLS descriptors (copied from the creator by clone()) gets the base,
+ * and the context switch loads it with the selector.
+ */
+void il32_set_task_gs(struct task_struct *t, unsigned long base)
+{
+	struct user_desc u = {
+		.entry_number	= GDT_ENTRY_TLS_MIN,
+		.base_addr	= base,
+		.limit		= 0xfffff,
+		.seg_32bit	= 1,
+		.limit_in_pages	= 1,
+		.useable	= 1,
+	};
+
+	fill_ldt(&t->thread.tls_array[0], &u);
+	t->thread.gsindex = (GDT_ENTRY_TLS_MIN << 3) | 3;
+	t->thread.gsbase = base;
+}
+
 /* an anonymous mapping below 4 GiB, outside a 32-bit system call too */
 unsigned long il32_map_anon(unsigned long len)
 {

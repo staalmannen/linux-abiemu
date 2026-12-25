@@ -24,6 +24,8 @@ extern const unsigned int illumos_nsysent32;
 int il32_patch(unsigned long start, unsigned long len);
 int il32_patch_image(unsigned long base, unsigned long bias);
 unsigned int il32_set_gs(unsigned long base);
+void il32_set_task_gs(struct task_struct *t, unsigned long base);
+long il32_lwp_create(struct abi_ctx *ctx);
 unsigned long il32_map_anon(unsigned long len);
 struct sigcontext;
 int illumos_fasttrap(struct sigcontext *sc);

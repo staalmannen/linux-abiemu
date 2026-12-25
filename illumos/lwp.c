@@ -83,6 +83,33 @@ long il_lwp_create(struct abi_ctx *ctx)
 				    g[G_FSBASE], 0, 0, false);
 }
 
+/*
+ * lwp_create() of a 32-bit program: ucontext32_t has the mask at 8 and
+ * the 19 registers at 36.  libc puts the thread pointer in the unused
+ * ESP slot and LWPGS_SEL in GS "so __lwp_create() can setup %gs
+ * atomically"; the new thread gets its own TLS descriptor for it in
+ * illumos_lwp_fork_task(), before it first runs.
+ */
+long il32_lwp_create(struct abi_ctx *ctx)
+{
+	enum { EBP = 6, ESP = 7, EIP = 14, UESP = 17 };
+	u32 g[19], mask[2];
+
+	if (ctx->args[1] & ~(LWP_DAEMON | LWP_DETACHED | LWP_SUSPENDED))
+		return -EINVAL;
+	if (copy_from_user(g, (void __user *)ctx->args[0] + 36, sizeof(g)) ||
+	    copy_from_user(mask, (void __user *)ctx->args[0] + 8, sizeof(mask)))
+		return -EFAULT;
+	ctx->priv[0] = illumos_sigset_to_linux(mask);
+	ctx->priv[1] = ctx->args[2];
+	ctx->priv[2] = ctx->args[1];
+	ctx->priv[5] = g[EBP];
+	ctx->post = il_lwp_create_post;
+	/* the thread pointer travels as the "argument" (priv[4], %edi) */
+	return abi_bsd_clone_thread(ctx, g[EIP], g[ESP], g[UESP], 0, 0, 0,
+				    false);
+}
+
 /* fork hooks: the new LWP's registers, signal mask and hold */
 void illumos_lwp_fork_child(struct abi_ctx *parent, struct pt_regs *child)
 {
@@ -99,6 +126,8 @@ void illumos_lwp_fork_task(struct abi_ctx *parent, struct task_struct *child)
 	set.sig[0] = parent->priv[0];
 	sigdelsetmask(&set, sigmask(SIGKILL) | sigmask(SIGSTOP));
 	child->blocked = set;		/* not running yet */
+	if (abi_user32(parent->regs))
+		il32_set_task_gs(child, parent->priv[4]);
 	if (parent->priv[2] & LWP_SUSPENDED)
 		xa_store(&il_held, task_pid_nr(child), xa_mk_value(1),
 			 GFP_ATOMIC);

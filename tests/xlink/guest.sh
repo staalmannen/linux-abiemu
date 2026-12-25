@@ -2,14 +2,14 @@
 cd /mod; insmod abiemu.ko trace=1; insmod abi_bsd.ko
 insmod abi_freebsd.ko; insmod abi_netbsd.ko; insmod abi_illumos.ko
 ip link set lo up 2>/dev/null || ifconfig lo 127.0.0.1 up 2>/dev/null
-for os in freebsd netbsd illumos; do
+for os in freebsd netbsd illumos omnios; do
 	R=/roots/$os
 	mounted=
-	for prog in pthreads sockets kqueue pshared robust doors procfs procctl; do
+	for prog in pthreads pthreads32 sockets kqueue pshared robust doors procfs procctl; do
 		[ -e /t/$prog-$os ] || continue
 		if [ -z "$mounted" ]; then
 			mount -t devtmpfs dev $R/dev; mkdir -p $R/tmp; mounted=1
-			if [ $os = illumos ]; then
+			if [ $os = illumos ] || [ $os = omnios ]; then
 				mkdir -p $R/proc; mount -t ilproc none $R/proc
 			fi
 		fi
@@ -17,7 +17,7 @@ for os in freebsd netbsd illumos; do
 		args=; [ $prog = procfs ] && args=arg1
 		timeout 60 chroot $R /tmp/$prog $args > /tmp/out 2>&1
 		cat /tmp/out
-		grep -q "RESULT $prog: PASS" /tmp/out &&
+		grep -q "RESULT ${prog%32}: PASS" /tmp/out &&
 			echo "RESULT $prog-$os: PASS" || echo "RESULT $prog-$os: FAIL"
 	done
 done

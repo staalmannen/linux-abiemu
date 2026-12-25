@@ -54,7 +54,7 @@ run-bsdnet:
 	else echo "RESULT bsdnet: SKIP (needs roots/freebsd and roots/netbsd)"; fi
 
 # POSIX threads (and illumos sockets) with each system's own libraries
-XL_PROGS = xlink/pthreads-freebsd xlink/kqueue-freebsd xlink/pshared-freebsd \
+XL_PROGS = xlink/pthreads-freebsd xlink/pthreads32-omnios xlink/kqueue-freebsd xlink/pshared-freebsd \
 	xlink/robust-freebsd \
 	xlink/pthreads-netbsd xlink/pshared-netbsd xlink/pthreads-illumos \
 	xlink/sockets-illumos xlink/doors-illumos xlink/procfs-illumos \
@@ -62,7 +62,7 @@ XL_PROGS = xlink/pthreads-freebsd xlink/kqueue-freebsd xlink/pshared-freebsd \
 run-threads:
 	@$(MAKE) -s -C xlink
 	@if [ -n "$$(ls $(XL_PROGS) 2>/dev/null)" ]; then \
-		./run-qemu.sh $$(for r in freebsd netbsd illumos; do \
+		./run-qemu.sh $$(for r in freebsd netbsd illumos omnios; do \
 			[ -d roots/$$r/lib ] && echo -r $$r=roots/$$r; done) \
 			xlink/guest.sh $$(ls $(XL_PROGS) 2>/dev/null) | \
 			grep -a -E '^(RESULT|counter|\[)'; \

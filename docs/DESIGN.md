@@ -563,8 +563,16 @@ kernel's i386 `rt_sigaction` is given. Linux builds its
 pointer, the `ucontext32_t` and `siginfo32_t` above, entered with the
 stack aligned as after a call. libc's `sigacthandler` leaves through
 `setcontext()`, which on one of these frames copies the registers and
-mask into the Linux frame and ends in the i386 `rt_sigreturn`. Threads
-and the rest of `/proc` for 32-bit programs are still to come.
+mask into the Linux frame and ends in the i386 `rt_sigreturn`.
+
+For a new thread 32-bit libc puts the start in `EIP`, `UESP` and `EBP`
+of a `ucontext32_t` and, since i386 has no spare register for it, the
+thread pointer in the unused `ESP` slot. The thread is cloned as for
+64-bit programs, without `CLONE_SETTLS` (whose i386 meaning is a
+`user_desc`); the `fork_task` hook then writes the base into the new
+task's own copy of the TLS descriptors and sets its `%gs` selector,
+which the context switch loads before it first runs. The rest of
+`/proc` for 32-bit programs is still to come.
 
 ## illumos doors
 
