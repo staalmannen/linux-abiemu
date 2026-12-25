@@ -29,9 +29,11 @@ libraries (FreeBSD libthr, NetBSD libpthread) run multithreaded programs.
 illumos programs run with the system's own dynamic linker and libraries,
 and OmniOS's own commands run in a chroot of OmniOS packages: `ksh93`,
 `ps`, the process tools (`pstack`, `pmap`, `pargs`, `pcred`, `psig`,
-`ptree`, `pwdx`, `pfiles`, ...), `truss` and `mdb`. No OpenBSD userland was available
-in the development environment, so OpenBSD is only exercised by the
-freestanding test programs in `tests/rawsys`.
+`ptree`, `pwdx`, `pfiles`, ...), `truss` and `mdb`. OpenBSD's own
+dynamically linked commands run from its i386 base set (see below); on
+amd64, OpenBSD is exercised by the freestanding test programs in
+`tests/rawsys`. The i386 userlands of FreeBSD, NetBSD and OpenBSD run
+the same shell workload as the amd64 FreeBSD and NetBSD roots.
 
 9front runs from the root archive of [nativix][7]: `rc`, the usual tools,
 `mk`, `ramfs` mounted over 9P, and graphical programs on `/dev/draw`:
@@ -88,7 +90,15 @@ sudo scripts/abiemu-chroot freebsd /srv/roots/freebsd
 sudo scripts/abiemu-chroot netbsd /srv/roots/netbsd /bin/ls -l /
 sudo scripts/abiemu-chroot plan9 /srv/roots/9front     # rc
 sudo scripts/abiemu-chroot illumos /srv/roots/omnios /usr/bin/ksh93
+scripts/fetch-roots.sh /srv/roots bsd386    # i386 FreeBSD, NetBSD and OpenBSD
+sudo scripts/abiemu-chroot openbsd /srv/roots/bsd386/openbsd
 ```
+
+For BSD and illumos roots, `abiemu-chroot` also gives `/dev/fd` and
+`/dev/stdin`, `/dev/stdout` and `/dev/stderr` (through a Linux procfs
+mounted at `/dev/.lxproc`). OpenBSD's base set ships `/usr/libexec/ld.so`
+without an execute bit, which Linux needs on a dynamic linker;
+`abiemu-chroot` adds one and says so.
 
 The OmniOS tree (`scripts/fetch-omnios.py`, which `fetch-roots.sh` runs)
 is a set of packages from pkg.omnios.org rather than an installed
@@ -267,6 +277,10 @@ Each suite boots the kernel in QEMU with a busybox initramfs:
   `/dev/draw`. The last one also checks the frame buffer.
 * `9front`: 9front's own `rc`, tools, `ramfs` and `clock`.
 * `freebsd`, `netbsd`: a shell workload in a chroot of the real systems.
+* `bsd386`: the same workload in chroots of the i386 FreeBSD, NetBSD and
+  OpenBSD base sets, started with `abiemu-chroot` (roots from
+  `fetch-roots.sh tests/roots bsd386`, which is not part of the default
+  fetch: about 500 MB of downloads).
 * `bsdnet`: NetBSD's `httpd`, `ftp`, `nc` and FreeBSD's `fetch` over TCP.
 * `threads`: a pthreads program linked against FreeBSD's libthr,
   NetBSD's libpthread and illumos' libc, a sockets test linked
@@ -284,8 +298,8 @@ Each suite boots the kernel in QEMU with a busybox initramfs:
 ## Status and limitations
 
 Working (tested):
-* FreeBSD and NetBSD base system tools; OpenBSD basics; illumos programs
-  using the real `ld.so.1` and libc.
+* FreeBSD and NetBSD base system tools; OpenBSD's dynamically linked
+  base tools (i386); illumos programs using the real `ld.so.1` and libc.
 * Processes, files, directories, pipes, terminals (termios), signals with
   handlers, resource limits, `sysctl` for the common nodes.
 * BSD sockets: IPv4/IPv6/Unix, `sa_len` sockaddrs, socket options,
@@ -425,8 +439,17 @@ Working (tested):
   and `_umtx_op`, kqueue with the i386 `struct kevent`, sockets and
   descriptor passing, and the time structures (32-bit `time_t` on
   FreeBSD, 64-bit with a 12-byte `timespec`/`timeval` on NetBSD and
-  OpenBSD). Tested with `rawsys` built `-m32` (`make run-rawsys`), not
-  yet with a real i386 userland.
+  OpenBSD). Tested with `rawsys` built `-m32` (`make run-rawsys`), and
+  with the real i386 userlands of FreeBSD 14.5, NetBSD 10.2 and OpenBSD
+  7.9 (`make run-bsd386`): their shells, `ls`, `cp`, `find`, `awk`,
+  `sort`, `tail -F` and the rest of the shared workload, dynamically
+  linked.
+* OpenBSD's dynamic linker: `mquery` to find room for a library, maps
+  with `__MAP_NOREPLACE`, the executable's base in `AT_BASE` for a
+  static PIE, and binaries marked `ELFOSABI_OPENBSD`.
+* FreeBSD process descriptors (`pdfork`, `pdkill`, `pdgetpid`) on
+  Linux pidfds, which casper (`libcasper`, used by `tail` and other base
+  tools) needs; `copy_file_range` between file systems.
 
 Not done yet (roughly in order of importance):
 * illumos: stops for signals that are blocked or ignored when sent,
@@ -459,8 +482,10 @@ Not done yet (roughly in order of importance):
   are untested (the test VM's CPU has AVX only); a 32-bit controller's
   `PCSXREG` is untested.
 * `/dev/draw`: arcs; line end styles.
-* BSD i386 programs: a real i386 userland is untested (the test roots
-  are amd64); FreeBSD's i386 `sysarch` handles only the `%gs` base;
+* FreeBSD process descriptors: closing the last one does not kill the
+  child (as it does on FreeBSD without `PD_DAEMON`), and `fstat` on one
+  does not report a process descriptor.
+* BSD i386 programs: FreeBSD's i386 `sysarch` handles only the `%gs` base;
   `ioctl`s, `sysctl`s and other calls whose structures hold pointers or
   `long`s are passed on unconverted; on NetBSD and OpenBSD, time
   structures are converted only for `kevent`, `nanosleep`, `clock_*`,

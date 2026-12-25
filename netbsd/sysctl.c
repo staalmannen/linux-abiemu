@@ -35,7 +35,7 @@ static int netbsd_sysctl_value(const int *mib, unsigned int len, void *buf,
 	case 1 << 16 | 61:	return abi_sysctl_random(buf, 4);	/* urandom */
 	case 1 << 16 | 81:	return abi_sysctl_random(buf, want);	/* arandom */
 	case 6 << 16 | 1:
-	case 6 << 16 | 10:	return abi_sysctl_str(buf, "amd64");
+	case 6 << 16 | 10:	return abi_sysctl_str(buf, abi_bsd_machine());
 	case 6 << 16 | 2:	return abi_sysctl_str(buf, "Linux abiemu virtual CPU");
 	case 6 << 16 | 3:
 	case 6 << 16 | 16:	return abi_sysctl_int(buf, num_online_cpus());

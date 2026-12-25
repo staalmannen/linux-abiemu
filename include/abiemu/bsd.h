@@ -90,6 +90,32 @@ static inline int abi_bsd_get_ulong(struct abi_ctx *ctx, unsigned long u,
 	return 0;
 }
 
+/* hw.machine, hw.machine_arch */
+static inline const char *abi_bsd_machine(void)
+{
+	return abi_user32(current_pt_regs()) ? "i386" : "amd64";
+}
+
+/* a size_t in the calling program's memory (sysctl's *oldlenp) */
+static inline int abi_bsd_get_size(const void __user *u, size_t *v)
+{
+	u32 w;
+
+	if (!abi_user32(current_pt_regs()))
+		return get_user(*v, (const size_t __user *)u);
+	if (get_user(w, (const u32 __user *)u))
+		return -EFAULT;
+	*v = w;
+	return 0;
+}
+
+static inline int abi_bsd_put_size(void __user *u, size_t v)
+{
+	if (abi_user32(current_pt_regs()))
+		return put_user((u32)v, (u32 __user *)u);
+	return put_user(v, (size_t __user *)u);
+}
+
 /* the thread pointer: %fs base, or for i386 programs %gs */
 long abi_bsd_set_tls(struct abi_ctx *ctx, unsigned long base);
 long abi_bsd_get_tls(struct abi_ctx *ctx, unsigned long *base);
@@ -174,6 +200,7 @@ long bsd_sys_vfork(struct abi_ctx *ctx);
 long bsd_sys_open(struct abi_ctx *ctx);
 long bsd_sys_lseek(struct abi_ctx *ctx);
 long bsd_sys_nanosleep(struct abi_ctx *ctx);
+long abi_bsd_statfs(int fd, unsigned long upath, void __user *g);
 void __user *abi_bsd_ts_in(struct abi_ctx *ctx, unsigned long uts);
 long abi_bsd_clock(struct abi_ctx *ctx, bool res, int id, unsigned long uts);
 long abi_bsd_ppoll(struct abi_ctx *ctx, void __user *gset);

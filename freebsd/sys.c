@@ -5,6 +5,11 @@
 #include <linux/kernel.h>
 #include <linux/uaccess.h>
 #include <linux/fs.h>
+#include <linux/file.h>
+#include <linux/sizes.h>
+#include <linux/sched.h>
+#include <linux/pid.h>
+#include <uapi/linux/magic.h>
 #include <linux/stat.h>
 #include <linux/statfs.h>
 #include <linux/mman.h>
@@ -224,8 +229,7 @@ static long freebsd_sys_statfs(struct abi_ctx *ctx)
 	void __user *gap = abi_gap(ctx, sizeof(struct statfs));
 
 	ctx->priv[0] = (unsigned long)gap;
-	ctx->post = freebsd_statfs_post;
-	return abi_native2(ctx, __NR_statfs, ctx->args[0], (unsigned long)gap);
+	return freebsd_statfs_post(ctx, abi_bsd_statfs(-1, ctx->args[0], gap));
 }
 
 static long freebsd_sys_fstatfs(struct abi_ctx *ctx)
@@ -233,8 +237,7 @@ static long freebsd_sys_fstatfs(struct abi_ctx *ctx)
 	void __user *gap = abi_gap(ctx, sizeof(struct statfs));
 
 	ctx->priv[0] = (unsigned long)gap;
-	ctx->post = freebsd_statfs_post;
-	return abi_native2(ctx, __NR_fstatfs, ctx->args[0], (unsigned long)gap);
+	return freebsd_statfs_post(ctx, abi_bsd_statfs(ctx->args[0], 0, gap));
 }
 
 /* F_DUP2FD is FreeBSD's own; record locks are not translated yet. */
@@ -361,12 +364,125 @@ static long freebsd_sys_realpathat(struct abi_ctx *ctx)
 }
 
 /* copy_file_range(infd, inoffp, outfd, outoffp, len, flags) */
+/*
+ * Linux copies only within one file system (EXDEV otherwise); FreeBSD
+ * between any two files.  Across file systems: up to 1 MB through a
+ * kernel buffer, a short count the caller loops on.
+ */
+static long freebsd_copy_range_post(struct abi_ctx *ctx, long ret)
+{
+	loff_t __user *uin = (loff_t __user *)ctx->args[1];
+	loff_t __user *uout = (loff_t __user *)ctx->args[3];
+	size_t len = min_t(size_t, ctx->args[4], SZ_1M);
+	loff_t in, out, *pin, *pout;
+	ssize_t n = 0, r, w;
+	void *buf;
+
+	if (ret != -EXDEV)
+		return ret;
+	CLASS(fd, fi)(ctx->args[0]);
+	CLASS(fd, fo)(ctx->args[2]);
+	if (fd_empty(fi) || fd_empty(fo))
+		return -EBADF;
+	if ((uin && get_user(in, uin)) || (uout && get_user(out, uout)))
+		return -EFAULT;
+	pin = uin ? &in : &fd_file(fi)->f_pos;
+	pout = uout ? &out : &fd_file(fo)->f_pos;
+	buf = kvmalloc(min_t(size_t, len, SZ_64K), GFP_KERNEL);
+	if (!buf)
+		return -ENOMEM;
+	while (n < len) {
+		r = kernel_read(fd_file(fi), buf, min_t(size_t, len - n, SZ_64K), pin);
+		if (r <= 0) {
+			if (!n)
+				n = r;
+			break;
+		}
+		w = kernel_write(fd_file(fo), buf, r, pout);
+		if (w != r) {
+			/* what was read and not written is read again */
+			*pin -= r - max_t(ssize_t, w, 0);
+			if (w > 0)
+				n += w;
+			else if (!n)
+				n = w;
+			break;
+		}
+		n += w;
+		if (fatal_signal_pending(current))
+			break;
+	}
+	kvfree(buf);
+	if ((uin && put_user(in, uin)) || (uout && put_user(out, uout)))
+		return -EFAULT;
+	return n;
+}
+
 static long freebsd_sys_copy_file_range(struct abi_ctx *ctx)
 {
 	if (ctx->args[5])
 		return -EINVAL;
+	ctx->post = freebsd_copy_range_post;
 	return abi_native(ctx, __NR_copy_file_range, ctx->args[0], ctx->args[1],
 			  ctx->args[2], ctx->args[3], ctx->args[4], 0);
+}
+
+/*
+ * Process descriptors: Linux's pidfds.  pdfork(int *fdp, int flags) is
+ * a fork whose child sends no SIGCHLD and that wait() does not see
+ * (an exit signal of 0), with its descriptor in *fdp.  Closing the
+ * last descriptor does not kill the child, as it does on FreeBSD
+ * without PD_DAEMON.
+ */
+static long freebsd_pdfork_post(struct abi_ctx *ctx, long ret)
+{
+	int fd;
+
+	if (ret < 0)
+		return ret;
+	abi_bsd_retval2(ctx, 0);	/* as fork */
+	if (!ret)		/* the child */
+		return 0;
+	if (get_user(fd, (int __user *)ctx->priv[0]) ||
+	    put_user(fd, (int __user *)ctx->args[0]))
+		return -EFAULT;
+	return ret;
+}
+
+static long freebsd_sys_pdfork(struct abi_ctx *ctx)
+{
+	int __user *g = abi_gap(ctx, sizeof(int));
+
+	if (!g)
+		return -EFAULT;
+	ctx->priv[0] = (unsigned long)g;
+	ctx->post = freebsd_pdfork_post;
+	return abi_native5(ctx, __NR_clone, CLONE_PIDFD, 0, (unsigned long)g, 0, 0);
+}
+
+/* pdkill(int fd, int signum) */
+static long freebsd_sys_pdkill(struct abi_ctx *ctx)
+{
+	int sig = abi_bsd_sig_to_linux(ctx->args[1]);
+
+	if (sig < 0)
+		return -EINVAL;
+	return abi_native4(ctx, __NR_pidfd_send_signal, ctx->args[0], sig, 0, 0);
+}
+
+/* pdgetpid(int fd, pid_t *pidp): a pidfd's file holds its struct pid */
+static long freebsd_sys_pdgetpid(struct abi_ctx *ctx)
+{
+	CLASS(fd, f)(ctx->args[0]);
+	pid_t pid;
+
+	if (fd_empty(f))
+		return -EBADF;
+	if (fd_file(f)->f_path.dentry->d_sb->s_magic != PID_FS_MAGIC ||
+	    !fd_file(f)->private_data)
+		return -EBADF;
+	pid = pid_vnr(fd_file(f)->private_data);
+	return put_user(pid, (pid_t __user *)ctx->args[1]) ? -EFAULT : 0;
 }
 
 /* uuidgen(struct uuid *store, int count) */
@@ -641,6 +757,9 @@ const struct abi_sysent freebsd_sysent[] = {
 	/* processes */
 	S(_exit)	= ABI_EMUL("exit", 1, bsd_sys_exit),
 	S(fork)		= ABI_EMUL("fork", 0, bsd_sys_fork),
+	S(pdfork)	= ABI_EMUL("pdfork", 2, freebsd_sys_pdfork),
+	S(pdkill)	= ABI_EMUL("pdkill", 2, freebsd_sys_pdkill),
+	S(pdgetpid)	= ABI_EMUL("pdgetpid", 2, freebsd_sys_pdgetpid),
 	S(vfork)	= ABI_EMUL("vfork", 0, bsd_sys_vfork),
 	S(execve)	= ABI_PASS("execve", 3, __NR_execve),
 	S(wait4)	= ABI_EMUL("wait4", 4, bsd_sys_wait4),

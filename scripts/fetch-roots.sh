@@ -25,6 +25,10 @@
 #          packages (ksh93, the core commands, the process tools, truss,
 #          mdb), from pkg.omnios.org with scripts/fetch-omnios.py;
 #          about 100 MB.
+# bsd386:  i386 roots of FreeBSD, NetBSD and OpenBSD (bsd386/freebsd,
+#          bsd386/netbsd, bsd386/openbsd) from the official base sets,
+#          cut to the libraries and a few commands; about 200 MB, from
+#          500 MB of downloads.  Not fetched unless asked for by name.
 set -e
 TOP=$(cd "$(dirname "$0")/.." && pwd)
 DEST=${1:-$TOP/tests/roots}
@@ -198,6 +202,47 @@ if want illumos && [ ! -e "$DEST/illumos/lib/amd64/ld.so.1" ]; then
 	ln -sfn ../../../lib/amd64/ld.so.1 $T/usr/lib/amd64/ld.so.1
 	find $T -name '*.so*' -type f -exec chmod 755 {} +
 	rm -rf "$TMP"
+fi
+# bsd386 <name> <url>: the parts of a base set that run its commands
+bsd386() {
+	T=$DEST/bsd386/$1
+	[ -x "$T/bin/sh" ] && return 0
+	echo "== $1 i386 ($2)"
+	TMP=$(mktemp -d)
+	curl -sSfL -o "$TMP/base" "$2"
+	mkdir -p "$T"
+	tar -xf "$TMP/base" -C "$T" --no-same-owner \
+	    --wildcards './bin' './lib' './libexec' './etc' './usr/libexec' \
+	    './usr/lib/*.so*' './usr/bin' 2>/dev/null || :
+	rm -rf "$TMP"
+	# a few commands, and none of the toolchain's big libraries
+	mkdir -p "$TMP" && mv "$T/usr/bin" "$TMP/bin"
+	mkdir -p "$T/usr/bin"
+	for b in wc sort tr awk find yes head env uname id sed grep tail nproc uuidgen \
+		 uniq xargs basename dirname touch true false; do
+		[ -e "$TMP/bin/$b" ] && mv "$TMP/bin/$b" "$T/usr/bin/"
+	done
+	rm -rf "$TMP" "$T/usr/libexec/cc1"* "$T/usr/libexec/lto"*
+	find "$T/usr/lib" "$T/usr/libexec" -type f -size +3M \
+	    ! -name 'libc.so*' ! -name 'libcrypto.so*' -exec rm -f {} +
+	# NetBSD's programs name /usr/libexec/ld.elf_so, a link to
+	# /libexec/ld.elf_so; made relative in case tar would not make
+	# a link that leaves the tree
+	if [ -f "$T/libexec/ld.elf_so" ]; then
+		rm -f "$T/usr/libexec/ld.elf_so"
+		ln -s ../../libexec/ld.elf_so "$T/usr/libexec/ld.elf_so"
+	fi
+	mkdir -p "$T/dev" "$T/tmp" "$T/root"
+	chmod 1777 "$T/tmp"
+	[ -f "$T/etc/group" ] || printf 'wheel:*:0:root\n' > "$T/etc/group"
+	[ -f "$T/etc/passwd" ] || printf 'root:*:0:0::/root:/bin/sh\n' > "$T/etc/passwd"
+}
+if want bsd386; then
+	bsd386 freebsd https://download.freebsd.org/releases/i386/14.5-RELEASE/base.txz
+	bsd386 netbsd https://cdn.netbsd.org/pub/NetBSD/NetBSD-10.2/i386/binary/sets/base.tgz
+	bsd386 openbsd https://cdn.openbsd.org/pub/OpenBSD/7.9/i386/base79.tgz
+	# no exec bit in the set; abiemu-chroot also does this
+	chmod a+x "$DEST/bsd386/openbsd/usr/libexec/ld.so" 2>/dev/null || true
 fi
 if want omnios && [ ! -x "$DEST/omnios/usr/bin/ksh93" ]; then
 	echo "== omnios (IPS packages)"

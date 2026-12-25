@@ -3,6 +3,7 @@
  * abi_openbsd - system call table and OpenBSD specific calls
  */
 #include <linux/kernel.h>
+#include <linux/random.h>
 #include <linux/uaccess.h>
 #include <linux/fs.h>
 #include <linux/stat.h>
@@ -217,13 +218,52 @@ static long openbsd_sys_mkfifo(struct abi_ctx *ctx)
 			   S_IFIFO | (ctx->args[1] & 07777), 0);
 }
 
-/* getentropy(void *buf, size_t len): at most 256 bytes */
+/*
+ * mquery(addr, len, prot, flags, fd, off): where a mapping of @len
+ * bytes could go, @addr if it is free; with MAP_FIXED only @addr.  ld.so
+ * asks before it maps each library.  Found by mapping and unmapping a
+ * placeholder.
+ */
+static long openbsd_sys_mquery(struct abi_ctx *ctx)
+{
+	unsigned long addr = ctx->args[0] & PAGE_MASK;
+	unsigned long len = PAGE_ALIGN(ctx->args[1]);
+	unsigned long r;
+
+	if (!len)
+		return -EINVAL;
+	if (addr) {
+		r = abi_map_anon(addr, len, PROT_NONE, MAP_FIXED_NOREPLACE);
+		if (!IS_ERR_VALUE(r)) {
+			vm_munmap(r, len);
+			return r;
+		}
+		if (ctx->args[3] & MAP_FIXED)
+			return -ENOMEM;
+	}
+	r = abi_map_anon(addr, len, PROT_NONE, 0);
+	if (IS_ERR_VALUE(r))
+		return r;
+	vm_munmap(r, len);
+	return r;
+}
+
+/*
+ * getentropy(void *buf, size_t len): at most 256 bytes, and 0 on
+ * success (Linux's getrandom returns the count, which ld.so and libc
+ * take for a failure).
+ */
 static long openbsd_sys_getentropy(struct abi_ctx *ctx)
 {
-	if (ctx->args[1] > 256)
+	u8 buf[256];
+	size_t n = ctx->args[1];
+
+	if (n > sizeof(buf))
 		return -EIO;
-	ctx->post = NULL;
-	return abi_native3(ctx, __NR_getrandom, ctx->args[0], ctx->args[1], 0);
+	get_random_bytes(buf, n);
+	n = copy_to_user((void __user *)ctx->args[0], buf, n) ? -EFAULT : 0;
+	memzero_explicit(buf, sizeof(buf));
+	return n;
 }
 
 static long openbsd_sys_getthrid(struct abi_ctx *ctx)
@@ -385,6 +425,7 @@ static long openbsd_sys_kbind(struct abi_ctx *ctx)
  * Memory: mmap(addr, len, prot, flags, fd, pos)
  */
 #define OPENBSD_MAP_STACK	0x4000
+#define OPENBSD_MAP_NOREPLACE	0x0800	/* with MAP_FIXED: fail if in use */
 
 static long openbsd_sys_mmap(struct abi_ctx *ctx)
 {
@@ -394,7 +435,8 @@ static long openbsd_sys_mmap(struct abi_ctx *ctx)
 
 	lflags = (flags & BSD_MAP_SHARED) ? MAP_SHARED : MAP_PRIVATE;
 	if (flags & BSD_MAP_FIXED)
-		lflags |= MAP_FIXED;
+		lflags |= (flags & OPENBSD_MAP_NOREPLACE) ? MAP_FIXED_NOREPLACE
+							  : MAP_FIXED;
 	if (flags & BSD_MAP_ANON)
 		lflags |= MAP_ANONYMOUS;
 	if (flags & OPENBSD_MAP_STACK)
@@ -486,7 +528,7 @@ static int openbsd_sysctl_value(const int *mib, unsigned int len, void *buf,
 	case 1 << 16 | 10:	return abi_sysctl_str(buf, utsname()->nodename);
 	case 1 << 16 | 18:	return abi_sysctl_int(buf, NGROUPS_MAX);
 	case 1 << 16 | 22:	return abi_sysctl_str(buf, utsname()->domainname);
-	case 6 << 16 | 1:	return abi_sysctl_str(buf, "amd64");
+	case 6 << 16 | 1:	return abi_sysctl_str(buf, abi_bsd_machine());
 	case 6 << 16 | 2:	return abi_sysctl_str(buf, "Linux abiemu virtual CPU");
 	case 6 << 16 | 3:
 	case 6 << 16 | 25:	return abi_sysctl_int(buf, num_online_cpus());
@@ -647,6 +689,7 @@ const struct abi_sysent openbsd_sysent[] = {
 
 	/* memory */
 	S(mmap)		= ABI_EMUL("mmap", 6, openbsd_sys_mmap),
+	S(mquery)	= ABI_EMUL("mquery", 6, openbsd_sys_mquery),
 	S(munmap)	= ABI_PASS("munmap", 2, __NR_munmap),
 	S(mprotect)	= ABI_PASS("mprotect", 3, __NR_mprotect),
 	S(madvise)	= ABI_EMUL("madvise", 3, bsd_sys_madvise),

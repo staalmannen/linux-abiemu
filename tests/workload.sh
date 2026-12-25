@@ -21,9 +21,11 @@ else
 	echo "PID: exited with status 3."; echo "pwait timeout status 124"
 fi
 # tail -F follows a file with EVFILT_READ and EVFILT_VNODE (NetBSD)
+# (OpenBSD's tail has no -F: its -f follows a renamed file)
 if [ -x /usr/bin/tail ]; then
+	tf=-F; [ "$(uname -s)" = OpenBSD ] && tf=-f
 	echo one > /tmp/kq.log
-	tail -F /tmp/kq.log > /tmp/kq.out 2>/dev/null & tp=$!
+	tail $tf /tmp/kq.log > /tmp/kq.out 2>/dev/null & tp=$!
 	sleep 1; echo two >> /tmp/kq.log; sleep 1
 	mv /tmp/kq.log /tmp/kq.old; echo three > /tmp/kq.log; sleep 2
 	kill $tp; wait $tp 2>/dev/null

@@ -16,6 +16,10 @@
 #include <asm/prctl.h>
 #include <linux/time32.h>
 #include <linux/timekeeping.h>
+#include <linux/namei.h>
+#include <linux/statfs.h>
+#include <linux/file.h>
+#include <linux/fcntl.h>
 #include <abiemu/abiemu.h>
 #include <abiemu/bsd.h>
 
@@ -527,3 +531,47 @@ long bsd_sys_setitimer(struct abi_ctx *ctx)
 			   (unsigned long)gn, (unsigned long)go);
 }
 EXPORT_SYMBOL_GPL(bsd_sys_setitimer);
+
+/*
+ * statfs() of a path (@upath) or a descriptor, answered here and left
+ * in the gap at @g as an x86-64 struct statfs for the personality's
+ * converter: the same for i386 programs, whose native statfs has
+ * another layout.
+ */
+long abi_bsd_statfs(int fd, unsigned long upath, void __user *g)
+{
+	struct kstatfs k;
+	struct statfs s = { };
+	struct path path;
+	long ret;
+
+	if (upath) {
+		ret = user_path_at(AT_FDCWD, (const char __user *)upath,
+				   LOOKUP_FOLLOW, &path);
+		if (ret)
+			return ret;
+		ret = vfs_statfs(&path, &k);
+		path_put(&path);
+	} else {
+		CLASS(fd, f)(fd);
+
+		if (fd_empty(f))
+			return -EBADF;
+		ret = vfs_statfs(&fd_file(f)->f_path, &k);
+	}
+	if (ret)
+		return ret;
+	s.f_type = k.f_type;
+	s.f_bsize = k.f_bsize;
+	s.f_blocks = k.f_blocks;
+	s.f_bfree = k.f_bfree;
+	s.f_bavail = k.f_bavail;
+	s.f_files = k.f_files;
+	s.f_ffree = k.f_ffree;
+	memcpy(&s.f_fsid, &k.f_fsid, sizeof(s.f_fsid));
+	s.f_namelen = k.f_namelen;
+	s.f_frsize = k.f_frsize;
+	s.f_flags = k.f_flags;
+	return copy_to_user(g, &s, sizeof(s)) ? -EFAULT : 0;
+}
+EXPORT_SYMBOL_GPL(abi_bsd_statfs);

@@ -152,6 +152,21 @@ if [ "$OS" = plan9 ]; then
 		exec unshare -m --propagation private chroot "$ROOT" "$@"
 	fi
 else
+	# /dev/fd and /dev/std{in,out,err} (fdescfs, fdfs on the real
+	# systems): through a Linux procfs of their own, out of the way
+	mkdir -p "$ROOT/dev/.lxproc"
+	mountonce "$ROOT/dev/.lxproc" proc proc
+	link .lxproc/self/fd "$ROOT/dev/fd"
+	link fd/0 "$ROOT/dev/stdin"
+	link fd/1 "$ROOT/dev/stdout"
+	link fd/2 "$ROOT/dev/stderr"
+	# OpenBSD ships its dynamic linker without an exec bit, which
+	# OpenBSD's kernel does not need and Linux's does
+	if [ "$OS" = openbsd ] && [ -f "$ROOT/usr/libexec/ld.so" ] &&
+	   [ ! -x "$ROOT/usr/libexec/ld.so" ]; then
+		echo "abiemu-chroot: making $ROOT/usr/libexec/ld.so executable" >&2
+		chmod a+x "$ROOT/usr/libexec/ld.so"
+	fi
 	if [ "$OS" = illumos ]; then
 		# illumos' binary /proc (psinfo, status, map, as, ...)
 		mkdir -p "$ROOT/proc"

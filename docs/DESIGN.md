@@ -565,6 +565,48 @@ calling thread (`abi32_set_gs()`). FreeBSD's `thr_new` writes the
 argument and a null return address on the new stack, as its i386 kernel
 does; NetBSD's libc has already done so in the `ucontext` it passes.
 
+Sizes and longs in user memory: `sysctl`'s `*oldlenp` is a `size_t`, 4
+bytes for an i386 caller (`abi_bsd_get_size()`/`abi_bsd_put_size()`);
+writing 8 there overwrote a saved register of the caller. `hw.machine`
+says `i386`. Calls whose Linux i386 form has another layout are answered
+in the kernel or through a layout-free call: `statfs` (with
+`vfs_statfs()`, then each system's own conversion; NetBSD's i386
+`statvfs` is 24 bytes shorter) and the resource limits (`prlimit64`,
+whose 64-bit limits are the BSDs' `rlim_t` on both architectures).
+
+## OpenBSD's dynamic linker
+
+OpenBSD's `ld.so` was first run here with the i386 base set. It needs:
+
+* `getentropy` to return 0 (Linux's `getrandom` returns the count, which
+  `ld.so` took for a failure and then printed an error with a null
+  string);
+* `mquery(addr, len, ...)`: where a mapping would go, asked before each
+  library is mapped; answered by mapping and unmapping a placeholder
+  (with `MAP_FIXED_NOREPLACE` at the hint first);
+* `__MAP_NOREPLACE` (0x800) with `MAP_FIXED` as Linux's
+  `MAP_FIXED_NOREPLACE`: without it a library was mapped over pages
+  `ld.so`'s malloc was using;
+* the executable's base address in `AT_BASE` when the kernel leaves it
+  0, as OpenBSD's kernel passes it for a static PIE (`_dl_boot_bind`);
+* binaries with `EI_OSABI` 12 (`ELFOSABI_OPENBSD`), which the real ones
+  have, as well as 0;
+* an execute bit on `/usr/libexec/ld.so`, which Linux checks for an
+  interpreter and OpenBSD's sets lack (`abiemu-chroot` adds it).
+
+## FreeBSD process descriptors
+
+`pdfork(fdp, flags)` is `clone(CLONE_PIDFD)` with an exit signal of 0,
+so the child sends no `SIGCHLD` and `wait()` does not see it, as on
+FreeBSD; the pidfd is stored in `*fdp`. `pdkill` is
+`pidfd_send_signal`. `pdgetpid` reads the `struct pid` from the pidfd's
+file (a pidfs file, `PID_FS_MAGIC`), as `pidfd_pid()` would if it were
+exported. casper's `cap_init()` starts its helper with `pdfork`.
+
+`copy_file_range` between two file systems, which Linux refuses with
+`EXDEV` and FreeBSD allows, copies up to 1 MB through a kernel buffer
+and returns the count; FreeBSD's `cat` and `cp` loop on it.
+
 ## illumos libraries, threads and sockets
 
 `ld.so.1` maps each library with `mmapobj(fd, MMOBJ_INTERPRET, ...)`:

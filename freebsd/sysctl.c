@@ -35,7 +35,7 @@ enum {
 	N_ARND, N_USRSTACK, N_NGROUPS, N_IOV_MAX, N_CLOCKRATE, N_ARGMAX,
 	N_BOOTTIME, N_NCPU, N_IDENT, N_MACHINE, N_MODEL, N_BYTEORDER,
 	N_PHYSMEM, N_PAGESIZE, N_PAGESIZES, N_OVERCOMMIT, N_CS_PATH,
-	N_MAXFILES, N_ZERO,
+	N_MAXFILES, N_ZERO, N_AVAILPAGES,
 };
 
 static const struct freebsd_sysctl_node {
@@ -72,6 +72,7 @@ static const struct freebsd_sysctl_node {
 	{ "hw.machine_arch",	{ CTL_HW, 11 },		N_MACHINE },
 	{ "hw.realmem",		{ CTL_HW, 12 },		N_PHYSMEM },
 	{ "hw.pagesizes",	{ CTL_HW, PSEUDO + 0 },	N_PAGESIZES },
+	{ "hw.availpages",	{ CTL_HW, PSEUDO + 1 },	N_AVAILPAGES },
 	{ "vm.overcommit",	{ CTL_VM, PSEUDO + 0 },	N_OVERCOMMIT },
 	{ "user.cs_path",	{ CTL_USER, 1 },	N_CS_PATH },
 };
@@ -89,8 +90,13 @@ static int sc_int(void *buf, int v)
 	return sizeof(int);
 }
 
+/* a u_long: 4 bytes for an i386 program */
 static int sc_long(void *buf, unsigned long v)
 {
+	if (abi_user32(current_pt_regs())) {
+		*(u32 *)buf = min_t(unsigned long, v, U32_MAX);
+		return sizeof(u32);
+	}
 	*(unsigned long *)buf = v;
 	return sizeof(long);
 }
@@ -104,7 +110,8 @@ static int freebsd_sysctl_value(int what, void *buf, size_t want)
 	case N_OSREV:		return sc_int(buf, 199506);
 	case N_OSRELDATE:	return sc_int(buf, FREEBSD_OSRELDATE);
 	case N_IDENT:		return sc_str(buf, "ABIEMU");
-	case N_MACHINE:		return sc_str(buf, "amd64");
+	case N_MACHINE:		return sc_str(buf, abi_bsd_machine());
+	case N_AVAILPAGES:	return sc_long(buf, totalram_pages());
 	case N_MODEL:		return sc_str(buf, "Linux abiemu virtual CPU");
 	case N_NCPU:		return sc_int(buf, num_online_cpus());
 	case N_BYTEORDER:	return sc_int(buf, 1234);
@@ -184,11 +191,11 @@ static long freebsd_sysctl_out(void __user *old, size_t __user *oldlenp,
 	if (!oldlenp)
 		return 0;
 	if (!old)
-		return put_user(len, oldlenp) ? -EFAULT : 0;
-	if (get_user(room, oldlenp))
+		return abi_bsd_put_size(oldlenp, len) ? -EFAULT : 0;
+	if (abi_bsd_get_size(oldlenp, &room))
 		return -EFAULT;
 	if (copy_to_user(old, val, min(room, len)) ||
-	    put_user(min(room, len), oldlenp))
+	    abi_bsd_put_size(oldlenp, min(room, len)))
 		return -EFAULT;
 	return room < len ? -ENOMEM : 0;
 }
@@ -203,7 +210,7 @@ static long freebsd_sysctl_node(const struct freebsd_sysctl_node *node,
 
 	if (writing)
 		return -EPERM;
-	if (old && oldlenp && get_user(want, oldlenp))
+	if (old && oldlenp && abi_bsd_get_size(oldlenp, &want))
 		return -EFAULT;
 	buf = kzalloc(SYSCTL_BUFSZ, GFP_KERNEL);
 	if (!buf)

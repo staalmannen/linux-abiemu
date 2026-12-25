@@ -175,6 +175,44 @@ struct netbsd_statvfs {
 	char	f_mntfromlabel[1024];
 };
 
+/* i386: the unsigned longs are 4 bytes, the u64s 4-byte aligned */
+struct netbsd_statvfs32 {
+	u32	f_flag, f_bsize, f_frsize, f_iosize;
+	u64	f_cnt[12];		/* f_blocks .. f_asyncwrites */
+	s32	f_fsidx[2];
+	u32	f_fsid;
+	u32	f_namemax;
+	u32	f_owner;
+	u64	f_spare[4];
+	char	f_names[32 + 3 * 1024];
+} __packed;
+
+static int netbsd_put_statvfs(const struct netbsd_statvfs *v, void __user *u)
+{
+	struct netbsd_statvfs32 *w;
+	int ret;
+
+	if (!abi_user32(current_pt_regs()))
+		return copy_to_user(u, v, sizeof(*v)) ? -EFAULT : 0;
+	BUILD_BUG_ON(sizeof(struct netbsd_statvfs32) != 164 + 32 + 3 * 1024);
+	w = kzalloc(sizeof(*w), GFP_KERNEL);
+	if (!w)
+		return -ENOMEM;
+	w->f_flag = v->f_flag;
+	w->f_bsize = v->f_bsize;
+	w->f_frsize = v->f_frsize;
+	w->f_iosize = v->f_iosize;
+	memcpy(w->f_cnt, &v->f_blocks, sizeof(w->f_cnt));
+	memcpy(w->f_fsidx, v->f_fsidx, sizeof(w->f_fsidx));
+	w->f_fsid = v->f_fsid;
+	w->f_namemax = v->f_namemax;
+	w->f_owner = v->f_owner;
+	memcpy(w->f_names, v->f_fstypename, sizeof(w->f_names));
+	ret = copy_to_user(u, w, sizeof(*w)) ? -EFAULT : 0;
+	kfree(w);
+	return ret;
+}
+
 static long netbsd_statvfs_post(struct abi_ctx *ctx, long ret)
 {
 	struct netbsd_statvfs *v;
@@ -205,7 +243,7 @@ static long netbsd_statvfs_post(struct abi_ctx *ctx, long ret)
 	strscpy(v->f_fstypename, "ffs", sizeof(v->f_fstypename));
 	strscpy(v->f_mntonname, "/", sizeof(v->f_mntonname));
 	strscpy(v->f_mntfromname, "linux", sizeof(v->f_mntfromname));
-	if (copy_to_user((void __user *)ctx->args[1], v, sizeof(*v)))
+	if (netbsd_put_statvfs(v, (void __user *)ctx->args[1]))
 		ret = -EFAULT;
 	kfree(v);
 	return ret;
@@ -225,7 +263,8 @@ static long netbsd_sys_getvfsstat(struct abi_ctx *ctx)
 
 	if (!ctx->args[0])
 		return 1;
-	if (ctx->args[1] < sizeof(struct netbsd_statvfs))
+	if (ctx->args[1] < (abi_user32(ctx->regs) ? sizeof(struct netbsd_statvfs32) :
+			     sizeof(struct netbsd_statvfs)))
 		return 0;
 	root = abi_gap_str(ctx, "/");
 	g = abi_gap(ctx, sizeof(struct statfs));
@@ -233,8 +272,8 @@ static long netbsd_sys_getvfsstat(struct abi_ctx *ctx)
 		return -EFAULT;
 	ctx->args[1] = ctx->args[0];	/* where the post routine stores */
 	ctx->priv[0] = (unsigned long)g;
-	ctx->post = netbsd_getvfsstat_post;
-	return abi_native2(ctx, __NR_statfs, (unsigned long)root, (unsigned long)g);
+	return netbsd_getvfsstat_post(ctx, abi_bsd_statfs(-1,
+					(unsigned long)root, g));
 }
 
 /* __statvfs190(path, buf, flags) and __fstatvfs190(fd, buf, flags) */
@@ -243,8 +282,7 @@ static long netbsd_sys_statvfs(struct abi_ctx *ctx)
 	void __user *g = abi_gap(ctx, sizeof(struct statfs));
 
 	ctx->priv[0] = (unsigned long)g;
-	ctx->post = netbsd_statvfs_post;
-	return abi_native2(ctx, __NR_statfs, ctx->args[0], (unsigned long)g);
+	return netbsd_statvfs_post(ctx, abi_bsd_statfs(-1, ctx->args[0], g));
 }
 
 static long netbsd_sys_fstatvfs(struct abi_ctx *ctx)
@@ -252,8 +290,7 @@ static long netbsd_sys_fstatvfs(struct abi_ctx *ctx)
 	void __user *g = abi_gap(ctx, sizeof(struct statfs));
 
 	ctx->priv[0] = (unsigned long)g;
-	ctx->post = netbsd_statvfs_post;
-	return abi_native2(ctx, __NR_fstatfs, ctx->args[0], (unsigned long)g);
+	return netbsd_statvfs_post(ctx, abi_bsd_statfs(ctx->args[0], 0, g));
 }
 
 /* The calls with a padding argument in front of a 64 bit offset */

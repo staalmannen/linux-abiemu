@@ -59,13 +59,18 @@ long abi_bsd_sysctl(struct abi_ctx *ctx, abi_sysctl_fn value)
 		return -EINVAL;
 	if (copy_from_user(mib, (void __user *)ctx->args[0], len * sizeof(int)))
 		return -EFAULT;
-	if (old && oldlenp && get_user(want, oldlenp))
+	if (old && oldlenp && abi_bsd_get_size(oldlenp, &want))
 		return -EFAULT;
 
 	buf = kzalloc(ABI_SYSCTL_BUFSZ, GFP_KERNEL);
 	if (!buf)
 		return -ENOMEM;
 	ret = value(mib, len, buf, want);
+	if (abi_trace >= 2 && ret >= 0)
+		pr_info("abiemu: %s[%d:%s]: sysctl %d.%d.%d (len %u) -> %ld bytes\n",
+			ctx->pers->name, task_pid_nr(current), current->comm,
+			mib[0], len > 1 ? mib[1] : 0, len > 2 ? mib[2] : 0,
+			len, ret);
 	if (ret < 0) {
 		if (abi_trace)
 			pr_info("abiemu: %s[%d:%s]: unknown sysctl %d.%d.%d (len %u)\n",
@@ -81,10 +86,10 @@ long abi_bsd_sysctl(struct abi_ctx *ctx, abi_sysctl_fn value)
 	if (!oldlenp) {
 		ret = 0;
 	} else if (!old) {
-		ret = put_user(ret, oldlenp) ? -EFAULT : 0;
-	} else if (get_user(room, oldlenp) ||
+		ret = abi_bsd_put_size(oldlenp, ret) ? -EFAULT : 0;
+	} else if (abi_bsd_get_size(oldlenp, &room) ||
 		   copy_to_user(old, buf, min_t(size_t, room, ret)) ||
-		   put_user(min_t(size_t, room, ret), oldlenp)) {
+		   abi_bsd_put_size(oldlenp, min_t(size_t, room, ret))) {
 		ret = -EFAULT;
 	} else {
 		ret = room < ret ? -ENOMEM : 0;

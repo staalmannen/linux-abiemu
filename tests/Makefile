@@ -10,7 +10,7 @@ export KVER
 
 SUITES = freebsd netbsd
 
-run: run-rawsys run-plan9 run-9front run-9front386 run-bsdnet run-threads run-omnios $(SUITES:%=run-%)
+run: run-rawsys run-plan9 run-9front run-9front386 run-bsdnet run-threads run-omnios run-bsd386 $(SUITES:%=run-%)
 
 # Freestanding raw system call programs, one per OS; no roots needed.
 run-rawsys:
@@ -53,6 +53,14 @@ run-omnios:
 			omnios/workload.ksh ../scripts/abiemu-chroot | \
 			grep -a -E '^(RESULT|not ok|# |\[)'; \
 	else echo "RESULT omnios: SKIP (no roots/omnios)"; fi
+
+# The BSD workload on the i386 roots (fetch-roots.sh roots bsd386)
+run-bsd386:
+	@if [ -d roots/bsd386 ]; then \
+		./run-qemu.sh $(foreach o,freebsd netbsd openbsd,$(if $(wildcard roots/bsd386/$(o)/bin/sh),-r $(o)=roots/bsd386/$(o))) \
+			bsd386/guest.sh workload.sh expected.txt ../scripts/abiemu-chroot | \
+			grep -a -E '^(RESULT|MISSING|\[)'; \
+	else echo "RESULT bsd386: SKIP (no roots/bsd386)"; fi
 
 # BSD networking between the FreeBSD and NetBSD roots
 run-bsdnet:

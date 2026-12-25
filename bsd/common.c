@@ -389,8 +389,8 @@ static int bsd_rlimit_to_linux(unsigned int res)
 
 static long bsd_getrlimit_post(struct abi_ctx *ctx, long ret)
 {
-	struct rlimit __user *urlim = (void __user *)ctx->args[1];
-	struct rlimit rlim;
+	struct rlimit64 __user *urlim = (void __user *)ctx->args[1];
+	struct rlimit64 rlim;
 
 	if (ret)
 		return ret;
@@ -415,7 +415,8 @@ long bsd_sys_getrlimit(struct abi_ctx *ctx)
 		return 0;
 	}
 	ctx->post = bsd_getrlimit_post;
-	return abi_native2(ctx, __NR_getrlimit, res, ctx->args[1]);
+	/* prlimit64: the BSDs' 64-bit rlim_t, for i386 programs too */
+	return abi_native4(ctx, __NR_prlimit64, 0, res, 0, ctx->args[1]);
 }
 EXPORT_SYMBOL_GPL(bsd_sys_getrlimit);
 
@@ -436,7 +437,7 @@ long bsd_sys_setrlimit(struct abi_ctx *ctx)
 	grlim = abi_gap(ctx, sizeof(rlim));
 	if (copy_to_user(grlim, &rlim, sizeof(rlim)))
 		return -EFAULT;
-	return abi_native2(ctx, __NR_setrlimit, res, (unsigned long)grlim);
+	return abi_native4(ctx, __NR_prlimit64, 0, res, (unsigned long)grlim, 0);
 }
 EXPORT_SYMBOL_GPL(bsd_sys_setrlimit);
 

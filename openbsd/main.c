@@ -42,6 +42,7 @@ static const struct abi_bsd_wide32 openbsd_wide32[] = {
 	{ OPENBSD_SYS_pread, 1<<3, false },
 	{ OPENBSD_SYS_pwrite, 1<<3, false },
 	{ OPENBSD_SYS_mmap, 1<<5, false },
+	{ OPENBSD_SYS_mquery, 1<<5, false },
 	{ OPENBSD_SYS_truncate, 1<<1, false },
 	{ OPENBSD_SYS_ftruncate, 1<<1, false },
 	{ OPENBSD_SYS_preadv, 1<<3, false },
@@ -67,17 +68,46 @@ static const struct abi_bsd_ops openbsd_bsd_ops = {
 
 static int openbsd_probe_elf(struct linux_binprm *bprm, const struct elfhdr *eh)
 {
-	if (eh->e_ident[EI_OSABI] != ELFOSABI_NONE)
+	/* OpenBSD's own toolchain marks ELFOSABI_OPENBSD (12); others none */
+	if (eh->e_ident[EI_OSABI] != ELFOSABI_NONE &&
+	    eh->e_ident[EI_OSABI] != 12)
 		return 0;
 	return abi_elf_has_note(bprm, eh, "OpenBSD", NT_OPENBSD_IDENT);
+}
+
+/*
+ * Where file offset 0 of the program is mapped: its load base.  OpenBSD
+ * gives a static PIE (no interpreter) its own base in AUX_base, which
+ * its self-relocation needs; Linux gives 0.
+ */
+static unsigned long openbsd_exe_base(unsigned long phdr)
+{
+	struct vm_area_struct *vma;
+	unsigned long base = 0;
+
+	mmap_read_lock(current->mm);
+	vma = find_vma(current->mm, phdr);
+	if (vma && vma->vm_start <= phdr && vma->vm_file)
+		base = vma->vm_start - (vma->vm_pgoff << PAGE_SHIFT);
+	mmap_read_unlock(current->mm);
+	return base;
 }
 
 /* Only the classic SVR4 entries mean the same thing on OpenBSD. */
 static void openbsd_auxv(struct abi_auxv *av, unsigned long uaddr, void *arg)
 {
+	unsigned long *phdr = arg;
+
 	switch (av->type) {
-	case AT_PHDR: case AT_PHENT: case AT_PHNUM: case AT_PAGESZ:
-	case AT_BASE: case AT_FLAGS: case AT_ENTRY:
+	case AT_PHDR:
+		*phdr = av->val;
+		break;
+	case AT_BASE:
+		if (!av->val && *phdr)
+			av->val = openbsd_exe_base(*phdr);
+		break;
+	case AT_PHENT: case AT_PHNUM: case AT_PAGESZ:
+	case AT_FLAGS: case AT_ENTRY:
 		break;
 	default:
 		av->type = AT_IGNORE;
@@ -86,7 +116,9 @@ static void openbsd_auxv(struct abi_auxv *av, unsigned long uaddr, void *arg)
 
 static void openbsd_exec_setup(struct pt_regs *regs)
 {
-	abi_auxv_rewrite(regs->sp, openbsd_auxv, NULL);
+	unsigned long phdr = 0;
+
+	abi_auxv_rewrite(regs->sp, openbsd_auxv, &phdr);
 	regs->dx = 0;		/* no cleanup function */
 }
 
