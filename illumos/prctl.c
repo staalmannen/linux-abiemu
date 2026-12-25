@@ -682,7 +682,9 @@ int ilctl_agent_create(struct ilctl *c, const struct pt_regs *regs,
 	memset(th->hold, 0xff, sizeof(th->hold));
 	th->sethold = true;
 	spin_unlock_irq(&c->lock);
-	task_pt_regs(rep)->ip = ABI_TRAMP_CALL;
+	/* the 32-bit stub (int $0x80) for a 32-bit process */
+	task_pt_regs(rep)->ip = abi_user32(task_pt_regs(rep)) ?
+				ABI_TRAMP_CALL32 : ABI_TRAMP_CALL;
 	task_pt_regs(rep)->orig_ax = -1;
 
 	err = ilctl_run(c, rep, 0);

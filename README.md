@@ -322,8 +322,9 @@ Working (tested):
   `%gs` is a Linux TLS segment. A 32-bit reader of `/proc` gets the
   32-bit layouts (`auxv`, `psinfo`, `status`, `lwpstatus`, `map`,
   `sigact`, ...) and may send 32-bit `ctl` messages, so the 32-bit `mdb`
-  runs, attaches to, steps and watches a 32-bit process and `truss`
-  traces one; a 32-bit process shows as `_ILP32` to the 64-bit tools
+  runs, attaches to, steps and watches a 32-bit process, shows its FPU
+  registers and runs the agent LWP in it (`pfiles`), and `truss` traces
+  one (its code reads as `libc`'s original `int $0x91`); a 32-bit process shows as `_ILP32` to the 64-bit tools
   (`pflags`, `pargs`, `ps`). `sendmsg`/`recvmsg` (descriptor passing
   included) and `statvfs`/`statvfs64` have their 32-bit forms.
   `/etc/mnttab` answers mntfs' `MNTIOC_GETMNTENT`/`GETEXTMNTENT` ioctls,
@@ -428,10 +429,11 @@ Not done yet (roughly in order of importance):
   Linux uid stays the same); TLS has no SSLv3 and no RC4 or 3DES; `/net/cs` reads only
   `/lib/ndb/local`; mothra (the browser in the default plumbing rules)
   is not in the test root.
-* illumos 32-bit programs: doors; the 32-bit floating point registers in `/proc` (`pr_fpreg`, `PCSFPREG`);
-  the agent LWP in a 32-bit process; `truss -f` (32-bit `truss` lacks
+* illumos 32-bit programs: doors; `truss -f` (32-bit `truss` lacks
   some call names); the 64-bit tools debug 32-bit processes only as far
   as their 64-bit view goes.
+* illumos `/proc`: the `xregs` file (AVX state; `mdb` warns and shows
+  the FPU and SSE registers from `lwpstatus`).
 * `/dev/draw`: arcs; line end styles.
 * Other architectures; 32-bit binaries of the other personalities.
 

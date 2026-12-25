@@ -560,6 +560,18 @@ execs the 64-bit one). A 32-bit writer of `ctl` sends `int` codes and
 32-bit operands (`prgregset32_t`, `priovec32_t`, `prwatch32_t`), which
 are widened before they are acted on.
 
+`pr_fpreg` is the task's fxsave image (Linux's 512-byte FPU regset),
+which is illumos' amd64 `fpregset_t`; for a 32-bit reader it becomes
+`fpregset32_t` as illumos' `fxsave_to_fnsave()` makes it (the full tag
+word, then `mxcsr` and `%xmm0-7`). `PCSFPREG` takes either and sets the
+regset. The agent LWP of a 32-bit process is cloned through the
+trampoline's 32-bit stub and inherits the cloner's `%gs`. libproc's
+`Psyscall()` runs the agent at an `int $0x91` it finds in the text, so
+in a 32-bit process's executable mappings the `as` file and
+`PCREAD`/`PCWRITE` show the `int $0x80` that `compat32.c` made as the
+original `int $0x91` (and turn one written back), which is also what
+`mdb` disassembles.
+
 illumos' 32-bit `msghdr`, `iovec` and control messages (a 12-byte
 header, data aligned to 4) have the shape of Linux's compat ones, so a
 32-bit `sendmsg`/`recvmsg` goes to the i386 call with only the address,

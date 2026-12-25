@@ -30,6 +30,8 @@
 #include <linux/namei.h>
 #include <linux/pid_namespace.h>
 #include <linux/ptrace.h>
+#include <linux/regset.h>
+#include <linux/elf.h>
 #include <linux/sched/cputime.h>
 #include <linux/sched/mm.h>
 #include <linux/sched/signal.h>
@@ -584,6 +586,52 @@ static struct sighand_struct *sighand_lock(struct task_struct *t,
 	return sh;
 }
 
+/*
+ * The FPU and SSE registers.  illumos' amd64 fpregset_t starts with the
+ * fxsave image, which is what Linux's 512-byte regset gives (NT_PRFPREG
+ * for a 64-bit task, NT_PRXFPREG for a 32-bit one).
+ */
+#define FXSAVE	512
+
+static const struct user_regset *fx_regset(struct task_struct *t)
+{
+	const struct user_regset_view *view = task_user_regset_view(t);
+	unsigned int i;
+
+	for (i = 0; i < view->n; i++)
+		if ((view->regsets[i].core_note_type == NT_PRFPREG ||
+		     view->regsets[i].core_note_type == NT_PRXFPREG) &&
+		    view->regsets[i].n * view->regsets[i].size == FXSAVE)
+			return &view->regsets[i];
+	return NULL;
+}
+
+static void fpregs_get(struct task_struct *t, u8 *fx)
+{
+	const struct user_regset *rs = fx_regset(t);
+
+	if (rs)
+		regset_get(t, rs, FXSAVE, fx);
+}
+
+/* PCSFPREG: the fxsave image at @fx into a stopped @t */
+static int fpregs_set(struct task_struct *t, const u8 *in)
+{
+	const struct user_regset *rs = fx_regset(t);
+	u8 *fx;
+	int err;
+
+	if (!rs || !rs->set)
+		return -EINVAL;
+	fx = kmemdup(in, FXSAVE, GFP_KERNEL);
+	if (!fx)
+		return -ENOMEM;
+	*(u32 *)(fx + 24) &= 0xffff;		/* mxcsr: no reserved bits */
+	err = rs->set(t, rs, 0, FXSAVE, fx, NULL);
+	kfree(fx);
+	return err;
+}
+
 static void fill_lwpstatus(struct task_struct *t, struct il_lwpstatus *l)
 {
 	struct sighand_struct *sh;
@@ -651,6 +699,7 @@ static void fill_lwpstatus(struct task_struct *t, struct il_lwpstatus *l)
 	if (t->flags & PF_EXITING)
 		return;
 	regs_to_greg(t, l->pr_reg);
+	fpregs_get(t, l->pr_fpreg);
 	if (l->pr_why == IL_PR_SYSENTRY || l->pr_why == IL_PR_SYSEXIT ||
 	    sysnr) {
 		struct pt_regs *r = task_pt_regs(t);
@@ -1321,6 +1370,71 @@ static void sigact_to32(const u8 *in, u32 *o)
 	memcpy(&o[2], &a[4], 16);
 }
 
+/*
+ * fpregset32_t: the fnsave image (as illumos' fxsave_to_fnsave() makes
+ * it: full tag word, cs and ds), mxcsr, and %xmm0-7.
+ */
+static void fx_to_fpregset32(const u8 *fx, u8 *out)
+{
+	u32 *w = (u32 *)out;
+	u16 fsw = *(const u16 *)(fx + 2);
+	u8 tags = fx[4];
+	unsigned int i, top = (fsw >> 11) & 7, ftw = 0;
+
+	memset(out, 0, 380);
+	w[0] = *(const u16 *)fx;			/* fcw */
+	w[1] = fsw;
+	for (i = 0; i < 8; i++, tags >>= 1) {
+		const u8 *st = fx + 32 + 16 * ((i - top + 8) & 7);
+		u16 expo = *(const u16 *)(st + 8) & 0x7fff;
+		bool ibit = st[7] >> 7;
+		static const u8 zero[10];
+
+		if (!(tags & 1))
+			ftw |= 3 << (2 * i);		/* empty */
+		else if (ibit && expo && expo != 0x7fff)
+			;				/* valid */
+		else if (memcmp(st, zero, 10))
+			ftw |= 2 << (2 * i);		/* special */
+		else
+			ftw |= 1 << (2 * i);		/* zero */
+	}
+	w[2] = ftw;
+	w[3] = *(const u32 *)(fx + 8);			/* fip */
+	w[4] = __USER32_CS | (u32)*(const u16 *)(fx + 6) << 16; /* cs, fop */
+	w[5] = *(const u32 *)(fx + 16);			/* fdp */
+	w[6] = __USER_DS;
+	for (i = 0; i < 8; i++)
+		memcpy(out + 28 + 10 * i, fx + 32 + 16 * i, 10);
+	w[28] = 0;					/* status */
+	w[29] = *(const u32 *)(fx + 24);		/* mxcsr */
+	memcpy(out + 128, fx + 160, 128);		/* xmm0-7 */
+}
+
+/* the reverse, for a 32-bit PCSFPREG: fpregset32_t -> fxsave */
+static void fpregset32_to_fx(const u8 *in, u8 *fx)
+{
+	const u32 *w = (const u32 *)in;
+	unsigned int i, ftw = w[2];
+	u8 tags = 0;
+
+	memset(fx, 0, FXSAVE);
+	*(u16 *)fx = w[0];
+	*(u16 *)(fx + 2) = w[1];
+	for (i = 0; i < 8; i++)
+		if (((ftw >> (2 * i)) & 3) != 3)
+			tags |= 1 << i;
+	fx[4] = tags;
+	*(u16 *)(fx + 6) = w[4] >> 16;
+	*(u64 *)(fx + 8) = w[3];
+	*(u64 *)(fx + 16) = w[5];
+	*(u32 *)(fx + 24) = w[29];
+	*(u32 *)(fx + 28) = 0xffff;			/* mxcsr_mask */
+	for (i = 0; i < 8; i++)
+		memcpy(fx + 32 + 16 * i, in + 28 + 10 * i, 10);
+	memcpy(fx + 160, in + 128, 128);
+}
+
 static void lwpstatus_to32(const struct il_lwpstatus *s,
 			   struct il_lwpstatus32 *d, struct task_struct *t)
 {
@@ -1348,6 +1462,7 @@ static void lwpstatus_to32(const struct il_lwpstatus *s,
 	d->pr_errpriv = s->pr_errpriv;
 	d->pr_ustack = s->pr_ustack; d->pr_instr = s->pr_instr;
 	greg_to32(s->pr_reg, d->pr_reg, t);
+	fx_to_fpregset32(s->pr_fpreg, d->pr_fpreg);
 }
 
 static void pstatus_to32(const struct il_pstatus *s, struct il_pstatus32 *d,
@@ -1716,6 +1831,8 @@ static int ctl_argsize(long code)
 	case PCSREG:
 	case PCAGENT:
 		return 28 * 8;
+	case PCSFPREG:
+		return 528;		/* fpregset_t */
 	case PCREAD:
 	case PCWRITE:
 		return sizeof(struct il_priovec);
@@ -1723,6 +1840,51 @@ static int ctl_argsize(long code)
 		return 24;		/* prwatch_t */
 	}
 	return -1;
+}
+
+/*
+ * A 32-bit process's libc system calls were int $0x91 before compat32.c
+ * made them int $0x80.  Debuggers see its code as it is in the file:
+ * libproc's Psyscall() (the agent, pfiles) looks for int $0x91 to run,
+ * and mdb shows it.  So in executable mappings of a 32-bit process an
+ * int $0x80 reads as int $0x91, and an int $0x91 written is int $0x80.
+ */
+static void text32_view(struct task_struct *t, unsigned long addr, u8 *k,
+			int n, bool write)
+{
+	u8 from = write ? 0x91 : 0x80, to = write ? 0x80 : 0x91;
+	struct mm_struct *mm = NULL;
+	int i;
+
+	if (!task_is32(t))
+		return;
+	for (i = 0; i < n; i++) {
+		struct vm_area_struct *vma;
+		u8 prev;
+		bool exec;
+
+		if (k[i] != from)
+			continue;
+		if (i)
+			prev = k[i - 1];
+		else if (access_process_vm(t, addr - 1, &prev, 1, FOLL_FORCE) != 1)
+			continue;
+		if (prev != 0xcd)
+			continue;
+		if (!mm) {
+			mm = get_task_mm(t);
+			if (!mm)
+				return;
+		}
+		mmap_read_lock(mm);
+		vma = vma_lookup(mm, addr + i);
+		exec = vma && (vma->vm_flags & VM_EXEC);
+		mmap_read_unlock(mm);
+		if (exec)
+			k[i] = to;
+	}
+	if (mm)
+		mmput(mm);
 }
 
 /*
@@ -1750,11 +1912,15 @@ static int ctl_rw(struct task_struct *t, const struct il_priovec *io,
 			err = -EFAULT;
 			break;
 		}
+		if (write)
+			text32_view(t, io->pio_offset + done, k, n, true);
 		if (access_process_vm(t, io->pio_offset + done, k, n,
 				      flags) != n) {
 			err = -EIO;
 			break;
 		}
+		if (!write)
+			text32_view(t, io->pio_offset + done, k, n, false);
 		if (!write && copy_to_user(u, k, n)) {
 			err = -EFAULT;
 			break;
@@ -1904,6 +2070,16 @@ static int ctl_op(struct ctlfile *cf, long code, const void *arg)
 			greg_to_regs(t, arg, why == IL_PR_SYSENTRY || sysnr);
 		put_task_struct(t);
 		break;
+	case PCSFPREG:
+		t = ctl_lwp(cf);
+		if (!t) {
+			err = -ENOENT;
+			break;
+		}
+		ilctl_lwp_state(c, t, &f, &why, &what, &sysnr);
+		err = (f & IL_PR_STOPPED) ? fpregs_set(t, arg) : -EBUSY;
+		put_task_struct(t);
+		break;
 	case PCREAD:
 	case PCWRITE:
 		t = ctl_lwp(cf);
@@ -1960,6 +2136,7 @@ static int ctl_argsize32(long code)
 	case PCTWSTOP: case PCRUN: case PCKILL: case PCUNKILL: case PCSET:
 	case PCUNSET: case PCNICE:	return 4;
 	case PCSREG: case PCAGENT:	return 19 * 4;	/* prgregset32_t */
+	case PCSFPREG:			return 380;	/* fpregset32_t */
 	case PCREAD: case PCWRITE:	return 12;	/* priovec32_t */
 	case PCWATCH:			return 16;	/* prwatch32_t */
 	}
@@ -1982,6 +2159,9 @@ static void ctl_widen32(long code, const void *in, void *out)
 		break;
 	case PCSREG: case PCAGENT:
 		greg_from32(a, o);
+		break;
+	case PCSFPREG:
+		fpregset32_to_fx(in, out);
 		break;
 	case PCREAD: case PCWRITE:
 		o[0] = a[0]; o[1] = a[1]; o[2] = (s64)(s32)a[2];
@@ -2017,7 +2197,7 @@ static ssize_t ctl_write_iter(struct kiocb *iocb, struct iov_iter *from)
 		return -EFAULT;
 	}
 	if (abi_user32(current_pt_regs())) {
-		u64 wide[32];		/* the largest operand: 256 bytes */
+		u64 wide[66];		/* the largest operand: fpregset_t */
 
 		while (!err && off + 4 <= n) {
 			code = *(s32 *)(buf + off);
@@ -2101,11 +2281,15 @@ static ssize_t as_rw(struct file *file, char __user *u, size_t n,
 			done = done ?: -EFAULT;
 			break;
 		}
+		if (write)
+			text32_view(t, *pos, k, c, true);
 		r = access_process_vm(t, *pos, k, c, flags);
 		if (r <= 0) {
 			done = done ?: -EIO;
 			break;
 		}
+		if (!write)
+			text32_view(t, *pos, k, r, false);
 		if (!write && copy_to_user(u + done, k, r)) {
 			done = done ?: -EFAULT;
 			break;

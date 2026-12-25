@@ -70,7 +70,13 @@ out=$(print 'libc.so.1`nanosleep::bp\n:c\n$c\n:c\n::delete all\n::quit' |
     /usr/bin/amd64/mdb -p $L 2>&1)
 check "mdb -p breakpoint" "$out" "*stop at libc.so.1\`nanosleep*b_sleep*stop at libc.so.1\`nanosleep*"
 sleep 0.5
-check "mdb -p breakpoint removed" "$(/usr/bin/ps -o s= -p $L 2>&1)" "*S*"
+# (it is sleeping most of the time; a stopped one would stay T)
+for i in 1 2 3 4 5; do
+	st=$(/usr/bin/ps -o s= -p $L 2>&1)
+	[ "$st" != "${st#*S}" ] && break
+	sleep 0.2
+done
+check "mdb -p breakpoint removed" "$st" "*S*"
 # watchpoints (debug registers): execute here, data ones in xlink/procctl
 out=$(print 'libc.so.1`nanosleep::wp -x\n:c\n::status\n:c\n::status\n::delete all\n::quit' |
     /usr/bin/amd64/mdb -p $L 2>&1)
@@ -132,6 +138,11 @@ check "pargs of a 32-bit process" "$(/usr/bin/pargs $P 2>&1)" "*argv\[0\]: /usr/
 out=$(print '$c\n::status\n::quit' | /usr/bin/mdb -p $P 2>&1)
 check "32-bit mdb -p: stack" "$out" "*libc.so.1\`__nanosleep*main+*"
 check "32-bit mdb -p: status" "$out" "*debugging PID $P (32-bit)*"
+# the agent LWP in a 32-bit process (libproc's Psyscall finds int $0x91)
+check "pfiles of a 32-bit process" "$(/usr/bin/pfiles $P 2>&1)" "*0: S_IFCHR*/dev/null*"
+out=$(print '$x\n__nanosleep::dis\n::quit' | /usr/bin/mdb -p $P 2>&1)
+check "32-bit mdb \$x (fpregset32_t)" "$out" "*%xmm7*cw     0x037f*"
+check "32-bit text shows int \$0x91" "$out" "*__nanosleep+5:*int    \$0x91*"
 kill $P
 out=$(print 'main::bp\n::run /etc/passwd\n::regs\n::step\n:c\n::quit' | /usr/bin/mdb /usr/bin/cat 2>&1)
 check "32-bit mdb ::bp, ::run" "$out" "*stop at main*main:*"
@@ -142,6 +153,7 @@ check "32-bit mdb ::wp -r" "$out" "*stop on read of \[cat\`environ*read access t
 check "truss of a 32-bit program" "$(/usr/bin/truss /usr/bin/cat /etc/passwd 2>&1)" "*llseek(3, 0, SEEK_CUR)*_exit(0)*"
 # df is 32-bit only: statvfs64 and the mnttab ioctls (getextmntent)
 out=$(/usr/bin/df -k / /tmp 2>&1)
+check "64-bit mdb \$x (fpregset_t)" "$(print '$x\n::quit' | /usr/bin/amd64/mdb -p $$ 2>&1)" "*%xmm15*cw     0x*"
 check "32-bit df" "$out" "*Filesystem*1024-blocks*/*tmpfs*/tmp*"
 check "32-bit df -n" "$(/usr/bin/df -n /proc 2>&1)" "/proc*: proc*"
 check "df with no arguments (zone_list)" "$(/usr/bin/df -k 2>&1)" "*Mounted on*/proc*"
