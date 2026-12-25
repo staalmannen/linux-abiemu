@@ -320,8 +320,11 @@ Working (tested):
   (`stat32`, `stat64` packed, `dirent32`, `rlimit32`, `ucontext32_t`,
   `siginfo32_t`, `stack32_t`, the split 64-bit offsets) are converted;
   `%gs` is a Linux TLS segment. A 32-bit reader of `/proc` gets the
-  32-bit `auxv`, `psinfo` and `lwpsinfo`, and a 32-bit process shows as
-  `_ILP32` to the 64-bit tools (`pflags`, `pargs`, `ps`).
+  32-bit layouts (`auxv`, `psinfo`, `status`, `lwpstatus`, `map`,
+  `sigact`, ...) and may send 32-bit `ctl` messages, so the 32-bit `mdb`
+  runs, attaches to, steps and watches a 32-bit process and `truss`
+  traces one; a 32-bit process shows as `_ILP32` to the 64-bit tools
+  (`pflags`, `pargs`, `ps`).
   `acl()`/`facl()` answer with the trivial ACL made from the mode bits
   (for 64-bit programs too), `utimesys` sets file times; `pathconf`,
   `fpathconf` and `rusagesys` (`getrusage`) are there in both models.
@@ -422,11 +425,11 @@ Not done yet (roughly in order of importance):
   Linux uid stays the same); TLS has no SSLv3 and no RC4 or 3DES; `/net/cs` reads only
   `/lib/ndb/local`; mothra (the browser in the default plumbing rules)
   is not in the test root.
-* illumos 32-bit programs: `sendmsg`/`recvmsg`, `statvfs`,
-  doors, and the 32-bit `/proc` files other than `auxv`, `psinfo`,
-  `lwpsinfo` and `lpsinfo` (refused with `EOVERFLOW`, so the 32-bit
-  `mdb` can examine a 32-bit file but not run a process; the 64-bit
-  tools debug 32-bit processes only as far as their 64-bit view goes).
+* illumos 32-bit programs: `sendmsg`/`recvmsg`, `statvfs`, doors; the
+  32-bit floating point registers in `/proc` (`pr_fpreg`, `PCSFPREG`);
+  the agent LWP in a 32-bit process; `truss -f` (32-bit `truss` lacks
+  some call names); the 64-bit tools debug 32-bit processes only as far
+  as their 64-bit view goes.
 * `/dev/draw`: arcs; line end styles.
 * Other architectures; 32-bit binaries of the other personalities.
 

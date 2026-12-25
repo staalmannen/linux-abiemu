@@ -128,5 +128,16 @@ check "32-bit pgrep (psinfo32)" "$(/usr/bin/pgrep -l -x sleep 2>&1)" "*$P sleep*
 check "ps of a 32-bit process" "$(/usr/bin/ps -o pid,args -p $P 2>&1)" "*$P /usr/bin/sleep 60*"
 check "pflags: _ILP32" "$(/usr/bin/pflags $P 2>&1)" "*data model = _ILP32*"
 check "pargs of a 32-bit process" "$(/usr/bin/pargs $P 2>&1)" "*argv\[0\]: /usr/bin/sleep*argv\[1\]: 60*"
+# the 32-bit /proc files (pstatus32_t, ...) and 32-bit ctl messages
+out=$(print '$c\n::status\n::quit' | /usr/bin/mdb -p $P 2>&1)
+check "32-bit mdb -p: stack" "$out" "*libc.so.1\`__nanosleep*main+*"
+check "32-bit mdb -p: status" "$out" "*debugging PID $P (32-bit)*"
 kill $P
+out=$(print 'main::bp\n::run /etc/passwd\n::regs\n::step\n:c\n::quit' | /usr/bin/mdb /usr/bin/cat 2>&1)
+check "32-bit mdb ::bp, ::run" "$out" "*stop at main*main:*"
+check "32-bit mdb ::regs" "$out" "*%gs = 0x0063*%eip = 0x*main*"
+check "32-bit mdb ::step, :c" "$out" "*main+4:*root:*"
+out=$(print 'main::bp\n::run /etc/passwd\nenviron::wp -r\n:c\n::status\n::delete all\n:c\n::quit' | /usr/bin/mdb /usr/bin/cat 2>&1)
+check "32-bit mdb ::wp -r" "$out" "*stop on read of \[cat\`environ*read access to*"
+check "truss of a 32-bit program" "$(/usr/bin/truss /usr/bin/cat /etc/passwd 2>&1)" "*llseek(3, 0, SEEK_CUR)*_exit(0)*"
 print "omnios fails: $fails"

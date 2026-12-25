@@ -550,9 +550,15 @@ module maps with the task's `TS_COMPAT` set for the duration.
 
 `/proc` answers in the reader's data model, as illumos does: a 32-bit
 reader gets `auxv32_t` (Linux keeps a 32-bit process's saved aux vector
-as 32-bit words), `psinfo32_t` and `lwpsinfo32_t`; the files with no
-32-bit version here yet are refused with `EOVERFLOW` rather than
-misread. A 32-bit process has `pr_dmodel` `PR_MODEL_ILP32` and 32-bit
+as 32-bit words), `psinfo32_t`, `lwpsinfo32_t`, `pstatus32_t`,
+`lwpstatus32_t`, `prmap32_t` and `struct sigaction32`, converted from
+the 64-bit form; the general registers become `prgregset32_t`, and a
+32-bit target's system call arguments are read from its stack. The
+status, map and sigact files of a 64-bit process are refused to a
+32-bit reader with `EOVERFLOW`, as on illumos (the 32-bit `mdb` then
+execs the 64-bit one). A 32-bit writer of `ctl` sends `int` codes and
+32-bit operands (`prgregset32_t`, `priovec32_t`, `prwatch32_t`), which
+are widened before they are acted on. A 32-bit process has `pr_dmodel` `PR_MODEL_ILP32` and 32-bit
 `pr_argv`/`pr_envp`.
 
 Signals use the same trampoline as for 64-bit programs, with a second

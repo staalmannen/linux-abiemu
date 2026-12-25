@@ -658,9 +658,18 @@ static void fill_lwpstatus(struct task_struct *t, struct il_lwpstatus *l)
 		/* stopped in a call, at its entry or exit */
 		l->pr_syscall = sysnr ?: l->pr_what;
 		l->pr_nsysarg = 6;
-		l->pr_sysarg[0] = r->di; l->pr_sysarg[1] = r->si;
-		l->pr_sysarg[2] = r->dx; l->pr_sysarg[3] = r->r10;
-		l->pr_sysarg[4] = r->r8; l->pr_sysarg[5] = r->r9;
+		if (task_is32(t)) {	/* on the stack, above the return */
+			u32 a[6] = { 0 };
+			int i;
+
+			access_process_vm(t, r->sp + 4, a, sizeof(a), FOLL_FORCE);
+			for (i = 0; i < 6; i++)
+				l->pr_sysarg[i] = a[i];
+		} else {
+			l->pr_sysarg[0] = r->di; l->pr_sysarg[1] = r->si;
+			l->pr_sysarg[2] = r->dx; l->pr_sysarg[3] = r->r10;
+			l->pr_sysarg[4] = r->r8; l->pr_sysarg[5] = r->r9;
+		}
 		if (l->pr_why == IL_PR_SYSENTRY) {
 			l->pr_reg[IR_RAX] = r->orig_ax;
 		} else {
@@ -1201,7 +1210,171 @@ static void psinfo_to32(const struct il_psinfo *s, struct il_psinfo32 *d)
 	lwpsinfo_to32(&s->pr_lwp, &d->pr_lwp);
 }
 
-static ssize_t to32(struct ilnode *n, void **data, ssize_t len)
+/* lwpstatus32_t, pstatus32_t, prmap32_t (sizes as in illumos) */
+struct il_lwpstatus32 {
+	s32	pr_flags, pr_lwpid;
+	s16	pr_why, pr_what, pr_cursig, pr_pad1;
+	s32	pr_info[32];		/* siginfo32_t */
+	u32	pr_lwppend[4], pr_lwphold[4];
+	u32	pr_action[8];		/* struct sigaction32 */
+	u32	ss_sp, ss_size;		/* stack32_t pr_altstack */
+	s32	ss_flags;
+	u32	pr_oldcontext;
+	s16	pr_syscall, pr_nsysarg;
+	s32	pr_errno;
+	s32	pr_sysarg[8], pr_rval1, pr_rval2;
+	char	pr_clname[8];
+	il_ts32	pr_tstamp, pr_utime, pr_stime;
+	s32	pr_filler[7];
+	s32	pr_errpriv;
+	u32	pr_ustack, pr_instr;
+	u32	pr_reg[19];		/* prgregset32_t */
+	u8	pr_fpreg[380];		/* fpregset32_t */
+};
+static_assert(offsetof(struct il_lwpstatus32, pr_lwppend) == 144);
+static_assert(offsetof(struct il_lwpstatus32, pr_clname) == 272);
+static_assert(offsetof(struct il_lwpstatus32, pr_reg) == 344);
+static_assert(sizeof(struct il_lwpstatus32) == 800);
+
+struct il_pstatus32 {
+	s32	pr_flags, pr_nlwp, pr_pid, pr_ppid, pr_pgid, pr_sid;
+	s32	pr_aslwpid, pr_agentid;
+	u32	pr_sigpend[4];
+	u32	pr_brkbase, pr_brksize, pr_stkbase, pr_stksize;
+	il_ts32	pr_utime, pr_stime, pr_cutime, pr_cstime;
+	u32	pr_sigtrace[4], pr_flttrace[4], pr_sysentry[16], pr_sysexit[16];
+	s8	pr_dmodel, pr_pad[3];
+	s32	pr_taskid, pr_projid, pr_nzomb, pr_zoneid;
+	s32	pr_filler[15];
+	struct il_lwpstatus32 pr_lwp;
+};
+static_assert(offsetof(struct il_pstatus32, pr_dmodel) == 256);
+static_assert(offsetof(struct il_pstatus32, pr_lwp) == 336);
+static_assert(sizeof(struct il_pstatus32) == 1136);
+
+struct il_prmap32 {
+	u32	pr_vaddr, pr_size;
+	char	pr_mapname[64];
+	s64	pr_offset;
+	s32	pr_mflags, pr_pagesize, pr_shmid, pr_filler[1];
+};
+static_assert(sizeof(struct il_prmap32) == 96);
+
+/* i386 gregs: GS FS ES DS EDI ESI EBP ESP EBX EDX ECX EAX TRAPNO ERR EIP
+ * CS EFL UESP SS */
+static void greg_to32(const u64 *g, u32 *r, struct task_struct *t)
+{
+	r[0] = t ? t->thread.gsindex : 0;
+	r[1] = 0;
+	r[2] = r[3] = __USER_DS;
+	r[4] = g[IR_RDI]; r[5] = g[IR_RSI]; r[6] = g[IR_RBP];
+	r[7] = g[IR_RSP]; r[8] = g[IR_RBX]; r[9] = g[IR_RDX];
+	r[10] = g[IR_RCX]; r[11] = g[IR_RAX]; r[12] = g[IR_TRAPNO];
+	r[13] = g[IR_ERR]; r[14] = g[IR_RIP]; r[15] = g[IR_CS];
+	r[16] = g[IR_RFL]; r[17] = g[IR_RSP]; r[18] = g[IR_SS];
+}
+
+static void greg_from32(const u32 *r, u64 *g)
+{
+	memset(g, 0, 28 * sizeof(*g));
+	g[IR_RDI] = r[4]; g[IR_RSI] = r[5]; g[IR_RBP] = r[6];
+	g[IR_RBX] = r[8]; g[IR_RDX] = r[9]; g[IR_RCX] = r[10];
+	g[IR_RAX] = r[11]; g[IR_TRAPNO] = r[12]; g[IR_ERR] = r[13];
+	g[IR_RIP] = r[14]; g[IR_CS] = r[15]; g[IR_RFL] = r[16];
+	g[IR_RSP] = r[17]; g[IR_SS] = r[18];
+}
+
+/* the module's 64-bit siginfo_t layout as siginfo32_t */
+static void siginfo_to32(const u8 *in, s32 *o)
+{
+	const s32 *a = (const s32 *)in;
+
+	memset(o, 0, 128);
+	o[0] = a[0]; o[1] = a[1]; o[2] = a[2];
+	switch (a[0]) {
+	case 4: case 5: case 8: case 10: case 11:	/* faults */
+		o[3] = a[4];			/* addr */
+		o[4] = a[6];			/* trapno */
+		o[5] = a[8];			/* pc */
+		break;
+	case 18:				/* SIGCHLD */
+		o[3] = a[4];			/* pid */
+		o[4] = a[6];			/* utime */
+		o[5] = a[8];			/* status */
+		o[6] = a[10];			/* stime */
+		break;
+	default:
+		o[3] = a[4];			/* pid */
+		o[4] = a[5];			/* uid */
+		o[5] = a[6];			/* value */
+	}
+}
+
+/* struct sigaction: { flags, pad, handler (8), mask[4] } -> 32-bit */
+static void sigact_to32(const u8 *in, u32 *o)
+{
+	const u32 *a = (const u32 *)in;
+
+	memset(o, 0, 32);
+	o[0] = a[0];
+	o[1] = a[2];
+	memcpy(&o[2], &a[4], 16);
+}
+
+static void lwpstatus_to32(const struct il_lwpstatus *s,
+			   struct il_lwpstatus32 *d, struct task_struct *t)
+{
+	int i;
+
+	memset(d, 0, sizeof(*d));
+	d->pr_flags = s->pr_flags; d->pr_lwpid = s->pr_lwpid;
+	d->pr_why = s->pr_why; d->pr_what = s->pr_what;
+	d->pr_cursig = s->pr_cursig;
+	siginfo_to32(s->pr_info, d->pr_info);
+	memcpy(d->pr_lwppend, s->pr_lwppend, 16);
+	memcpy(d->pr_lwphold, s->pr_lwphold, 16);
+	sigact_to32(s->pr_action, d->pr_action);
+	d->ss_sp = s->ss_sp; d->ss_size = s->ss_size;
+	d->ss_flags = s->ss_flags;
+	d->pr_oldcontext = s->pr_oldcontext;
+	d->pr_syscall = s->pr_syscall; d->pr_nsysarg = s->pr_nsysarg;
+	d->pr_errno = s->pr_errno;
+	for (i = 0; i < 8; i++)
+		d->pr_sysarg[i] = s->pr_sysarg[i];
+	d->pr_rval1 = s->pr_rval1; d->pr_rval2 = s->pr_rval2;
+	memcpy(d->pr_clname, s->pr_clname, sizeof(d->pr_clname));
+	TS32(d->pr_tstamp, s->pr_tstamp); TS32(d->pr_utime, s->pr_utime);
+	TS32(d->pr_stime, s->pr_stime);
+	d->pr_errpriv = s->pr_errpriv;
+	d->pr_ustack = s->pr_ustack; d->pr_instr = s->pr_instr;
+	greg_to32(s->pr_reg, d->pr_reg, t);
+}
+
+static void pstatus_to32(const struct il_pstatus *s, struct il_pstatus32 *d,
+			 struct task_struct *t)
+{
+	memset(d, 0, sizeof(*d));
+	d->pr_flags = s->pr_flags; d->pr_nlwp = s->pr_nlwp;
+	d->pr_pid = s->pr_pid; d->pr_ppid = s->pr_ppid;
+	d->pr_pgid = s->pr_pgid; d->pr_sid = s->pr_sid;
+	d->pr_aslwpid = s->pr_aslwpid; d->pr_agentid = s->pr_agentid;
+	memcpy(d->pr_sigpend, s->pr_sigpend, 16);
+	d->pr_brkbase = s->pr_brkbase; d->pr_brksize = s->pr_brksize;
+	d->pr_stkbase = s->pr_stkbase; d->pr_stksize = s->pr_stksize;
+	TS32(d->pr_utime, s->pr_utime); TS32(d->pr_stime, s->pr_stime);
+	TS32(d->pr_cutime, s->pr_cutime); TS32(d->pr_cstime, s->pr_cstime);
+	memcpy(d->pr_sigtrace, s->pr_sigtrace, 16);
+	memcpy(d->pr_flttrace, s->pr_flttrace, 16);
+	memcpy(d->pr_sysentry, s->pr_sysentry, 64);
+	memcpy(d->pr_sysexit, s->pr_sysexit, 64);
+	d->pr_dmodel = s->pr_dmodel;
+	d->pr_taskid = s->pr_taskid; d->pr_projid = s->pr_projid;
+	d->pr_nzomb = s->pr_nzomb; d->pr_zoneid = s->pr_zoneid;
+	lwpstatus_to32(&s->pr_lwp, &d->pr_lwp, t);
+}
+
+static ssize_t to32(struct ilnode *n, struct task_struct *t, void **data,
+		    ssize_t len)
 {
 	void *in = *data, *o = NULL;
 	ssize_t olen = 0;
@@ -1260,8 +1433,73 @@ static ssize_t to32(struct ilnode *n, void **data, ssize_t len)
 		break;
 	}
 	case N_STATUS: case N_LSTATUS: case N_LWPSTATUS: case N_MAP:
-	case N_RMAP: case N_SIGACT: case N_FDINFOENT:
-		olen = -EOVERFLOW;
+	case N_RMAP: case N_SIGACT:
+		/* as on illumos: not of a 64-bit process to a 32-bit reader */
+		if (!t || !task_is32(t)) {
+			olen = -EOVERFLOW;
+			break;
+		}
+		switch (n->kind) {
+		case N_STATUS:
+			olen = sizeof(struct il_pstatus32);
+			o = kzalloc(olen, GFP_KERNEL);
+			if (o)
+				pstatus_to32(in, o, t);
+			break;
+		case N_LWPSTATUS:
+			olen = sizeof(struct il_lwpstatus32);
+			o = kzalloc(olen, GFP_KERNEL);
+			if (o)
+				lwpstatus_to32(in, o, t);
+			break;
+		case N_LSTATUS: {
+			u64 *h = in;
+			u32 *h32;
+
+			cnt = h[0];
+			olen = 8 + cnt * sizeof(struct il_lwpstatus32);
+			o = kvzalloc(olen, GFP_KERNEL);
+			if (!o)
+				break;
+			h32 = o;
+			h32[0] = cnt;
+			h32[1] = sizeof(struct il_lwpstatus32);
+			for (i = 0; i < cnt; i++)
+				lwpstatus_to32((struct il_lwpstatus *)(h + 2) + i,
+					       (struct il_lwpstatus32 *)(h32 + 2) + i, t);
+			break;
+		}
+		case N_MAP: case N_RMAP: {
+			struct il_prmap *m = in;
+			struct il_prmap32 *m32;
+
+			cnt = len / sizeof(*m);
+			olen = cnt * sizeof(*m32);
+			o = kvzalloc(olen ?: 1, GFP_KERNEL);
+			if (!o)
+				break;
+			m32 = o;
+			for (i = 0; i < cnt; i++) {
+				m32[i].pr_vaddr = m[i].pr_vaddr;
+				m32[i].pr_size = m[i].pr_size;
+				memcpy(m32[i].pr_mapname, m[i].pr_mapname, 64);
+				m32[i].pr_offset = m[i].pr_offset;
+				m32[i].pr_mflags = m[i].pr_mflags;
+				m32[i].pr_pagesize = m[i].pr_pagesize;
+				m32[i].pr_shmid = m[i].pr_shmid;
+			}
+			break;
+		}
+		case N_SIGACT:
+			cnt = len / 32;
+			olen = len;
+			o = kzalloc(olen ?: 1, GFP_KERNEL);
+			if (!o)
+				break;
+			for (i = 0; i < cnt; i++)
+				sigact_to32((u8 *)in + 32 * i, (u32 *)o + 8 * i);
+			break;
+		}
 		break;
 	default:
 		return len;		/* the same in both models */
@@ -1276,10 +1514,15 @@ static ssize_t to32(struct ilnode *n, void **data, ssize_t len)
 static ssize_t gen_file(struct ilnode *n, void **out)
 {
 	ssize_t len = gen_file64(n, out);
+	struct task_struct *t;
 
 	if (len < 0 || !abi_user32(current_pt_regs()))
 		return len;
-	return to32(n, out, len);
+	t = n->kind >= N_LWP ? node_thread(n) : node_task(n);
+	len = to32(n, t, out, len);
+	if (t)
+		put_task_struct(t);
+	return len;
 }
 
 static int file_open(struct inode *inode, struct file *file)
@@ -1707,6 +1950,51 @@ static int ctl_op(struct ctlfile *cf, long code, const void *arg)
 }
 
 /*
+ * A 32-bit writer's messages (prwritectl32): an int code, the operands
+ * with 32-bit words.  Each is widened into the 64-bit form at @out.
+ */
+static int ctl_argsize32(long code)
+{
+	switch (code) {
+	case PCSSIG:			return 128;	/* siginfo32_t */
+	case PCTWSTOP: case PCRUN: case PCKILL: case PCUNKILL: case PCSET:
+	case PCUNSET: case PCNICE:	return 4;
+	case PCSREG: case PCAGENT:	return 19 * 4;	/* prgregset32_t */
+	case PCREAD: case PCWRITE:	return 12;	/* priovec32_t */
+	case PCWATCH:			return 16;	/* prwatch32_t */
+	}
+	return ctl_argsize(code);	/* the same in both models */
+}
+
+static void ctl_widen32(long code, const void *in, void *out)
+{
+	const u32 *a = in;
+	u64 *o = out;
+
+	switch (code) {
+	case PCSSIG:
+		memset(out, 0, 256);
+		*(s32 *)out = a[0];		/* only the number is used */
+		break;
+	case PCTWSTOP: case PCRUN: case PCKILL: case PCUNKILL: case PCSET:
+	case PCUNSET: case PCNICE:
+		*(s64 *)out = (s32)a[0];
+		break;
+	case PCSREG: case PCAGENT:
+		greg_from32(a, o);
+		break;
+	case PCREAD: case PCWRITE:
+		o[0] = a[0]; o[1] = a[1]; o[2] = (s64)(s32)a[2];
+		break;
+	case PCWATCH:
+		o[0] = a[0]; o[1] = a[1]; o[2] = (s32)a[2];
+		break;
+	default:
+		memcpy(out, in, ctl_argsize(code) > 0 ? ctl_argsize(code) : 0);
+	}
+}
+
+/*
  * Control messages: a long code and its operand, one after another.  A
  * writev() is one write, as on illumos (libproc sends PCSET, PCRUN, ...
  * in one), so this takes the whole iov_iter at once.
@@ -1727,6 +2015,24 @@ static ssize_t ctl_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	if (!copy_from_iter_full(buf, n, from)) {
 		kfree(buf);
 		return -EFAULT;
+	}
+	if (abi_user32(current_pt_regs())) {
+		u64 wide[32];		/* the largest operand: 256 bytes */
+
+		while (!err && off + 4 <= n) {
+			code = *(s32 *)(buf + off);
+			off += 4;
+			sz = ctl_argsize32(code);
+			if (sz < 0 || off + sz > n) {
+				err = -EINVAL;
+				break;
+			}
+			ctl_widen32(code, buf + off, wide);
+			err = ctl_op(cf, code, wide);
+			off += sz;
+		}
+		kfree(buf);
+		return err ? err : n;
 	}
 	while (!err && off + sizeof(long) <= n) {
 		code = *(long *)(buf + off);
