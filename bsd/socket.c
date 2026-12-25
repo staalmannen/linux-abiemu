@@ -363,77 +363,191 @@ struct bsd_msghdr {
 	s32	flags;
 };
 
-struct bsd_cmsghdr {
-	u32	len;
-	s32	level;
-	s32	type;
-};
 
-#define BSD_CMSG_ALIGN(n)	ALIGN(n, 8)
-#define BSD_CMSG_DATA_OFF	BSD_CMSG_ALIGN(sizeof(struct bsd_cmsghdr))
 #define BSD_SCM_RIGHTS		1
 #define BSD_SCM_TIMESTAMP	2
 #define BSD_SCM_CREDS		3
 
 #define MAXCTL			1024
 
-/* BSD control messages -> Linux, only SCM_RIGHTS is carried over */
-static int bsd_cmsg_in(const u8 *in, size_t inlen, u8 *out, size_t *outlen)
+/*
+ * i386 programs: the BSD msghdr has 4-byte pointers and lengths
+ * (name, namelen, iov, iovlen, control, controllen, flags), control
+ * messages are aligned to 4, and the native i386 sendmsg/recvmsg take
+ * the same 32-bit forms.
+ */
+struct cmsg_fmt {
+	size_t	hdr, align;	/* header size, alignment */
+};
+
+static void cmsg_fmts(bool c32, struct cmsg_fmt *bf, struct cmsg_fmt *lf)
 {
+	*bf = (struct cmsg_fmt){ 12, c32 ? 4 : 8 };
+	*lf = (struct cmsg_fmt){ c32 ? 12 : sizeof(struct cmsghdr),
+				 c32 ? 4 : sizeof(long) };
+}
+
+#define FMT_ALIGN(f, n)		ALIGN(n, (f)->align)
+#define FMT_DATA(f)		FMT_ALIGN(f, (f)->hdr)
+
+/* read and write a cmsghdr of either form: len, level, type */
+static void cmsg_hdr_get(const struct cmsg_fmt *f, const u8 *p, size_t *len,
+			 int *level, int *type)
+{
+	if (f->hdr == 12) {
+		*len = *(u32 *)p;
+		*level = *(s32 *)(p + 4);
+		*type = *(s32 *)(p + 8);
+	} else {
+		const struct cmsghdr *l = (const void *)p;
+
+		*len = l->cmsg_len;
+		*level = l->cmsg_level;
+		*type = l->cmsg_type;
+	}
+}
+
+static void cmsg_hdr_put(const struct cmsg_fmt *f, u8 *p, size_t len,
+			 int level, int type)
+{
+	if (f->hdr == 12) {
+		*(u32 *)p = len;
+		*(s32 *)(p + 4) = level;
+		*(s32 *)(p + 8) = type;
+	} else {
+		struct cmsghdr *l = (void *)p;
+
+		l->cmsg_len = len;
+		l->cmsg_level = level;
+		l->cmsg_type = type;
+	}
+}
+
+/* BSD control messages -> Linux, only SCM_RIGHTS is carried over */
+static int bsd_cmsg_in(bool c32, const u8 *in, size_t inlen, u8 *out,
+		       size_t *outlen)
+{
+	struct cmsg_fmt bf, lf;
 	size_t i = 0, o = 0;
 
-	while (i + sizeof(struct bsd_cmsghdr) <= inlen) {
-		const struct bsd_cmsghdr *b = (const void *)(in + i);
-		size_t dlen;
-		struct cmsghdr *l;
+	cmsg_fmts(c32, &bf, &lf);
+	while (i + bf.hdr <= inlen) {
+		size_t blen, dlen;
+		int level, type;
 
-		if (b->len < sizeof(*b) || i + b->len > inlen)
+		cmsg_hdr_get(&bf, in + i, &blen, &level, &type);
+		if (blen < bf.hdr || i + blen > inlen)
 			return -EINVAL;
-		dlen = b->len - BSD_CMSG_DATA_OFF;
-		if (b->level == BSD_SOL_SOCKET && b->type == BSD_SCM_RIGHTS &&
-		    b->len >= BSD_CMSG_DATA_OFF) {
-			if (o + CMSG_SPACE(dlen) > MAXCTL)
+		if (level == BSD_SOL_SOCKET && type == BSD_SCM_RIGHTS &&
+		    blen >= FMT_DATA(&bf)) {
+			dlen = blen - FMT_DATA(&bf);
+			if (o + FMT_ALIGN(&lf, FMT_DATA(&lf) + dlen) > MAXCTL)
 				return -EINVAL;
-			l = (struct cmsghdr *)(out + o);
-			l->cmsg_len = CMSG_LEN(dlen);
-			l->cmsg_level = SOL_SOCKET;
-			l->cmsg_type = SCM_RIGHTS;
-			memcpy(CMSG_DATA(l), in + i + BSD_CMSG_DATA_OFF, dlen);
-			o += CMSG_SPACE(dlen);
+			cmsg_hdr_put(&lf, out + o, FMT_DATA(&lf) + dlen,
+				     SOL_SOCKET, SCM_RIGHTS);
+			memcpy(out + o + FMT_DATA(&lf), in + i + FMT_DATA(&bf),
+			       dlen);
+			o += FMT_ALIGN(&lf, FMT_DATA(&lf) + dlen);
 		}
-		i += BSD_CMSG_ALIGN(b->len);
+		i += FMT_ALIGN(&bf, blen);
 	}
 	*outlen = o;
 	return 0;
 }
 
-static int bsd_cmsg_out(const u8 *in, size_t inlen, u8 *out, size_t room,
-			size_t *outlen, bool *trunc)
+static int bsd_cmsg_out(bool c32, const u8 *in, size_t inlen, u8 *out,
+			size_t room, size_t *outlen, bool *trunc)
 {
+	struct cmsg_fmt bf, lf;
 	size_t i = 0, o = 0;
 
-	while (i + sizeof(struct cmsghdr) <= inlen) {
-		const struct cmsghdr *l = (const void *)(in + i);
-		size_t dlen = l->cmsg_len - CMSG_LEN(0);
-		struct bsd_cmsghdr *b;
+	cmsg_fmts(c32, &bf, &lf);
+	while (i + lf.hdr <= inlen) {
+		size_t llen, dlen;
+		int level, type;
 
-		if (l->cmsg_len < sizeof(*l) || i + l->cmsg_len > inlen)
+		cmsg_hdr_get(&lf, in + i, &llen, &level, &type);
+		if (llen < lf.hdr || i + llen > inlen)
 			break;
-		if (l->cmsg_level == SOL_SOCKET && l->cmsg_type == SCM_RIGHTS) {
-			if (o + BSD_CMSG_DATA_OFF + dlen > room) {
+		if (level == SOL_SOCKET && type == SCM_RIGHTS &&
+		    llen >= FMT_DATA(&lf)) {
+			dlen = llen - FMT_DATA(&lf);
+			if (o + FMT_DATA(&bf) + dlen > room) {
 				*trunc = true;
 				break;
 			}
-			b = (struct bsd_cmsghdr *)(out + o);
-			b->len = BSD_CMSG_DATA_OFF + dlen;
-			b->level = BSD_SOL_SOCKET;
-			b->type = BSD_SCM_RIGHTS;
-			memcpy(out + o + BSD_CMSG_DATA_OFF, CMSG_DATA(l), dlen);
-			o += BSD_CMSG_ALIGN(b->len);
+			cmsg_hdr_put(&bf, out + o, FMT_DATA(&bf) + dlen,
+				     BSD_SOL_SOCKET, BSD_SCM_RIGHTS);
+			memcpy(out + o + FMT_DATA(&bf), in + i + FMT_DATA(&lf),
+			       dlen);
+			o += FMT_ALIGN(&bf, FMT_DATA(&bf) + dlen);
 		}
-		i += CMSG_ALIGN(l->cmsg_len);
+		i += FMT_ALIGN(&lf, llen);
 	}
 	*outlen = min(o, room);
+	return 0;
+}
+
+/* where namelen, controllen and flags sit in the program's msghdr */
+static unsigned long bsd_msg_off(struct abi_ctx *ctx, int field)
+{
+	static const u8 off64[] = { offsetof(struct bsd_msghdr, namelen),
+				    offsetof(struct bsd_msghdr, controllen),
+				    offsetof(struct bsd_msghdr, flags) };
+	static const u8 off32[] = { 4, 20, 24 };
+
+	return ctx->args[1] +
+	       (abi_user32(ctx->regs) ? off32[field] : off64[field]);
+}
+enum { MSG_NAMELEN, MSG_CONTROLLEN, MSG_FLAGS };
+
+static int bsd_msg_get(struct abi_ctx *ctx, unsigned long umsg,
+		       struct bsd_msghdr *bm)
+{
+	u32 w[7];
+
+	if (!abi_user32(ctx->regs))
+		return copy_from_user(bm, (void __user *)umsg, sizeof(*bm)) ?
+			-EFAULT : 0;
+	if (copy_from_user(w, (void __user *)umsg, sizeof(w)))
+		return -EFAULT;
+	*bm = (struct bsd_msghdr){ .name = w[0], .namelen = w[1], .iov = w[2],
+		.iovlen = w[3], .control = w[4], .controllen = w[5],
+		.flags = w[6] };
+	return 0;
+}
+
+/* the Linux msghdr in the gap, in the native call's form */
+static int bsd_lmsg_put(struct abi_ctx *ctx, void __user *u,
+			const struct user_msghdr *lm)
+{
+	if (abi_user32(ctx->regs)) {
+		u32 w[7] = { (unsigned long)lm->msg_name, lm->msg_namelen,
+			     (unsigned long)lm->msg_iov, lm->msg_iovlen,
+			     (unsigned long)lm->msg_control,
+			     lm->msg_controllen, lm->msg_flags };
+
+		return copy_to_user(u, w, sizeof(w)) ? -EFAULT : 0;
+	}
+	return copy_to_user(u, lm, sizeof(*lm)) ? -EFAULT : 0;
+}
+
+static int bsd_lmsg_get(struct abi_ctx *ctx, const void __user *u,
+			struct user_msghdr *lm)
+{
+	u32 w[7];
+
+	if (!abi_user32(ctx->regs))
+		return copy_from_user(lm, u, sizeof(*lm)) ? -EFAULT : 0;
+	if (copy_from_user(w, u, sizeof(w)))
+		return -EFAULT;
+	*lm = (struct user_msghdr){
+		.msg_name = (void __user *)(unsigned long)w[0],
+		.msg_namelen = w[1],
+		.msg_iov = (void __user *)(unsigned long)w[2],
+		.msg_iovlen = w[3],
+		.msg_control = (void __user *)(unsigned long)w[4],
+		.msg_controllen = w[5], .msg_flags = w[6] };
 	return 0;
 }
 
@@ -447,8 +561,9 @@ static long bsd_msg_in(struct abi_ctx *ctx, unsigned long umsg, bool send,
 	size_t lctllen = 0;
 	long err;
 
-	if (copy_from_user(bm, (void __user *)umsg, sizeof(*bm)))
-		return -EFAULT;
+	err = bsd_msg_get(ctx, umsg, bm);
+	if (err)
+		return err;
 	lm.msg_iov = (void __user *)bm->iov;
 	lm.msg_iovlen = bm->iovlen;
 
@@ -479,7 +594,8 @@ static long bsd_msg_in(struct abi_ctx *ctx, unsigned long umsg, bool send,
 				err = PTR_ERR(ctl);
 				ctl = NULL;
 			} else {
-				err = bsd_cmsg_in(ctl, n, lctl, &lctllen);
+				err = bsd_cmsg_in(abi_user32(ctx->regs), ctl, n,
+						  lctl, &lctllen);
 			}
 		} else {
 			lctllen = MAXCTL;	/* room for converted fds */
@@ -496,7 +612,7 @@ static long bsd_msg_in(struct abi_ctx *ctx, unsigned long umsg, bool send,
 			return err;
 	}
 	glm = abi_gap(ctx, sizeof(lm));
-	if (copy_to_user(glm, &lm, sizeof(lm)))
+	if (bsd_lmsg_put(ctx, glm, &lm))
 		return -EFAULT;
 	ctx->priv[2] = (unsigned long)glm;
 	return 0;
@@ -524,12 +640,11 @@ static long bsd_recvmsg_post(struct abi_ctx *ctx, long ret)
 
 	if (abi_is_error(ret))
 		return ret;
-	if (copy_from_user(&lm, (void __user *)ctx->priv[2], sizeof(lm)) ||
-	    copy_from_user(&bm, (void __user *)ctx->args[1], sizeof(bm)))
+	if (bsd_lmsg_get(ctx, (void __user *)ctx->priv[2], &lm) ||
+	    bsd_msg_get(ctx, ctx->args[1], &bm))
 		return -EFAULT;
 	if (bm.name && lm.msg_name) {
-		u32 __user *ulen = (u32 __user *)(ctx->args[1] +
-						  offsetof(struct bsd_msghdr, namelen));
+		u32 __user *ulen = (u32 __user *)bsd_msg_off(ctx, MSG_NAMELEN);
 
 		err = bsd_sa_out(ctx, lm.msg_name, lm.msg_namelen, bm.name,
 				 (unsigned long)ulen);
@@ -540,7 +655,8 @@ static long bsd_recvmsg_post(struct abi_ctx *ctx, long ret)
 	}
 	bm.controllen = 0;
 	if (bm.control && lm.msg_control && lm.msg_controllen) {
-		size_t blen, room;
+		size_t blen;
+		u32 room;
 
 		err = -ENOMEM;
 		lctl = kmalloc(MAXCTL, GFP_KERNEL);
@@ -551,20 +667,20 @@ static long bsd_recvmsg_post(struct abi_ctx *ctx, long ret)
 		if (copy_from_user(lctl, lm.msg_control,
 				   min_t(size_t, lm.msg_controllen, MAXCTL)))
 			goto out;
-		if (get_user(room, (u32 __user *)(ctx->args[1] +
-				offsetof(struct bsd_msghdr, controllen))))
+		if (get_user(room, (u32 __user *)bsd_msg_off(ctx, MSG_CONTROLLEN)))
 			goto out;
-		bsd_cmsg_out(lctl, min_t(size_t, lm.msg_controllen, MAXCTL),
+		bsd_cmsg_out(abi_user32(ctx->regs), lctl,
+			     min_t(size_t, lm.msg_controllen, MAXCTL),
 			     bctl, min_t(size_t, room, MAXCTL), &blen, &trunc);
 		if (copy_to_user((void __user *)bm.control, bctl, blen))
 			goto out;
 		bm.controllen = blen;
 	}
 	bm.flags = bsd_msgflags(ctx, lm.msg_flags, false) | (trunc ? 0x20 : 0);
-	err = put_user(bm.controllen, (u32 __user *)(ctx->args[1] +
-			offsetof(struct bsd_msghdr, controllen))) ||
-	      put_user(bm.flags, (s32 __user *)(ctx->args[1] +
-			offsetof(struct bsd_msghdr, flags))) ? -EFAULT : ret;
+	err = put_user(bm.controllen,
+		       (u32 __user *)bsd_msg_off(ctx, MSG_CONTROLLEN)) ||
+	      put_user(bm.flags, (s32 __user *)bsd_msg_off(ctx, MSG_FLAGS)) ?
+		-EFAULT : ret;
 out:
 	kfree(lctl);
 	kfree(bctl);

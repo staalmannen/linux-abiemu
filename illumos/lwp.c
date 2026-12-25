@@ -130,7 +130,7 @@ void illumos_lwp_fork_task(struct abi_ctx *parent, struct task_struct *child)
 	sigdelsetmask(&set, sigmask(SIGKILL) | sigmask(SIGSTOP));
 	child->blocked = set;		/* not running yet */
 	if (abi_user32(parent->regs))
-		il32_set_task_gs(child, parent->priv[4]);
+		abi32_set_task_gs(child, parent->priv[4]);
 	if (parent->priv[2] & LWP_SUSPENDED)
 		xa_store(&il_held, task_pid_nr(child), xa_mk_value(1),
 			 GFP_ATOMIC);

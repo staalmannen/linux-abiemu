@@ -7,7 +7,8 @@ CFLAGS = -O1 -ffreestanding -fno-stack-protector -fno-pie -fno-builtin \
 LDFLAGS = -nostdlib -static -no-pie -Wl,--build-id=none
 
 OSES = freebsd netbsd openbsd illumos
-all: $(OSES:%=rawsys-%)
+OSES32 = freebsd netbsd openbsd
+all: $(OSES:%=rawsys-%) $(OSES32:%=rawsys32-%)
 
 rawsys-%: rawsys.c notes.S
 	$(CC) $(CFLAGS) $(LDFLAGS) -DOS_$(shell echo $* | tr a-z A-Z) -o $@ rawsys.c notes.S
@@ -16,5 +17,12 @@ rawsys-%: rawsys.c notes.S
 	illumos) printf '\006' | dd of=$@ bs=1 seek=7 conv=notrunc status=none ;; \
 	esac
 
+# the BSDs' i386 ABI
+rawsys32-%: rawsys.c notes.S
+	$(CC) -m32 $(CFLAGS) $(LDFLAGS) -DOS_$(shell echo $* | tr a-z A-Z) -o $@ rawsys.c notes.S
+	@case $* in \
+	freebsd) printf '\011' | dd of=$@ bs=1 seek=7 conv=notrunc status=none ;; \
+	esac
+
 clean:
-	rm -f $(OSES:%=rawsys-%)
+	rm -f $(OSES:%=rawsys-%) $(OSES32:%=rawsys32-%)

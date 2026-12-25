@@ -416,6 +416,17 @@ Working (tested):
   9front's own `8c`/`8l` in the chroot, runs them, and checks that the
   compiler built as a 386 program produces the same object and binary as
   the amd64 one.
+* BSD i386 programs (FreeBSD, NetBSD, OpenBSD) on an x86-64 kernel: their
+  `int $0x80` convention (arguments on the stack, `off_t` in two words,
+  the indirect `syscall`/`__syscall`, 64-bit results in `%edx:%eax`),
+  `stat` with each system's i386 layout, signal handlers with each
+  system's i386 frame and `sigaction`, threads (`thr_new`,
+  `_lwp_create`, `__tfork`) with the thread pointer in `%gs`, futexes
+  and `_umtx_op`, kqueue with the i386 `struct kevent`, sockets and
+  descriptor passing, and the time structures (32-bit `time_t` on
+  FreeBSD, 64-bit with a 12-byte `timespec`/`timeval` on NetBSD and
+  OpenBSD). Tested with `rawsys` built `-m32` (`make run-rawsys`), not
+  yet with a real i386 userland.
 
 Not done yet (roughly in order of importance):
 * illumos: stops for signals that are blocked or ignored when sent,
@@ -448,18 +459,25 @@ Not done yet (roughly in order of importance):
   are untested (the test VM's CPU has AVX only); a 32-bit controller's
   `PCSXREG` is untested.
 * `/dev/draw`: arcs; line end styles.
-* 32-bit (i386) binaries of the BSD personalities.
+* BSD i386 programs: a real i386 userland is untested (the test roots
+  are amd64); FreeBSD's i386 `sysarch` handles only the `%gs` base;
+  `ioctl`s, `sysctl`s and other calls whose structures hold pointers or
+  `long`s are passed on unconverted; on NetBSD and OpenBSD, time
+  structures are converted only for `kevent`, `nanosleep`, `clock_*`,
+  `pollts`/`ppoll`, `utimensat`, `select`, `*itimer`, `getrusage`,
+  `wait4` and the thread calls' timeouts (others, such as
+  `__sigtimedwait50` or the `timer_*` calls, still get Linux's 32-bit
+  `time_t`).
 * Other architectures (see "Architectures" below).
 
 ## Architectures
 
-Everything so far runs on x86-64, with 32-bit x86 programs of illumos
-and Plan 9 on the same kernel. The plan for other architectures, in
+Everything so far runs on x86-64, with 32-bit x86 programs of illumos,
+Plan 9 and the BSDs on the same kernel. The plan for other architectures, in
 this order:
 
-1. **386** (32-bit x86 on an x86-64 kernel): illumos and Plan 9 done;
-   the BSDs next (their i386 ABI is close to Linux's, with arguments on
-   the stack as for Plan 9).
+1. **386** (32-bit x86 on an x86-64 kernel): illumos, Plan 9 and the
+   BSDs done (the BSDs tested with `rawsys` only so far).
 2. **arm64**: FreeBSD, NetBSD and OpenBSD have arm64 releases, and
    9front's `7c`/`7l` build arm64 Plan 9 programs inside the amd64 9front
    chroot (kencc is a cross compiler). illumos has an unofficial arm64

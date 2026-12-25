@@ -41,7 +41,24 @@ static const struct abi_flagmap netbsd_atflags[] = {
 	{ 0x0400, AT_SYMLINK_FOLLOW }, { 0x0800, AT_REMOVEDIR }, { 0 }
 };
 
+/* i386: calls with 64-bit arguments (bit n: argument n) */
+static const struct abi_bsd_wide32 netbsd_wide32[] = {
+	{ NETBSD_SYS_lseek, 1<<2, true },
+	{ NETBSD_SYS_pread, 1<<4, false },
+	{ NETBSD_SYS_pwrite, 1<<4, false },
+	{ NETBSD_SYS_mmap, 1<<6, false },
+	{ NETBSD_SYS_truncate, 1<<2, false },
+	{ NETBSD_SYS_ftruncate, 1<<2, false },
+	{ NETBSD_SYS_preadv, 1<<4, false },
+	{ NETBSD_SYS_pwritev, 1<<4, false },
+	{ NETBSD_SYS_posix_fallocate, 1<<2 | 1<<3, false },
+	{ NETBSD_SYS___posix_fadvise50, 1<<2 | 1<<3, false },
+	{ 0 }
+};
+
 static const struct abi_bsd_ops netbsd_bsd_ops = {
+	.wide32		= netbsd_wide32,
+	.time64_32	= true,
 	.oflags		= netbsd_oflags,
 	.atflags	= netbsd_atflags,
 	.wcontinued	= 0x10,
@@ -116,6 +133,27 @@ static void netbsd_exec_setup(struct pt_regs *regs)
 	mmap_read_unlock(current->mm);
 	abi_auxv_rewrite(sp, netbsd_auxv, &stackbase);
 
+	if (abi_user32(regs)) {
+		/* the i386 struct ps_strings: four words */
+		u32 ps32[4] = { 0 }, a, e;
+
+		if (get_user(a, (u32 __user *)sp))
+			return;
+		ps32[0] = sp + 4;
+		ps32[1] = a;
+		ps32[2] = sp + 4 * (a + 2);
+		for (e = ps32[2]; !get_user(v, (u32 __user *)(unsigned long)e) &&
+				  (u32)v; e += 4)
+			ps32[3]++;
+		page = abi_map_anon(0, PAGE_SIZE, PROT_READ | PROT_WRITE, 0);
+		if (IS_ERR_VALUE(page) ||
+		    copy_to_user((void __user *)page, ps32, sizeof(ps32)))
+			return;
+		regs->bx = page;
+		regs->cx = 0;
+		regs->dx = 0;
+		return;
+	}
 	if (get_user(argc, (long __user *)sp))
 		return;
 	ps.ps_argvstr = sp + 8;
@@ -138,12 +176,14 @@ static struct abi_personality netbsd_personality = {
 	.per		= PER_ABI_NETBSD,
 	.owner		= THIS_MODULE,
 	.sysent		= netbsd_sysent,
+	.sysent32	= netbsd_sysent,
 	.errno_map	= netbsd_errno,
 	.nerrno		= ARRAY_SIZE(netbsd_errno),
 	.data		= &netbsd_bsd_ops,
 	.decode		= abi_bsd_decode,
 	.set_result	= abi_bsd_set_result,
 	.fork_child	= abi_bsd_fork_child,
+	.fork_task	= abi_bsd_fork_task,
 	.probe_elf	= netbsd_probe_elf,
 	.exec_setup	= netbsd_exec_setup,
 	.sig_deliver	= netbsd_sig_deliver,
@@ -153,6 +193,7 @@ static struct abi_personality netbsd_personality = {
 static int __init abi_netbsd_init(void)
 {
 	netbsd_personality.nsysent = netbsd_nsysent;
+	netbsd_personality.nsysent32 = netbsd_nsysent;
 	return abi_register_personality(&netbsd_personality);
 }
 

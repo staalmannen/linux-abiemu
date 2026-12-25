@@ -43,8 +43,68 @@ struct freebsd_stat {
 	u64	st_spare[10];
 };
 
+/* i386: 32-bit time_t, each timespec after a word for its high bits */
+struct freebsd_stat32 {
+	u64	st_dev;
+	u64	st_ino;
+	u64	st_nlink;
+	u16	st_mode;
+	s16	st_padding0;
+	u32	st_uid;
+	u32	st_gid;
+	s32	st_padding1;
+	u64	st_rdev;
+	s32	st_atim_ext;
+	struct abi_bsd_ts32 st_atim;
+	s32	st_mtim_ext;
+	struct abi_bsd_ts32 st_mtim;
+	s32	st_ctim_ext;
+	struct abi_bsd_ts32 st_ctim;
+	s32	st_btim_ext;
+	struct abi_bsd_ts32 st_birthtim;
+	s64	st_size;
+	s64	st_blocks;
+	s32	st_blksize;
+	u32	st_flags;
+	u64	st_gen;
+	u64	st_spare[10];
+} __packed __aligned(4);
+
+#define FB_TS32(ts, ext, k) \
+	do { (ts).tv_sec = (k).tv_sec; (ts).tv_nsec = (k).tv_nsec; \
+	     ext = (k).tv_sec >> 32; } while (0)
+
+static long freebsd_put_stat32(const struct kstat *k, void __user *ubuf)
+{
+	struct freebsd_stat32 st = {
+		.st_dev = abi_bsd_mkdev(MAJOR(k->dev), MINOR(k->dev)),
+		.st_ino = k->ino,
+		.st_nlink = k->nlink,
+		.st_mode = k->mode,
+		.st_uid = from_kuid_munged(current_user_ns(), k->uid),
+		.st_gid = from_kgid_munged(current_user_ns(), k->gid),
+		.st_rdev = abi_bsd_mkdev(MAJOR(k->rdev), MINOR(k->rdev)),
+		.st_size = k->size,
+		.st_blocks = k->blocks,
+		.st_blksize = k->blksize,
+	};
+
+	BUILD_BUG_ON(offsetof(struct freebsd_stat32, st_size) != 96);
+	FB_TS32(st.st_atim, st.st_atim_ext, k->atime);
+	FB_TS32(st.st_mtim, st.st_mtim_ext, k->mtime);
+	FB_TS32(st.st_ctim, st.st_ctim_ext, k->ctime);
+	if (k->result_mask & STATX_BTIME)
+		FB_TS32(st.st_birthtim, st.st_btim_ext, k->btime);
+	else
+		FB_TS32(st.st_birthtim, st.st_btim_ext, k->ctime);
+	return copy_to_user(ubuf, &st, sizeof(st)) ? -EFAULT : 0;
+}
+
 static long freebsd_put_stat(const struct kstat *k, void __user *ubuf)
 {
+	if (abi_user32(current_pt_regs()))
+		return freebsd_put_stat32(k, ubuf);
+	{
 	struct freebsd_stat st = {
 		.st_dev = abi_bsd_mkdev(MAJOR(k->dev), MINOR(k->dev)),
 		.st_ino = k->ino,
@@ -65,6 +125,7 @@ static long freebsd_put_stat(const struct kstat *k, void __user *ubuf)
 	if (!(k->result_mask & STATX_BTIME))
 		st.st_birthtim = st.st_ctim;
 	return copy_to_user(ubuf, &st, sizeof(st)) ? -EFAULT : 0;
+	}
 }
 
 /* fstat(int fd, struct stat *sb) */
@@ -220,13 +281,13 @@ static long freebsd_sys_mkfifo(struct abi_ctx *ctx)
 
 /* kqueue: struct kevent is 64 bytes (32 before FreeBSD 12) */
 static const struct bsd_kq_abi freebsd_kq = {
-	.size = 64, .timer_bits = 1,
+	.size = 64, .timer_bits = 1, .size32 = 56,
 	.filt = { [1] = KF_READ, [2] = KF_WRITE, [4] = KF_VNODE,
 		  [5] = KF_PROC, [6] = KF_SIGNAL, [7] = KF_TIMER,
 		  [11] = KF_USER },
 };
 static const struct bsd_kq_abi freebsd11_kq = {
-	.size = 32, .timer_bits = 1,
+	.size = 32, .timer_bits = 1, .size32 = 20, .data_ptr = 1,
 	.filt = { [1] = KF_READ, [2] = KF_WRITE, [4] = KF_VNODE,
 		  [5] = KF_PROC, [6] = KF_SIGNAL, [7] = KF_TIMER,
 		  [11] = KF_USER },
@@ -394,6 +455,19 @@ static long freebsd_sys_sysarch(struct abi_ctx *ctx)
 {
 	unsigned long base;
 
+	if (abi_user32(ctx->regs)) {
+		switch ((int)ctx->args[0]) {
+		case 10:	/* I386_SET_GSBASE */
+			if (abi_bsd_get_ulong(ctx, ctx->args[1], &base))
+				return -EFAULT;
+			return abi_bsd_set_tls(ctx, base);
+		case 9:		/* I386_GET_GSBASE */
+			abi_bsd_get_tls(ctx, &base);
+			return abi_bsd_put_long(ctx, ctx->args[1], base) ?
+				-EFAULT : 0;
+		}
+		return -EINVAL;
+	}
 	switch ((int)ctx->args[0]) {
 	case 129:	/* AMD64_SET_FSBASE */
 		if (get_user(base, (unsigned long __user *)ctx->args[1]))
@@ -439,8 +513,8 @@ static long freebsd_sys_wait6(struct abi_ctx *ctx)
 /* thr_self(long *id) */
 static long freebsd_sys_thr_self(struct abi_ctx *ctx)
 {
-	return put_user((long)task_pid_vnr(current),
-			(long __user *)ctx->args[0]) ? -EFAULT : 0;
+	return abi_bsd_put_long(ctx, ctx->args[0], task_pid_vnr(current)) ?
+		-EFAULT : 0;
 }
 
 /* cpuset_getaffinity(level, which, id, setsize, mask) */
@@ -493,7 +567,7 @@ static long freebsd_sys_clock_gettime(struct abi_ctx *ctx)
 
 	if (id < 0)
 		return -EINVAL;
-	return abi_native2(ctx, __NR_clock_gettime, id, ctx->args[1]);
+	return abi_bsd_clock(ctx, false, id, ctx->args[1]);
 }
 
 static long freebsd_sys_clock_getres(struct abi_ctx *ctx)
@@ -502,7 +576,7 @@ static long freebsd_sys_clock_getres(struct abi_ctx *ctx)
 
 	if (id < 0)
 		return -EINVAL;
-	return abi_native2(ctx, __NR_clock_getres, id, ctx->args[1]);
+	return abi_bsd_clock(ctx, true, id, ctx->args[1]);
 }
 
 /* ppoll(fds, nfds, const struct timespec *ts, const sigset_t *set) */
@@ -518,8 +592,7 @@ static long freebsd_sys_ppoll(struct abi_ctx *ctx)
 		if (put_user(abi_bsd_sigset_to_linux(set), gset))
 			return -EFAULT;
 	}
-	return abi_native5(ctx, __NR_ppoll, ctx->args[0], ctx->args[1],
-			   ctx->args[2], (unsigned long)gset, 8);
+	return abi_bsd_ppoll(ctx, gset);
 }
 
 /* pselect(nd, in, ou, ex, const struct timespec *ts, const sigset_t *sm) */
@@ -539,6 +612,23 @@ static long freebsd_sys_pselect(struct abi_ctx *ctx)
 		if (put_user(abi_bsd_sigset_to_linux(set), gset) ||
 		    copy_to_user(garg, &arg, sizeof(arg)))
 			return -EFAULT;
+	}
+	if (abi_user32(ctx->regs)) {
+		/* pselect6_time64: a 64-bit timespec, { u32 set, size } */
+		void __user *g = abi_bsd_ts_in(ctx, ctx->args[4]);
+		u32 __user *g32 = NULL;
+
+		if (IS_ERR(g))
+			return PTR_ERR(g);
+		if (garg) {
+			g32 = abi_gap(ctx, 2 * sizeof(u32));
+			if (put_user((u32)arg.set, g32) ||
+			    put_user(8U, g32 + 1))
+				return -EFAULT;
+		}
+		return abi_native(ctx, ABI_NR_I386 + 413, ctx->args[0],
+				  ctx->args[1], ctx->args[2], ctx->args[3],
+				  (unsigned long)g, (unsigned long)g32);
 	}
 	return abi_native(ctx, __NR_pselect6, ctx->args[0], ctx->args[1],
 			  ctx->args[2], ctx->args[3], ctx->args[4],
@@ -653,7 +743,7 @@ const struct abi_sysent freebsd_sysent[] = {
 	S(pipe2)	= ABI_EMUL("pipe2", 2, bsd_sys_pipe2),
 	S(fcntl)	= ABI_EMUL("fcntl", 3, freebsd_sys_fcntl),
 	S(ioctl)	= ABI_EMUL("ioctl", 3, bsd_sys_ioctl),
-	S(lseek)	= ABI_PASS("lseek", 3, __NR_lseek),
+	S(lseek)	= ABI_EMUL("lseek", 3, bsd_sys_lseek),
 	S(truncate)	= ABI_PASS("truncate", 2, __NR_truncate),
 	S(ftruncate)	= ABI_PASS("ftruncate", 2, __NR_ftruncate),
 	S(fsync)	= ABI_PASS("fsync", 1, __NR_fsync),
@@ -726,7 +816,7 @@ const struct abi_sysent freebsd_sysent[] = {
 	S(gettimeofday)	= ABI_PASS("gettimeofday", 2, __NR_gettimeofday),
 	S(clock_gettime) = ABI_EMUL("clock_gettime", 2, freebsd_sys_clock_gettime),
 	S(clock_getres)	= ABI_EMUL("clock_getres", 2, freebsd_sys_clock_getres),
-	S(nanosleep)	= ABI_PASS("nanosleep", 2, __NR_nanosleep),
+	S(nanosleep)	= ABI_EMUL("nanosleep", 2, bsd_sys_nanosleep),
 	S(getitimer)	= ABI_PASS("getitimer", 2, __NR_getitimer),
 	S(setitimer)	= ABI_PASS("setitimer", 3, __NR_setitimer),
 	S(select)	= ABI_PASS("select", 5, __NR_select),

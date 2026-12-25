@@ -45,9 +45,56 @@ struct netbsd_stat {
 	u32	st_spare[2];
 };
 
+/* i386: the same members, 4-byte aligned, 12-byte timespecs */
+struct netbsd_stat32 {
+	u64	st_dev;
+	u32	st_mode;
+	u64	st_ino;
+	u32	st_nlink;
+	u32	st_uid;
+	u32	st_gid;
+	u64	st_rdev;
+	struct abi_bsd_ts64_32 st_atim, st_mtim, st_ctim, st_birthtim;
+	s64	st_size;
+	s64	st_blocks;
+	u32	st_blksize;
+	u32	st_flags;
+	u32	st_gen;
+	u32	st_spare[2];
+} __packed __aligned(4);
+
+#define TS64_32(k)	((struct abi_bsd_ts64_32){ (k).tv_sec, (k).tv_nsec })
+
+static long netbsd_put_stat32(const struct kstat *k, void __user *ubuf)
+{
+	struct netbsd_stat32 st;
+
+	BUILD_BUG_ON(offsetof(struct netbsd_stat32, st_size) != 88);
+	memset(&st, 0, sizeof(st));
+	st.st_dev = netbsd_dev(k->dev);
+	st.st_mode = k->mode;
+	st.st_ino = k->ino;
+	st.st_nlink = k->nlink;
+	st.st_uid = from_kuid_munged(current_user_ns(), k->uid);
+	st.st_gid = from_kgid_munged(current_user_ns(), k->gid);
+	st.st_rdev = netbsd_dev(k->rdev);
+	st.st_atim = TS64_32(k->atime);
+	st.st_mtim = TS64_32(k->mtime);
+	st.st_ctim = TS64_32(k->ctime);
+	st.st_birthtim = (k->result_mask & STATX_BTIME) ? TS64_32(k->btime) :
+							   st.st_ctim;
+	st.st_size = k->size;
+	st.st_blocks = k->blocks;
+	st.st_blksize = k->blksize;
+	return copy_to_user(ubuf, &st, sizeof(st)) ? -EFAULT : 0;
+}
+
 static long netbsd_put_stat(const struct kstat *k, void __user *ubuf)
 {
 	struct netbsd_stat st;
+
+	if (abi_user32(current_pt_regs()))
+		return netbsd_put_stat32(k, ubuf);
 
 	memset(&st, 0, sizeof(st));
 	st.st_dev = netbsd_dev(k->dev);
@@ -212,8 +259,7 @@ static long netbsd_sys_fstatvfs(struct abi_ctx *ctx)
 /* The calls with a padding argument in front of a 64 bit offset */
 static long netbsd_sys_lseek(struct abi_ctx *ctx)	/* fd, PAD, off, whence */
 {
-	return abi_native3(ctx, __NR_lseek, ctx->args[0], ctx->args[2],
-			   ctx->args[3]);
+	return abi_bsd_lseek(ctx, ctx->args[0], ctx->args[2], ctx->args[3]);
 }
 
 static long netbsd_sys_pread(struct abi_ctx *ctx)	/* fd, buf, n, PAD, off */
@@ -240,13 +286,13 @@ static long netbsd_sys_ftruncate(struct abi_ctx *ctx)
 
 /* kqueue: struct kevent is 72 bytes (40 before NetBSD 10) */
 static const struct bsd_kq_abi netbsd_kq = {
-	.size = 72, .wide = 1,
+	.size = 72, .wide = 1, .size32 = 60,
 	.filt = { [1] = KF_READ, [2] = KF_WRITE, [4] = KF_VNODE,
 		  [5] = KF_PROC, [6] = KF_SIGNAL, [7] = KF_TIMER,
 		  [9] = KF_USER },
 };
 static const struct bsd_kq_abi netbsd50_kq = {
-	.size = 40, .wide = 1,
+	.size = 40, .wide = 1, .size32 = 28,
 	.filt = { [1] = KF_READ, [2] = KF_WRITE, [4] = KF_VNODE,
 		  [5] = KF_PROC, [6] = KF_SIGNAL, [7] = KF_TIMER,
 		  [9] = KF_USER },
@@ -401,7 +447,7 @@ static long netbsd_sys_lwp_self(struct abi_ctx *ctx)
 
 static long netbsd_sys_lwp_setprivate(struct abi_ctx *ctx)
 {
-	return abi_native2(ctx, __NR_arch_prctl, ARCH_SET_FS, ctx->args[0]);
+	return abi_bsd_set_tls(ctx, ctx->args[0]);
 }
 
 static long netbsd_lwp_getprivate_post(struct abi_ctx *ctx, long ret)
@@ -416,7 +462,12 @@ static long netbsd_lwp_getprivate_post(struct abi_ctx *ctx, long ret)
 static long netbsd_sys_lwp_getprivate(struct abi_ctx *ctx)
 {
 	void __user *g = abi_gap(ctx, sizeof(long));
+	unsigned long base;
 
+	if (abi_user32(ctx->regs)) {
+		abi_bsd_get_tls(ctx, &base);
+		return (u32)base;
+	}
 	ctx->priv[0] = (unsigned long)g;
 	ctx->post = netbsd_lwp_getprivate_post;
 	return abi_native2(ctx, __NR_arch_prctl, ARCH_GET_FS, (unsigned long)g);
@@ -467,7 +518,7 @@ static long netbsd_sys_clock_gettime(struct abi_ctx *ctx)
 	int id = netbsd_clockid(ctx->args[0]);
 
 	return id < 0 ? -EINVAL :
-		abi_native2(ctx, __NR_clock_gettime, id, ctx->args[1]);
+		abi_bsd_clock(ctx, false, id, ctx->args[1]);
 }
 
 static long netbsd_sys_clock_getres(struct abi_ctx *ctx)
@@ -475,12 +526,22 @@ static long netbsd_sys_clock_getres(struct abi_ctx *ctx)
 	int id = netbsd_clockid(ctx->args[0]);
 
 	return id < 0 ? -EINVAL :
-		abi_native2(ctx, __NR_clock_getres, id, ctx->args[1]);
+		abi_bsd_clock(ctx, true, id, ctx->args[1]);
 }
 
 /* clock_nanosleep() reports errors as its return value, not via errno */
 static long netbsd_clock_nanosleep_post(struct abi_ctx *ctx, long ret)
 {
+	struct timespec64 rem;
+
+	/* i386: the time left, from the gap to the 12-byte timespec */
+	if (ret == -EINTR && ctx->priv[1] && ctx->args[3] &&
+	    !get_timespec64(&rem, (void __user *)ctx->priv[1])) {
+		struct abi_bsd_ts64_32 t = { rem.tv_sec, rem.tv_nsec };
+
+		if (copy_to_user((void __user *)ctx->args[3], &t, sizeof(t)))
+			ret = -EFAULT;
+	}
 	return abi_is_error(ret) ? abi_errno(ctx->pers, ret) : 0;
 }
 
@@ -493,6 +554,18 @@ static long netbsd_sys_clock_nanosleep(struct abi_ctx *ctx)
 		return EINVAL;
 	ctx->flags |= ABI_F_NORESTART;
 	ctx->post = netbsd_clock_nanosleep_post;
+	ctx->priv[1] = 0;
+	if (abi_user32(ctx->regs)) {
+		void __user *req = abi_bsd_ts_in(ctx, ctx->args[2]);
+		void __user *rem = abi_gap(ctx, sizeof(struct __kernel_timespec));
+
+		if (IS_ERR(req))
+			return EFAULT;
+		ctx->priv[1] = (unsigned long)rem;
+		return abi_native4(ctx, ABI_NR_I386 + 407, id,
+				   ctx->args[1] & 1, (unsigned long)req,
+				   (unsigned long)rem);
+	}
 	return abi_native4(ctx, __NR_clock_nanosleep, id, ctx->args[1] & 1,
 			   ctx->args[2], ctx->args[3]);
 }
@@ -510,8 +583,7 @@ static long netbsd_sys_pollts(struct abi_ctx *ctx)
 		if (put_user(abi_bsd_sigset_to_linux(set), gset))
 			return -EFAULT;
 	}
-	return abi_native5(ctx, __NR_ppoll, ctx->args[0], ctx->args[1],
-			   ctx->args[2], (unsigned long)gset, 8);
+	return abi_bsd_ppoll(ctx, gset);
 }
 
 #define S(nr)	[NETBSD_SYS_##nr]
@@ -547,7 +619,7 @@ const struct abi_sysent netbsd_sysent[] = {
 	S(umask)	= ABI_PASS("umask", 1, __NR_umask),
 	S(getrlimit)	= ABI_EMUL("getrlimit", 2, bsd_sys_getrlimit),
 	S(setrlimit)	= ABI_EMUL("setrlimit", 2, bsd_sys_setrlimit),
-	S(__getrusage50) = ABI_PASS("getrusage", 2, __NR_getrusage),
+	S(__getrusage50) = ABI_EMUL("getrusage", 2, bsd_sys_getrusage),
 	S(getpriority)	= ABI_PASS("getpriority", 2, __NR_getpriority),
 	S(setpriority)	= ABI_PASS("setpriority", 3, __NR_setpriority),
 	S(sched_yield)	= ABI_PASS("sched_yield", 0, __NR_sched_yield),
@@ -685,14 +757,14 @@ const struct abi_sysent netbsd_sysent[] = {
 	S(munlock)	= ABI_PASS("munlock", 2, __NR_munlock),
 
 	/* time and polling */
-	S(__gettimeofday50) = ABI_PASS("gettimeofday", 2, __NR_gettimeofday),
+	S(__gettimeofday50) = ABI_EMUL("gettimeofday", 2, bsd_sys_gettimeofday),
 	S(__clock_gettime50) = ABI_EMUL("clock_gettime", 2, netbsd_sys_clock_gettime),
 	S(__clock_getres50) = ABI_EMUL("clock_getres", 2, netbsd_sys_clock_getres),
 	S(clock_nanosleep) = ABI_EMUL("clock_nanosleep", 4, netbsd_sys_clock_nanosleep),
-	S(__nanosleep50) = ABI_PASS("nanosleep", 2, __NR_nanosleep),
-	S(__getitimer50) = ABI_PASS("getitimer", 2, __NR_getitimer),
-	S(__setitimer50) = ABI_PASS("setitimer", 3, __NR_setitimer),
-	S(__select50)	= ABI_PASS("select", 5, __NR_select),
+	S(__nanosleep50) = ABI_EMUL("nanosleep", 2, bsd_sys_nanosleep),
+	S(__getitimer50) = ABI_EMUL("getitimer", 2, bsd_sys_getitimer),
+	S(__setitimer50) = ABI_EMUL("setitimer", 3, bsd_sys_setitimer),
+	S(__select50)	= ABI_EMUL("select", 5, bsd_sys_select),
 	S(poll)		= ABI_PASS("poll", 3, __NR_poll),
 	S(__pollts50)	= ABI_EMUL("pollts", 4, netbsd_sys_pollts),
 };

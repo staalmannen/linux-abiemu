@@ -57,6 +57,26 @@ long netbsd_sys_lwp_create(struct abi_ctx *ctx)
 	u32 flags;
 	u8 __user *uc = (u8 __user *)ctx->args[0];
 
+	if (abi_user32(ctx->regs)) {
+		/*
+		 * i386 ucontext: the 19 registers at 36, the TLS base after
+		 * 512 bytes of FPU state; libc has put the argument and a
+		 * return address on the new stack.
+		 */
+		enum { EIP = 14, UESP = 17 };
+		u32 g[19], tls32 = 0;
+
+		if (get_user(flags, (u32 __user *)uc) ||
+		    copy_from_user(g, uc + 36, sizeof(g)))
+			return -EFAULT;
+		if ((flags & NETBSD_UC_TLSBASE) &&
+		    get_user(tls32, (u32 __user *)(uc + 36 + 76 + 512)))
+			return -EFAULT;
+		ctx->post = lwp_create_post;
+		return abi_bsd_clone_thread(ctx, g[EIP], 0, g[UESP], tls32,
+					    ctx->args[2], 0, false);
+	}
+
 	if (get_user(flags, (u32 __user *)(uc + UC_FLAGS)) ||
 	    copy_from_user(gregs, uc + UC_GREGS, sizeof(gregs)))
 		return -EFAULT;
@@ -100,16 +120,13 @@ long netbsd_sys_lwp_detach(struct abi_ctx *ctx)
 long netbsd_sys_lwp_park(struct abi_ctx *ctx)
 {
 	struct timespec64 ts, *tsp = NULL;
-	struct __kernel_timespec kts;
 	int clock = ctx->args[0] == 3 ? CLOCK_MONOTONIC : CLOCK_REALTIME;
 
 	if (ctx->args[3])
 		abi_lwp_unpark(ctx->args[3]);
 	if (ctx->args[2]) {
-		if (copy_from_user(&kts, (void __user *)ctx->args[2], sizeof(kts)))
+		if (abi_bsd_get_timespec(ctx, (void __user *)ctx->args[2], &ts))
 			return -EFAULT;
-		ts.tv_sec = kts.tv_sec;
-		ts.tv_nsec = kts.tv_nsec;
 		tsp = &ts;
 	}
 	return abi_lwp_park(tsp, ctx->args[1] & 1 /* TIMER_ABSTIME */, clock);
@@ -153,7 +170,7 @@ long netbsd_sys_lwp_ctl(struct abi_ctx *ctx)
 	if (IS_ERR_VALUE(page))
 		return page;
 	if (copy_to_user((void __user *)page, block, sizeof(block)) ||
-	    put_user(page, (unsigned long __user *)ctx->args[1]))
+	    abi_bsd_put_long(ctx, ctx->args[1], page))
 		return -EFAULT;
 	return 0;
 }
@@ -234,7 +251,7 @@ long netbsd_sys_ksem_init(struct abi_ctx *ctx)
 
 	s->count = ctx->args[0];
 	s->tgid = task_tgid_nr(current);
-	get_user(in, (long __user *)ctx->args[1]);
+	abi_bsd_get_ulong(ctx, ctx->args[1], (unsigned long *)&in);
 	err = xa_alloc(&ksems, &id, s, XA_LIMIT(1, KSEM_MAXID), GFP_KERNEL);
 	if (err) {
 		kfree(s);
@@ -246,7 +263,7 @@ long netbsd_sys_ksem_init(struct abi_ctx *ctx)
 	 * must then carry the marker that tells it from a pointer.
 	 */
 	out = (u32)in == KSEM_PSHARED ? (long)(KSEM_PSHARED_MARKER | id << 1) : id;
-	if (put_user(out, (long __user *)ctx->args[1])) {
+	if (abi_bsd_put_long(ctx, ctx->args[1], out)) {
 		kfree(xa_erase(&ksems, id));
 		return -EFAULT;
 	}
@@ -316,7 +333,6 @@ long netbsd_sys_ksem_trywait(struct abi_ctx *ctx)
 long netbsd_sys_ksem_timedwait(struct abi_ctx *ctx)
 {
 	struct ksem *s = ksem_get(ctx->args[0]);
-	struct __kernel_timespec kts;
 	struct timespec64 ts, now;
 	long ret;
 
@@ -324,10 +340,8 @@ long netbsd_sys_ksem_timedwait(struct abi_ctx *ctx)
 		return -EINVAL;
 	if (!ctx->args[1])
 		return netbsd_sys_ksem_wait(ctx);
-	if (copy_from_user(&kts, (void __user *)ctx->args[1], sizeof(kts)))
+	if (abi_bsd_get_timespec(ctx, (void __user *)ctx->args[1], &ts))
 		return -EFAULT;
-	ts.tv_sec = kts.tv_sec;
-	ts.tv_nsec = kts.tv_nsec;
 	ktime_get_real_ts64(&now);
 	now = timespec64_sub(ts, now);
 	if (now.tv_sec < 0)

@@ -47,9 +47,55 @@ struct openbsd_stat {
 	struct __kernel_timespec st_birthtim;
 };
 
+/* i386: the same members, 4-byte aligned, 12-byte timespecs */
+struct openbsd_stat32 {
+	u32	st_mode;
+	s32	st_dev;
+	u64	st_ino;
+	u32	st_nlink;
+	u32	st_uid;
+	u32	st_gid;
+	s32	st_rdev;
+	struct abi_bsd_ts64_32 st_atim, st_mtim, st_ctim;
+	s64	st_size;
+	s64	st_blocks;
+	s32	st_blksize;
+	u32	st_flags;
+	u32	st_gen;
+	struct abi_bsd_ts64_32 st_birthtim;
+} __packed __aligned(4);
+
+#define TS64_32(k)	((struct abi_bsd_ts64_32){ (k).tv_sec, (k).tv_nsec })
+
+static long openbsd_put_stat32(const struct kstat *k, void __user *ubuf)
+{
+	struct openbsd_stat32 st;
+
+	BUILD_BUG_ON(offsetof(struct openbsd_stat32, st_size) != 68);
+	memset(&st, 0, sizeof(st));
+	st.st_mode = k->mode;
+	st.st_dev = openbsd_dev(k->dev);
+	st.st_ino = k->ino;
+	st.st_nlink = k->nlink;
+	st.st_uid = from_kuid_munged(current_user_ns(), k->uid);
+	st.st_gid = from_kgid_munged(current_user_ns(), k->gid);
+	st.st_rdev = openbsd_dev(k->rdev);
+	st.st_atim = TS64_32(k->atime);
+	st.st_mtim = TS64_32(k->mtime);
+	st.st_ctim = TS64_32(k->ctime);
+	st.st_birthtim = st.st_ctim;
+	st.st_size = k->size;
+	st.st_blocks = k->blocks;
+	st.st_blksize = k->blksize;
+	return copy_to_user(ubuf, &st, sizeof(st)) ? -EFAULT : 0;
+}
+
 static long openbsd_put_stat(const struct kstat *k, void __user *ubuf)
 {
 	struct openbsd_stat st;
+
+	if (abi_user32(current_pt_regs()))
+		return openbsd_put_stat32(k, ubuf);
 
 	memset(&st, 0, sizeof(st));
 	st.st_mode = k->mode;
@@ -123,7 +169,7 @@ static long openbsd_sys_fcntl(struct abi_ctx *ctx)
 
 /* kqueue: struct kevent is 32 bytes */
 static const struct bsd_kq_abi openbsd_kq = {
-	.size = 32, .note_truncate = 0x80,
+	.size = 32, .note_truncate = 0x80, .size32 = 24,
 	.filt = { [1] = KF_READ, [2] = KF_WRITE, [4] = KF_VNODE,
 		  [5] = KF_PROC, [6] = KF_SIGNAL, [7] = KF_TIMER,
 		  [10] = KF_USER },
@@ -187,7 +233,7 @@ static long openbsd_sys_getthrid(struct abi_ctx *ctx)
 
 static long openbsd_sys_set_tcb(struct abi_ctx *ctx)
 {
-	return abi_native2(ctx, __NR_arch_prctl, ARCH_SET_FS, ctx->args[0]);
+	return abi_bsd_set_tls(ctx, ctx->args[0]);
 }
 
 static long openbsd_get_tcb_post(struct abi_ctx *ctx, long ret)
@@ -202,7 +248,12 @@ static long openbsd_get_tcb_post(struct abi_ctx *ctx, long ret)
 static long openbsd_sys_get_tcb(struct abi_ctx *ctx)
 {
 	void __user *g = abi_gap(ctx, sizeof(long));
+	unsigned long base;
 
+	if (abi_user32(ctx->regs)) {
+		abi_bsd_get_tls(ctx, &base);
+		return (u32)base;
+	}
 	ctx->priv[0] = (unsigned long)g;
 	ctx->post = openbsd_get_tcb_post;
 	return abi_native2(ctx, __NR_arch_prctl, ARCH_GET_FS, (unsigned long)g);
@@ -227,6 +278,16 @@ long openbsd_sys_tfork(struct abi_ctx *ctx)
 {
 	struct { u64 tcb, tid, stack; } p = { };
 
+	if (abi_user32(ctx->regs)) {	/* the same three, 4 bytes each */
+		u32 w[3];
+
+		if (ctx->args[1] < sizeof(w))
+			return -EINVAL;
+		if (copy_from_user(w, (void __user *)ctx->args[0], sizeof(w)))
+			return -EFAULT;
+		return abi_bsd_clone_thread(ctx, 0, 0, w[2], w[0], w[1], w[1],
+					    true);
+	}
 	if (ctx->args[1] < sizeof(p))
 		return -EINVAL;
 	if (copy_from_user(&p, (void __user *)ctx->args[0], sizeof(p)))
@@ -374,7 +435,7 @@ static long openbsd_sys_clock_gettime(struct abi_ctx *ctx)
 	int id = openbsd_clockid(ctx->args[0]);
 
 	return id < 0 ? -EINVAL :
-		abi_native2(ctx, __NR_clock_gettime, id, ctx->args[1]);
+		abi_bsd_clock(ctx, false, id, ctx->args[1]);
 }
 
 static long openbsd_sys_clock_getres(struct abi_ctx *ctx)
@@ -382,7 +443,7 @@ static long openbsd_sys_clock_getres(struct abi_ctx *ctx)
 	int id = openbsd_clockid(ctx->args[0]);
 
 	return id < 0 ? -EINVAL :
-		abi_native2(ctx, __NR_clock_getres, id, ctx->args[1]);
+		abi_bsd_clock(ctx, true, id, ctx->args[1]);
 }
 
 /* ppoll(fds, nfds, ts, const sigset_t *mask) */
@@ -398,8 +459,7 @@ static long openbsd_sys_ppoll(struct abi_ctx *ctx)
 		if (put_user(openbsd_sigset_to_linux(mask), gset))
 			return -EFAULT;
 	}
-	return abi_native5(ctx, __NR_ppoll, ctx->args[0], ctx->args[1],
-			   ctx->args[2], (unsigned long)gset, 8);
+	return abi_bsd_ppoll(ctx, gset);
 }
 
 /*
@@ -484,7 +544,7 @@ const struct abi_sysent openbsd_sysent[] = {
 	S(umask)	= ABI_PASS("umask", 1, __NR_umask),
 	S(getrlimit)	= ABI_EMUL("getrlimit", 2, bsd_sys_getrlimit),
 	S(setrlimit)	= ABI_EMUL("setrlimit", 2, bsd_sys_setrlimit),
-	S(getrusage)	= ABI_PASS("getrusage", 2, __NR_getrusage),
+	S(getrusage)	= ABI_EMUL("getrusage", 2, bsd_sys_getrusage),
 	S(getpriority)	= ABI_PASS("getpriority", 2, __NR_getpriority),
 	S(setpriority)	= ABI_PASS("setpriority", 3, __NR_setpriority),
 	S(sched_yield)	= ABI_PASS("sched_yield", 0, __NR_sched_yield),
@@ -541,7 +601,7 @@ const struct abi_sysent openbsd_sysent[] = {
 	S(pipe2)	= ABI_EMUL("pipe2", 2, bsd_sys_pipe2),
 	S(fcntl)	= ABI_EMUL("fcntl", 3, openbsd_sys_fcntl),
 	S(ioctl)	= ABI_EMUL("ioctl", 3, bsd_sys_ioctl),
-	S(lseek)	= ABI_PASS("lseek", 3, __NR_lseek),
+	S(lseek)	= ABI_EMUL("lseek", 3, bsd_sys_lseek),
 	S(truncate)	= ABI_PASS("truncate", 2, __NR_truncate),
 	S(ftruncate)	= ABI_PASS("ftruncate", 2, __NR_ftruncate),
 	S(fsync)	= ABI_PASS("fsync", 1, __NR_fsync),
@@ -596,13 +656,13 @@ const struct abi_sysent openbsd_sysent[] = {
 	S(munlock)	= ABI_PASS("munlock", 2, __NR_munlock),
 
 	/* time and polling */
-	S(gettimeofday)	= ABI_PASS("gettimeofday", 2, __NR_gettimeofday),
+	S(gettimeofday)	= ABI_EMUL("gettimeofday", 2, bsd_sys_gettimeofday),
 	S(clock_gettime) = ABI_EMUL("clock_gettime", 2, openbsd_sys_clock_gettime),
 	S(clock_getres)	= ABI_EMUL("clock_getres", 2, openbsd_sys_clock_getres),
-	S(nanosleep)	= ABI_PASS("nanosleep", 2, __NR_nanosleep),
-	S(getitimer)	= ABI_PASS("getitimer", 2, __NR_getitimer),
-	S(setitimer)	= ABI_PASS("setitimer", 3, __NR_setitimer),
-	S(select)	= ABI_PASS("select", 5, __NR_select),
+	S(nanosleep)	= ABI_EMUL("nanosleep", 2, bsd_sys_nanosleep),
+	S(getitimer)	= ABI_EMUL("getitimer", 2, bsd_sys_getitimer),
+	S(setitimer)	= ABI_EMUL("setitimer", 3, bsd_sys_setitimer),
+	S(select)	= ABI_EMUL("select", 5, bsd_sys_select),
 	S(poll)		= ABI_PASS("poll", 3, __NR_poll),
 	S(ppoll)	= ABI_EMUL("ppoll", 4, openbsd_sys_ppoll),
 };

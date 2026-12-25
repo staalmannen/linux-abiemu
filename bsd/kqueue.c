@@ -163,11 +163,88 @@ static int filter_type(const struct bsd_kq_abi *abi, s32 filter)
 	return abi->filt[i];
 }
 
+/*
+ * i386 programs: ident and udata are 4 bytes and 64-bit members only
+ * 4-byte aligned; FreeBSD 11's data is pointer sized too.
+ */
+static bool kev32(void)
+{
+	return abi_user32(current_pt_regs());
+}
+
+static size_t kev_size(const struct bsd_kq_abi *abi)
+{
+	return kev32() ? abi->size32 : abi->size;
+}
+
+static void kev_get32(const struct bsd_kq_abi *abi, const u8 *b,
+		      struct kev *k)
+{
+	k->ident = *(u32 *)b;
+	if (abi->wide) {
+		k->filter = *(s32 *)(b + 4);
+		k->flags = *(u32 *)(b + 8);
+		k->fflags = *(u32 *)(b + 12);
+		k->data = *(s64 *)(b + 16);
+		k->udata = *(u32 *)(b + 24);
+		if (abi->size32 >= 60)
+			memcpy(k->ext, b + 28, 32);
+		return;
+	}
+	k->filter = *(s16 *)(b + 4);
+	k->flags = *(u16 *)(b + 6);
+	k->fflags = *(u32 *)(b + 8);
+	if (abi->data_ptr) {
+		k->data = *(s32 *)(b + 12);
+		k->udata = *(u32 *)(b + 16);
+		return;
+	}
+	k->data = *(s64 *)(b + 12);
+	k->udata = *(u32 *)(b + 20);
+	if (abi->size32 >= 56)
+		memcpy(k->ext, b + 24, 32);
+}
+
+static void kev_put32(const struct bsd_kq_abi *abi, u8 *b,
+		      const struct kev *k)
+{
+	*(u32 *)b = k->ident;
+	if (abi->wide) {
+		*(s32 *)(b + 4) = k->filter;
+		*(u32 *)(b + 8) = k->flags;
+		*(u32 *)(b + 12) = k->fflags;
+		*(s64 *)(b + 16) = k->data;
+		*(u32 *)(b + 24) = k->udata;
+		if (abi->size32 >= 60)
+			memcpy(b + 28, k->ext, 32);
+		return;
+	}
+	*(s16 *)(b + 4) = k->filter;
+	*(u16 *)(b + 6) = k->flags;
+	*(u32 *)(b + 8) = k->fflags;
+	if (abi->data_ptr) {
+		*(s32 *)(b + 12) = k->data;
+		*(u32 *)(b + 16) = k->udata;
+		return;
+	}
+	*(s64 *)(b + 12) = k->data;
+	*(u32 *)(b + 20) = k->udata;
+	if (abi->size32 >= 56)
+		memcpy(b + 24, k->ext, 32);
+}
+
 static int kev_get(const struct bsd_kq_abi *abi, const u8 __user *p,
 		   struct kev *k)
 {
 	u8 b[80];
 
+	if (kev32()) {
+		if (!abi->size32 || copy_from_user(b, p, abi->size32))
+			return -EFAULT;
+		memset(k, 0, sizeof(*k));
+		kev_get32(abi, b, k);
+		return 0;
+	}
 	if (copy_from_user(b, p, abi->size))
 		return -EFAULT;
 	memset(k, 0, sizeof(*k));
@@ -198,6 +275,10 @@ static int kev_put(const struct bsd_kq_abi *abi, u8 __user *p,
 	u8 b[80];
 
 	memset(b, 0, sizeof(b));
+	if (kev32()) {
+		kev_put32(abi, b, k);
+		return copy_to_user(p, b, abi->size32) ? -EFAULT : 0;
+	}
 	*(u64 *)b = k->ident;
 	if (abi->wide) {
 		*(s32 *)(b + 8) = k->filter;
@@ -792,7 +873,7 @@ static int kq_collect(struct abi_ctx *ctx, const struct bsd_kq_abi *abi,
 			break;
 		if (kn->disabled || !kn_ready(ctx, kn, &out))
 			continue;
-		if (kev_put(abi, ulist + n * abi->size, &out))
+		if (kev_put(abi, ulist + n * kev_size(abi), &out))
 			return n ?: -EFAULT;
 		n++;
 		kn_clear(kn);
@@ -816,7 +897,7 @@ static int kq_collect(struct abi_ctx *ctx, const struct bsd_kq_abi *abi,
 			spin_unlock_irqrestore(&kq->lock, flags);
 			continue;
 		}
-		if (kev_put(abi, ulist + n * abi->size, &out)) {
+		if (kev_put(abi, ulist + n * kev_size(abi), &out)) {
 			if (!n)
 				n = -EFAULT;
 			break;
@@ -935,7 +1016,7 @@ long bsd_kq_kevent(struct abi_ctx *ctx, const struct bsd_kq_abi *abi)
 	u8 __user *changes = (u8 __user *)ctx->args[1];
 	u8 __user *events = (u8 __user *)ctx->args[3];
 	int nchanges = (int)ctx->args[2], nevents = (int)ctx->args[4];
-	struct __kernel_timespec __user *uts = (void __user *)ctx->args[5];
+	const void __user *uts = (const void __user *)ctx->args[5];
 	struct timespec64 ts;
 	ktime_t deadline = KTIME_MAX;
 	struct fd f;
@@ -946,7 +1027,7 @@ long bsd_kq_kevent(struct abi_ctx *ctx, const struct bsd_kq_abi *abi)
 	if (nchanges < 0 || nevents < 0)
 		return -EINVAL;
 	if (uts) {
-		if (get_timespec64(&ts, uts))
+		if (abi_bsd_get_timespec(ctx, uts, &ts))
 			return -EFAULT;
 		if (!timespec64_valid(&ts))
 			return -EINVAL;
@@ -966,7 +1047,7 @@ long bsd_kq_kevent(struct abi_ctx *ctx, const struct bsd_kq_abi *abi)
 		struct kev k;
 		int err;
 
-		if (kev_get(abi, changes + i * abi->size, &k)) {
+		if (kev_get(abi, changes + i * kev_size(abi), &k)) {
 			ret = -EFAULT;
 			goto out;
 		}
@@ -981,7 +1062,7 @@ long bsd_kq_kevent(struct abi_ctx *ctx, const struct bsd_kq_abi *abi)
 			}
 			k.flags = EV_ERROR;
 			k.data = err ? abi_errno(ctx->pers, err) : 0;
-			if (kev_put(abi, events + n * abi->size, &k)) {
+			if (kev_put(abi, events + n * kev_size(abi), &k)) {
 				ret = -EFAULT;
 				goto out;
 			}

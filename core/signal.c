@@ -34,6 +34,8 @@
 #include <linux/shmem_fs.h>
 #include <linux/uaccess.h>
 #include <linux/sched/signal.h>
+#include <asm/desc.h>
+#include <asm/gsseg.h>
 #include <asm/unistd.h>
 #include <asm/ucontext.h>
 #include <asm/sigcontext.h>
@@ -391,3 +393,53 @@ void abi_tramp_exit(void)
 {
 	fput(abi_tramp_file);
 }
+
+/*
+ * %gs for a 32-bit LWP: the first of Linux's TLS descriptors (what
+ * set_thread_area() fills in), based at @base; returns the selector,
+ * which illumos' lwp_private() hands back as its LWPGS_SEL.
+ */
+unsigned int abi32_set_gs(unsigned long base)
+{
+	struct user_desc u = {
+		.entry_number	= GDT_ENTRY_TLS_MIN,
+		.base_addr	= base,
+		.limit		= 0xfffff,
+		.seg_32bit	= 1,
+		.limit_in_pages	= 1,
+		.useable	= 1,
+	};
+	unsigned int sel = (GDT_ENTRY_TLS_MIN << 3) | 3;
+
+	preempt_disable();
+	fill_ldt(&current->thread.tls_array[0], &u);
+	load_TLS(&current->thread, smp_processor_id());
+	load_gs_index(sel);
+	current->thread.gsindex = sel;
+	current->thread.gsbase = base;
+	preempt_enable();
+	return sel;
+}
+EXPORT_SYMBOL_GPL(abi32_set_gs);
+
+/*
+ * The same for a new thread that has not run yet: its own copy of the
+ * TLS descriptors (copied from the creator by clone()) gets the base,
+ * and the context switch loads it with the selector.
+ */
+void abi32_set_task_gs(struct task_struct *t, unsigned long base)
+{
+	struct user_desc u = {
+		.entry_number	= GDT_ENTRY_TLS_MIN,
+		.base_addr	= base,
+		.limit		= 0xfffff,
+		.seg_32bit	= 1,
+		.limit_in_pages	= 1,
+		.useable	= 1,
+	};
+
+	fill_ldt(&t->thread.tls_array[0], &u);
+	t->thread.gsindex = (GDT_ENTRY_TLS_MIN << 3) | 3;
+	t->thread.gsbase = base;
+}
+EXPORT_SYMBOL_GPL(abi32_set_task_gs);

@@ -36,8 +36,6 @@ long abi_bsd_clone_thread(struct abi_ctx *ctx, unsigned long ip,
 {
 	unsigned long flags = THREAD_FLAGS;
 
-	if (tls)
-		flags |= CLONE_SETTLS;
 	if (ptid)
 		flags |= CLONE_PARENT_SETTID;
 	if (ctid)
@@ -47,6 +45,20 @@ long abi_bsd_clone_thread(struct abi_ctx *ctx, unsigned long ip,
 		ctx->priv[3] = ip;
 		ctx->priv[4] = arg;
 	}
+	/*
+	 * i386: clone(flags, sp, ptid, tls, ctid), where tls would be a
+	 * struct user_desc; the thread gets its %gs descriptor in
+	 * abi_bsd_fork_task() instead.
+	 */
+	if (abi_user32(ctx->regs)) {
+		if (tls) {
+			ctx->flags |= BSD_F_GS;
+			ctx->priv[5] = tls;
+		}
+		return abi_native5(ctx, __NR_clone, flags, sp, ptid, 0, ctid);
+	}
+	if (tls)
+		flags |= CLONE_SETTLS;
 	return abi_native5(ctx, __NR_clone, flags, sp, ptid, ctid, tls);
 }
 EXPORT_SYMBOL_GPL(abi_bsd_clone_thread);
@@ -82,31 +94,34 @@ static long abi_futex_wait_post(struct abi_ctx *ctx, long ret)
 long abi_futex_wait(struct abi_ctx *ctx, unsigned long uaddr, u32 val,
 		    unsigned long utime, unsigned long tsize, bool bsd_time)
 {
-	struct {
-		struct __kernel_timespec ts;
-		u32 flags, clockid;
-	} t;
 	struct __kernel_timespec __user *gts = NULL;
 	int op = FUTEX_WAIT;
+	/* i386: futex_time64, which takes the 64-bit timespec */
+	int nr = abi_user32(ctx->regs) ? ABI_NR_I386 + 422 : __NR_futex;
 
 	if (utime) {
-		size_t n = (bsd_time && tsize > sizeof(t.ts)) ? sizeof(t) :
-							       sizeof(t.ts);
+		size_t tssize = abi_bsd_timespec_size(ctx);
+		struct timespec64 ts;
+		u32 ft[2] = { 0, 0 };		/* flags, clockid */
 
-		memset(&t, 0, sizeof(t));
-		if (copy_from_user(&t, (void __user *)utime, n))
+		if (abi_bsd_get_timespec(ctx, (void __user *)utime, &ts))
 			return -EFAULT;
-		if (n == sizeof(t) && (t.flags & 1)) {	/* UMTX_ABSTIME */
-			op = FUTEX_WAIT_BITSET;
-			if (t.clockid == 0)		/* CLOCK_REALTIME */
-				op |= FUTEX_CLOCK_REALTIME;
+		if (bsd_time && tsize > tssize) {
+			if (copy_from_user(ft, (void __user *)utime + tssize,
+					   sizeof(ft)))
+				return -EFAULT;
+			if (ft[0] & 1) {		/* UMTX_ABSTIME */
+				op = FUTEX_WAIT_BITSET;
+				if (ft[1] == 0)		/* CLOCK_REALTIME */
+					op |= FUTEX_CLOCK_REALTIME;
+			}
 		}
-		gts = abi_gap(ctx, sizeof(t.ts));
-		if (copy_to_user(gts, &t.ts, sizeof(t.ts)))
+		gts = abi_gap(ctx, sizeof(*gts));
+		if (put_timespec64(&ts, gts))
 			return -EFAULT;
 	}
 	ctx->post = abi_futex_wait_post;
-	return abi_native(ctx, __NR_futex, uaddr, op, val, (unsigned long)gts,
+	return abi_native(ctx, nr, uaddr, op, val, (unsigned long)gts,
 			  0, FUTEX_BITSET_MATCH_ANY);
 }
 EXPORT_SYMBOL_GPL(abi_futex_wait);
