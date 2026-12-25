@@ -26,6 +26,8 @@
  */
 int abi_bsd_decode(struct abi_ctx *ctx)
 {
+	if (abi_user32(ctx->regs))
+		return abi_bsd_decode32(ctx);
 	abi_decode_sysv(ctx);
 	if (ctx->nr == 0 || ctx->nr == 198) {
 		unsigned long a6 = 0;
@@ -58,6 +60,12 @@ void abi_bsd_set_result(struct abi_ctx *ctx, long ret)
 		regs->ax = ret;
 		regs->flags &= ~X86_EFLAGS_CF;
 	}
+	if (abi_user32(regs)) {
+		if ((ctx->flags & BSD_F_RET64) && !abi_is_error(ret))
+			regs->dx = (u64)ret >> 32;
+		regs->ax = (u32)regs->ax;
+		return;
+	}
 	/* lets the kernel return with sysret instead of iret */
 	regs->r11 = regs->flags;
 }
@@ -77,6 +85,14 @@ void abi_bsd_fork_child(struct abi_ctx *parent, struct pt_regs *child)
 	}
 }
 EXPORT_SYMBOL_GPL(abi_bsd_fork_child);
+
+/* a new 32-bit thread: its TLS descriptor, before it first runs */
+void abi_bsd_fork_task(struct abi_ctx *parent, struct task_struct *child)
+{
+	if (parent->flags & BSD_F_GS)
+		abi32_set_task_gs(child, parent->priv[5]);
+}
+EXPORT_SYMBOL_GPL(abi_bsd_fork_task);
 
 /*
  * Signal numbers.  1-15 agree apart from SIGBUS/SIGEMT/SIGSYS and the
@@ -230,6 +246,8 @@ static long bsd_wait4_post(struct abi_ctx *ctx, long ret)
 
 	if (ret > 0 && ustatus && !get_user(status, ustatus))
 		put_user(abi_bsd_wstatus(ctx, status), ustatus);
+	if (ret > 0 && abi_bsd_wait4_rusage_post(ctx))
+		return -EFAULT;
 	return ret;
 }
 
@@ -242,7 +260,7 @@ long bsd_sys_wait4(struct abi_ctx *ctx)
 		lopt |= WCONTINUED;
 	ctx->post = bsd_wait4_post;
 	return abi_native4(ctx, __NR_wait4, ctx->args[0], ctx->args[1], lopt,
-			   ctx->args[3]);
+			   abi_bsd_wait4_rusage(ctx));
 }
 EXPORT_SYMBOL_GPL(bsd_sys_wait4);
 

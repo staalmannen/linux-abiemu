@@ -36,7 +36,22 @@ static const struct abi_flagmap openbsd_atflags[] = {
 	{ 0x04, AT_SYMLINK_FOLLOW }, { 0x08, AT_REMOVEDIR }, { 0 }
 };
 
+/* i386: calls with 64-bit arguments (bit n: argument n) */
+static const struct abi_bsd_wide32 openbsd_wide32[] = {
+	{ OPENBSD_SYS_lseek, 1<<1, true },
+	{ OPENBSD_SYS_pread, 1<<3, false },
+	{ OPENBSD_SYS_pwrite, 1<<3, false },
+	{ OPENBSD_SYS_mmap, 1<<5, false },
+	{ OPENBSD_SYS_truncate, 1<<1, false },
+	{ OPENBSD_SYS_ftruncate, 1<<1, false },
+	{ OPENBSD_SYS_preadv, 1<<3, false },
+	{ OPENBSD_SYS_pwritev, 1<<3, false },
+	{ 0 }
+};
+
 static const struct abi_bsd_ops openbsd_bsd_ops = {
+	.wide32		= openbsd_wide32,
+	.time64_32	= true,
 	.oflags		= openbsd_oflags,
 	.atflags	= openbsd_atflags,
 	.wcontinued	= 8,
@@ -80,12 +95,14 @@ static struct abi_personality openbsd_personality = {
 	.per		= PER_ABI_OPENBSD,
 	.owner		= THIS_MODULE,
 	.sysent		= openbsd_sysent,
+	.sysent32	= openbsd_sysent,
 	.errno_map	= openbsd_errno,
 	.nerrno		= ARRAY_SIZE(openbsd_errno),
 	.data		= &openbsd_bsd_ops,
 	.decode		= abi_bsd_decode,
 	.set_result	= abi_bsd_set_result,
 	.fork_child	= abi_bsd_fork_child,
+	.fork_task	= abi_bsd_fork_task,
 	.probe_elf	= openbsd_probe_elf,
 	.exec_setup	= openbsd_exec_setup,
 	.sig_deliver	= openbsd_sig_deliver,
@@ -95,6 +112,7 @@ static struct abi_personality openbsd_personality = {
 static int __init abi_openbsd_init(void)
 {
 	openbsd_personality.nsysent = openbsd_nsysent;
+	openbsd_personality.nsysent32 = openbsd_nsysent;
 	return abi_register_personality(&openbsd_personality);
 }
 

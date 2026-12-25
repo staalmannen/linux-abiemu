@@ -286,7 +286,7 @@ static void il32_exec_setup(struct pt_regs *regs)
 
 	page = il32_map_anon(PAGE_SIZE);
 	if (!IS_ERR_VALUE(page)) {
-		il32_set_gs(page);
+		abi32_set_gs(page);
 		if (!copy_to_user((void __user *)page + IL_PLATFORM_OFF,
 				  "i86pc", 6))
 			x.plat = page + IL_PLATFORM_OFF;

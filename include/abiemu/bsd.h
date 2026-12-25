@@ -29,6 +29,81 @@ struct abi_bsd_ops {
 	int			af_inet6;
 	unsigned int		sock_cloexec, sock_nonblock;
 	unsigned int		msg_nosignal;
+	/*
+	 * i386 programs: the calls with 64-bit arguments (off_t, id_t),
+	 * which take two stack words, and those returning 64 bits in
+	 * %eax:%edx; the time_t of the system's i386 ABI.
+	 */
+	const struct abi_bsd_wide32 *wide32;	/* 0 terminated */
+	bool			time64_32;	/* i386 time_t is 64 bits */
+};
+
+/*
+ * i386 timespecs: FreeBSD's time_t is 32 bits there, NetBSD's and
+ * OpenBSD's 64 bits (with 4-byte alignment: 12 bytes).
+ */
+struct abi_bsd_ts32 {
+	s32	tv_sec, tv_nsec;
+};
+
+struct abi_bsd_ts64_32 {
+	s64	tv_sec;
+	s32	tv_nsec;
+} __packed __aligned(4);
+
+/* an i386 signal, as read from the Linux frame */
+struct abi_bsd_sig32 {
+	struct abi_sigcontext32	sc;
+	u64			lmask;		/* Linux blocked mask */
+	u32			ss_sp, ss_size;
+	bool			onstack;
+	/* Linux compat siginfo: signo, errno, code, pid/addr, uid, status/value */
+	s32			info[32];
+};
+
+/* what a handler may change, back from a BSD i386 frame */
+struct abi_bsd_regs32 {
+	u32	edi, esi, ebp, ebx, edx, ecx, eax, eip, eflags, esp;
+};
+
+int abi_bsd_sig32_get(unsigned long lframe, struct abi_bsd_sig32 *s);
+
+/* a long or pointer in the program's memory: 4 bytes for i386 ones */
+static inline int abi_bsd_put_long(struct abi_ctx *ctx, unsigned long u,
+				   long v)
+{
+	if (abi_user32(ctx->regs))
+		return put_user((s32)v, (s32 __user *)u);
+	return put_user(v, (long __user *)u);
+}
+
+static inline int abi_bsd_get_ulong(struct abi_ctx *ctx, unsigned long u,
+				    unsigned long *v)
+{
+	u32 w;
+
+	if (!abi_user32(ctx->regs))
+		return get_user(*v, (unsigned long __user *)u);
+	if (get_user(w, (u32 __user *)u))
+		return -EFAULT;
+	*v = w;
+	return 0;
+}
+
+/* the thread pointer: %fs base, or for i386 programs %gs */
+long abi_bsd_set_tls(struct abi_ctx *ctx, unsigned long base);
+long abi_bsd_get_tls(struct abi_ctx *ctx, unsigned long *base);
+/* a struct timespec of the calling program's ABI */
+int abi_bsd_get_timespec(struct abi_ctx *ctx, const void __user *u,
+			 struct timespec64 *ts);
+size_t abi_bsd_timespec_size(struct abi_ctx *ctx);
+long abi_bsd_sig32_put(struct abi_ctx *ctx, u32 lframe,
+		       const struct abi_bsd_regs32 *r, u64 lmask);
+
+struct abi_bsd_wide32 {
+	unsigned short	nr;
+	unsigned char	args;		/* bit n: argument n is 64 bits */
+	bool		ret;		/* returns 64 bits */
 };
 
 static inline const struct abi_bsd_ops *abi_bsd_ops(struct abi_ctx *ctx)
@@ -54,6 +129,7 @@ static inline const struct abi_bsd_ops *abi_bsd_ops(struct abi_ctx *ctx)
 
 /* calling convention */
 int abi_bsd_decode(struct abi_ctx *ctx);
+int abi_bsd_decode32(struct abi_ctx *ctx);
 void abi_bsd_set_result(struct abi_ctx *ctx, long ret);
 void abi_bsd_fork_child(struct abi_ctx *parent, struct pt_regs *child);
 /* Return a second value in %rdx (pipe(), fork(), ...). */
@@ -67,6 +143,9 @@ static inline void abi_bsd_retval2(struct abi_ctx *ctx, unsigned long v)
 static inline unsigned long abi_bsd_stackarg(struct abi_ctx *ctx, int n)
 {
 	unsigned long v = 0;
+
+	if (abi_user32(ctx->regs))	/* all of them were on the stack */
+		return n < ABI_MAXARGS ? ctx->args[n] : 0;
 
 	if (get_user(v, (unsigned long __user *)(ctx->regs->sp + 8 * (n - 5))))
 		v = 0;
@@ -93,6 +172,21 @@ long bsd_sys_exit(struct abi_ctx *ctx);
 long bsd_sys_fork(struct abi_ctx *ctx);
 long bsd_sys_vfork(struct abi_ctx *ctx);
 long bsd_sys_open(struct abi_ctx *ctx);
+long bsd_sys_lseek(struct abi_ctx *ctx);
+long bsd_sys_nanosleep(struct abi_ctx *ctx);
+void __user *abi_bsd_ts_in(struct abi_ctx *ctx, unsigned long uts);
+long abi_bsd_clock(struct abi_ctx *ctx, bool res, int id, unsigned long uts);
+long abi_bsd_ppoll(struct abi_ctx *ctx, void __user *gset);
+long bsd_sys_gettimeofday(struct abi_ctx *ctx);
+long bsd_sys_getrusage(struct abi_ctx *ctx);
+long bsd_sys_select(struct abi_ctx *ctx);
+long bsd_sys_getitimer(struct abi_ctx *ctx);
+long bsd_sys_setitimer(struct abi_ctx *ctx);
+unsigned long abi_bsd_wait4_rusage(struct abi_ctx *ctx);
+int abi_bsd_wait4_rusage_post(struct abi_ctx *ctx);
+void abi_bsd_fork_task(struct abi_ctx *parent, struct task_struct *child);
+long abi_bsd_lseek(struct abi_ctx *ctx, unsigned long fd, s64 off,
+		   unsigned int whence);
 long bsd_sys_openat(struct abi_ctx *ctx);
 long bsd_sys_access(struct abi_ctx *ctx);
 long bsd_sys_faccessat(struct abi_ctx *ctx);
@@ -161,6 +255,9 @@ long bsd_sys_shutdown(struct abi_ctx *ctx);
  * @ip is 0, returns from the system call with 0 like a fork child.
  */
 #define BSD_F_THREAD	(ABI_F_PERS << 1)
+/* an i386 call whose 64-bit result goes in %eax:%edx */
+#define BSD_F_RET64	(ABI_F_PERS << 2)
+#define BSD_F_GS	(ABI_F_PERS << 3)	/* 32-bit thread: %gs in priv[5] */
 long abi_bsd_clone_thread(struct abi_ctx *ctx, unsigned long ip,
 			  unsigned long arg, unsigned long sp,
 			  unsigned long tls, unsigned long ptid,
@@ -250,6 +347,8 @@ struct bsd_kq_abi {
 	u8	wide;		/* NetBSD: u32 filter and flags, filters from 0 */
 	u8	timer_bits;	/* FreeBSD: NOTE_SECONDS etc. are bits */
 	u32	note_truncate;	/* OpenBSD: NOTE_TRUNCATE, else 0 */
+	u8	size32;		/* the i386 struct kevent */
+	u8	data_ptr;	/* FreeBSD 11: data is intptr_t */
 	/* filter type, indexed by -filter (or filter + 1 if wide) */
 	u8	filt[16];
 };

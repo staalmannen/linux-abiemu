@@ -36,11 +36,41 @@ struct freebsd_thr_param {
 	u64	spare[3];
 };
 
+/*
+ * i386: the same members, 4 bytes each.  The thread starts as if
+ * start_func(arg) had been called: the argument above a null return
+ * address, (sp + 4) 16-byte aligned.
+ */
+static long freebsd_thr_new32(struct abi_ctx *ctx)
+{
+	u32 p[13] = { };
+	enum { START, ARG, STACK, SSIZE, TLS, TLSSIZE, CTID, PTID };
+	unsigned long sp;
+
+	if (ctx->args[1] < 8 * sizeof(u32))
+		return -EINVAL;
+	if (copy_from_user(p, (void __user *)ctx->args[0],
+			   min_t(size_t, ctx->args[1], sizeof(p))))
+		return -EFAULT;
+	if ((p[CTID] && put_user(0U, (u32 __user *)(unsigned long)p[CTID])) ||
+	    (p[PTID] && put_user(0U, (u32 __user *)(unsigned long)p[PTID])))
+		return -EFAULT;
+	sp = (((unsigned long)p[STACK] + p[SSIZE] - 4) & ~15UL) - 4;
+	if (put_user(0U, (u32 __user *)sp) ||
+	    put_user(p[ARG], (u32 __user *)(sp + 4)))
+		return -EFAULT;
+	return abi_bsd_clone_thread(ctx, p[START], p[ARG], sp, p[TLS],
+				    p[PTID], p[CTID], false);
+}
+
 /* thr_new(struct thr_param *param, int param_size) */
 static long freebsd_sys_thr_new(struct abi_ctx *ctx)
 {
 	struct freebsd_thr_param p = { };
 	unsigned long sp;
+
+	if (abi_user32(ctx->regs))
+		return freebsd_thr_new32(ctx);
 
 	if (ctx->args[1] < offsetof(struct freebsd_thr_param, flags))
 		return -EINVAL;
@@ -89,7 +119,7 @@ long freebsd_sys_thr_exit(struct abi_ctx *ctx)
 		ctx->priv[5] = 0;
 		return abi_native1(ctx, __NR_exit, 0);
 	}
-	if (put_user(1L, (long __user *)state))
+	if (abi_bsd_put_long(ctx, state, 1))
 		return abi_native1(ctx, __NR_exit, 0);
 	ctx->post = freebsd_thr_exit_post;
 	return abi_futex_wake(ctx, state, INT_MAX);
@@ -108,14 +138,11 @@ long freebsd_sys_thr_kill2(struct abi_ctx *ctx)
 /* thr_suspend(const struct timespec *timeout), thr_wake(long id) */
 long freebsd_sys_thr_suspend(struct abi_ctx *ctx)
 {
-	struct __kernel_timespec kts;
 	struct timespec64 ts;
 
 	if (ctx->args[0]) {
-		if (copy_from_user(&kts, (void __user *)ctx->args[0], sizeof(kts)))
+		if (abi_bsd_get_timespec(ctx, (void __user *)ctx->args[0], &ts))
 			return -EFAULT;
-		ts.tv_sec = kts.tv_sec;
-		ts.tv_nsec = kts.tv_nsec;
 	}
 	return abi_lwp_park(ctx->args[0] ? &ts : NULL, false, 0);
 }
@@ -284,12 +311,9 @@ static long umtx_cv_wait(struct abi_ctx *ctx)
 	}
 	ctx->priv[5] = 0;
 	if (ctx->args[4]) {
-		struct __kernel_timespec kts;
 
-		if (copy_from_user(&kts, (void __user *)ctx->args[4], sizeof(kts)))
+		if (abi_bsd_get_timespec(ctx, (void __user *)ctx->args[4], &ts))
 			return -EFAULT;
-		ts.tv_sec = kts.tv_sec;
-		ts.tv_nsec = kts.tv_nsec;
 		tsp = &ts;
 		if ((ctx->args[2] & CVWAIT_CLOCKID) &&
 		    get_user(clock, (u32 __user *)(cv + 8)) == 0 && clock == 4)
@@ -380,7 +404,8 @@ static long umtx_nwake(struct abi_ctx *ctx)
 		ctx->priv[5] = 0;
 		return 0;
 	}
-	if (get_user(addr, (unsigned long __user *)ctx->args[0] + ctx->priv[2])) {
+	if (abi_bsd_get_ulong(ctx, ctx->args[0] + ctx->priv[2] *
+			      (abi_user32(ctx->regs) ? 4 : 8), &addr)) {
 		ctx->priv[5] = 0;
 		return -EFAULT;
 	}
@@ -567,10 +592,12 @@ static long umtx_op(struct abi_ctx *ctx)
 		long cur;
 
 		/* a long: the futex covers the low half, check the rest */
-		if (get_user(cur, (long __user *)obj))
-			return -EFAULT;
-		if (cur != (long)val)
-			return 0;
+		if (!abi_user32(ctx->regs)) {
+			if (get_user(cur, (long __user *)obj))
+				return -EFAULT;
+			if (cur != (long)val)
+				return 0;
+		}
 		return abi_futex_wait(ctx, obj, val, ctx->args[4], ctx->args[3],
 				      true);
 	}

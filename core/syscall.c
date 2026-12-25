@@ -91,6 +91,41 @@ int abi_nr32(int nr)
 }
 EXPORT_SYMBOL_GPL(abi_nr32);
 
+/*
+ * The x86-64 calls with a 64-bit argument whose i386 form takes it in
+ * two registers (low word first): rewrite them for a 32-bit task.
+ * Returns the i386 number, or -1 if @nr is not one of them.
+ */
+static int abi_native32_wide(int nr, unsigned long *a)
+{
+	switch (nr) {
+	case __NR_pread64:		/* (fd, buf, count, pos) */
+	case __NR_pwrite64:
+		a[4] = a[3] >> 32;
+		a[3] = (u32)a[3];
+		return nr == __NR_pread64 ? 180 : 181;
+	case __NR_truncate:		/* (path/fd, length) */
+	case __NR_ftruncate:
+		a[2] = a[1] >> 32;
+		a[1] = (u32)a[1];
+		return nr == __NR_truncate ? 193 : 194;
+	case __NR_fallocate:		/* (fd, mode, offset, len) */
+		a[5] = a[3] >> 32;
+		a[4] = (u32)a[3];
+		a[3] = a[2] >> 32;
+		a[2] = (u32)a[2];
+		return 324;
+	case __NR_fadvise64:		/* fadvise64_64(fd, off, len, advice) */
+		a[5] = a[3];
+		a[4] = a[2] >> 32;
+		a[3] = (u32)a[2];
+		a[2] = a[1] >> 32;
+		a[1] = (u32)a[1];
+		return 272;
+	}
+	return -1;
+}
+
 long abi_native(struct abi_ctx *ctx, int nr, unsigned long a0,
 		unsigned long a1, unsigned long a2, unsigned long a3,
 		unsigned long a4, unsigned long a5)
@@ -99,7 +134,16 @@ long abi_native(struct abi_ctx *ctx, int nr, unsigned long a0,
 
 	if (abi_user32(regs)) {
 		/* the i386 call of that name, arguments in the i386 registers */
-		int n32 = nr >= ABI_NR_I386 ? nr - ABI_NR_I386 : abi_nr32(nr);
+		unsigned long a[6] = { a0, a1, a2, a3, a4, a5 };
+		int n32 = nr >= ABI_NR_I386 ? nr - ABI_NR_I386 :
+			  abi_native32_wide(nr, a);
+
+		if (n32 < 0)
+			n32 = abi_nr32(nr);
+		else {
+			a0 = a[0]; a1 = a[1]; a2 = a[2];
+			a3 = a[3]; a4 = a[4]; a5 = a[5];
+		}
 
 		if (n32 < 0)
 			return -ENOSYS;

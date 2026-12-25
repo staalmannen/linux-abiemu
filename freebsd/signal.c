@@ -18,6 +18,13 @@ struct freebsd_sigaction {
 	u32	sa_mask[4];
 };
 
+/* i386: a 32-bit handler pointer */
+struct freebsd_sigaction32 {
+	u32	handler;
+	int	sa_flags;
+	u32	sa_mask[4];
+};
+
 static const struct abi_flagmap freebsd_saflags[] = {
 	{ 0x0001, SA_ONSTACK }, { 0x0002, SA_RESTART },
 	{ 0x0004, SA_RESETHAND }, { 0x0008, SA_NOCLDSTOP },
@@ -37,6 +44,13 @@ static long freebsd_sigaction_post(struct abi_ctx *ctx, long ret)
 	fsa.handler = old.handler;
 	fsa.sa_flags = abi_flags_from_linux(freebsd_saflags, old.flags);
 	abi_bsd_sigset_from_linux(old.mask, fsa.sa_mask);
+	if (abi_user32(ctx->regs)) {
+		struct freebsd_sigaction32 s32 = { fsa.handler, fsa.sa_flags };
+
+		memcpy(s32.sa_mask, fsa.sa_mask, sizeof(s32.sa_mask));
+		return copy_to_user((void __user *)ctx->args[2], &s32,
+				    sizeof(s32)) ? -EFAULT : 0;
+	}
 	if (copy_to_user((void __user *)ctx->args[2], &fsa, sizeof(fsa)))
 		return -EFAULT;
 	return 0;
@@ -51,9 +65,20 @@ long freebsd_sys_sigaction(struct abi_ctx *ctx)
 
 	if (lsig <= 0)
 		return -EINVAL;
-	if (ctx->args[1]) {
+	if (ctx->args[1] && abi_user32(ctx->regs)) {
+		struct freebsd_sigaction32 s32;
+
+		if (copy_from_user(&s32, (void __user *)ctx->args[1],
+				   sizeof(s32)))
+			return -EFAULT;
+		fsa.handler = s32.handler;
+		fsa.sa_flags = s32.sa_flags;
+		memcpy(fsa.sa_mask, s32.sa_mask, sizeof(fsa.sa_mask));
+	} else if (ctx->args[1]) {
 		if (copy_from_user(&fsa, (void __user *)ctx->args[1], sizeof(fsa)))
 			return -EFAULT;
+	}
+	if (ctx->args[1]) {
 		act.handler = fsa.handler;
 		act.flags = abi_flags_to_linux(freebsd_saflags, fsa.sa_flags);
 		act.mask = abi_bsd_sigset_to_linux(fsa.sa_mask);
@@ -170,6 +195,156 @@ struct freebsd_sigframe {
 
 #define FREEBSD_FRAME_MAGIC	0x6162696672616d65ULL	/* "abiframe" */
 
+/*
+ * i386 frames: FreeBSD's i386 mcontext (20 registers, then the FPU
+ * state) in a ucontext, and a 64-byte siginfo.  The handler is entered
+ * with (signo, siginfo *, ucontext *, addr) on the stack above a return
+ * into the trampoline.
+ */
+struct freebsd_mcontext32 {
+	u32	mc_onstack, mc_gs, mc_fs, mc_es, mc_ds, mc_edi, mc_esi, mc_ebp,
+		mc_isp, mc_ebx, mc_edx, mc_ecx, mc_eax, mc_trapno, mc_err,
+		mc_eip, mc_cs, mc_eflags, mc_esp, mc_ss;
+	s32	mc_len, mc_fpformat, mc_ownedfp;
+	u32	mc_flags;
+	s32	mc_fpstate[128];
+	u32	mc_fsbase, mc_gsbase, mc_xfpustate, mc_xfpustate_len;
+	s32	mc_spare2[4];
+};
+
+struct freebsd_ucontext32 {
+	u32			uc_sigmask[4];
+	struct freebsd_mcontext32 uc_mcontext;
+	u32			uc_link, ss_sp, ss_size;
+	s32			ss_flags, uc_flags, spare[4];
+	u32			pad[3];		/* to 16 bytes */
+};
+
+struct freebsd_siginfo32 {
+	s32	signo, errno_, code, pid;
+	u32	uid;
+	s32	status;
+	u32	addr, value;
+	s32	reason[8];
+};
+
+struct freebsd_sigframe32 {
+	u32			retaddr;
+	u32			signo, sip, ucp, addr;
+	struct freebsd_ucontext32 uc;
+	struct freebsd_siginfo32 si;
+	u32			magic, lframe;
+} __packed;
+
+#define FREEBSD_FRAME_MAGIC32	0x61626966	/* "abif" */
+
+static int freebsd_sig_deliver32(struct abi_ctx *ctx, int lsig,
+				 unsigned long handler, unsigned long lframe)
+{
+	struct pt_regs *regs = ctx->regs;
+	struct freebsd_sigframe32 *f;
+	struct freebsd_mcontext32 *mc;
+	struct abi_bsd_sig32 s;
+	struct abi_sigcontext32 *sc = &s.sc;
+	unsigned long sp;
+	s32 *l = s.info;
+	int err;
+
+	err = abi_bsd_sig32_get(lframe, &s);
+	if (err)
+		return err;
+	f = kzalloc(sizeof(*f), GFP_KERNEL);
+	if (!f)
+		return -ENOMEM;
+	/* as after a call: (sp + 4) 16-byte aligned, the ucontext too */
+	sp = ((lframe - sizeof(*f)) & ~15UL) - 4;
+	f->retaddr = ABI_TRAMP_RETURN32;
+	f->magic = FREEBSD_FRAME_MAGIC32;
+	f->lframe = lframe;
+	f->signo = abi_bsd_sig_from_linux(lsig);
+	f->sip = sp + offsetof(struct freebsd_sigframe32, si);
+	f->ucp = sp + offsetof(struct freebsd_sigframe32, uc);
+
+	abi_bsd_sigset_from_linux(s.lmask, f->uc.uc_sigmask);
+	mc = &f->uc.uc_mcontext;
+	mc->mc_onstack = s.onstack;
+	mc->mc_gs = sc->gs; mc->mc_fs = sc->fs; mc->mc_es = sc->es;
+	mc->mc_ds = sc->ds; mc->mc_edi = sc->di; mc->mc_esi = sc->si;
+	mc->mc_ebp = sc->bp; mc->mc_isp = sc->sp; mc->mc_ebx = sc->bx;
+	mc->mc_edx = sc->dx; mc->mc_ecx = sc->cx; mc->mc_eax = sc->ax;
+	mc->mc_trapno = sc->trapno; mc->mc_err = sc->err;
+	mc->mc_eip = sc->ip; mc->mc_cs = sc->cs; mc->mc_eflags = sc->flags;
+	mc->mc_esp = sc->sp; mc->mc_ss = sc->ss;
+	mc->mc_len = sizeof(*mc);
+	mc->mc_fpformat = FREEBSD_MC_FPFMT_NODEV;
+	mc->mc_ownedfp = FREEBSD_MC_FPOWNED_NONE;
+	f->uc.ss_sp = s.ss_sp;
+	f->uc.ss_size = s.ss_size;
+
+	f->si.signo = f->signo;
+	f->si.errno_ = l[1];
+	f->si.code = l[2] == SI_KERNEL ? FREEBSD_SI_KERNEL :
+		     l[2] == SI_QUEUE ? FREEBSD_SI_QUEUE :
+		     l[2] <= 0 ? FREEBSD_SI_USER : l[2];
+	switch (lsig) {
+	case SIGSEGV: case SIGBUS: case SIGILL: case SIGFPE: case SIGTRAP:
+		if (l[2] > 0)
+			f->si.addr = l[3];
+		break;
+	case SIGCHLD:
+		f->si.pid = l[3];
+		f->si.uid = l[4];
+		f->si.status = l[2] == CLD_EXITED ? l[5] :
+			       abi_bsd_sig_from_linux(l[5]);
+		break;
+	default:
+		if (l[2] <= 0) {
+			f->si.pid = l[3];
+			f->si.uid = l[4];
+			f->si.value = l[5];
+		}
+	}
+	f->addr = f->si.addr;
+
+	err = -EFAULT;
+	if (copy_to_user((void __user *)sp, f, sizeof(*f)))
+		goto out;
+	regs->sp = sp;
+	regs->ip = handler;
+	regs->ax = 0;
+	err = 0;
+out:
+	kfree(f);
+	return err;
+}
+
+static long freebsd_sigreturn_frame32(struct abi_ctx *ctx, unsigned long uc)
+{
+	unsigned long base = uc - offsetof(struct freebsd_sigframe32, uc);
+	struct freebsd_sigframe32 *f;
+	struct freebsd_mcontext32 *mc;
+	struct abi_bsd_regs32 r;
+	long ret = -EFAULT;
+
+	f = kmalloc(sizeof(*f), GFP_KERNEL);
+	if (!f)
+		return -ENOMEM;
+	if (copy_from_user(f, (void __user *)base, sizeof(*f)))
+		goto out;
+	ret = -EINVAL;
+	if (f->magic != FREEBSD_FRAME_MAGIC32)
+		goto out;
+	mc = &f->uc.uc_mcontext;
+	r = (struct abi_bsd_regs32){ mc->mc_edi, mc->mc_esi, mc->mc_ebp,
+		mc->mc_ebx, mc->mc_edx, mc->mc_ecx, mc->mc_eax, mc->mc_eip,
+		mc->mc_eflags, mc->mc_esp };
+	ret = abi_bsd_sig32_put(ctx, f->lframe, &r,
+				abi_bsd_sigset_to_linux(f->uc.uc_sigmask));
+out:
+	kfree(f);
+	return ret;
+}
+
 int freebsd_sig_deliver(struct abi_ctx *ctx, int lsig, unsigned long handler,
 			unsigned long lframe)
 {
@@ -182,6 +357,8 @@ int freebsd_sig_deliver(struct abi_ctx *ctx, int lsig, unsigned long handler,
 	unsigned long sp;
 	int err = -EFAULT;
 
+	if (abi_user32(regs))
+		return freebsd_sig_deliver32(ctx, lsig, handler, lframe);
 	lf = kmalloc(sizeof(*lf), GFP_KERNEL);
 	f = kzalloc(sizeof(*f), GFP_KERNEL);
 	if (!lf || !f) {
@@ -317,13 +494,18 @@ out:
 /* The handler returned into the trampoline: %rsp is just past retaddr. */
 long freebsd_sig_return(struct abi_ctx *ctx)
 {
+	if (abi_user32(ctx->regs))	/* %esp is just past retaddr */
+		return freebsd_sigreturn_frame32(ctx, (u32)ctx->regs->sp - 4 +
+				offsetof(struct freebsd_sigframe32, uc));
 	return freebsd_sigreturn_frame(ctx, ctx->regs->sp);
 }
 
 /* sigreturn(const ucontext_t *uc), as called by libthr */
 long freebsd_sys_sigreturn(struct abi_ctx *ctx)
 {
-	long ret = freebsd_sigreturn_frame(ctx, ctx->args[0]);
+	long ret = abi_user32(ctx->regs) ?
+		   freebsd_sigreturn_frame32(ctx, ctx->args[0]) :
+		   freebsd_sigreturn_frame(ctx, ctx->args[0]);
 
 	if (ret == -EINVAL && abi_trace)
 		pr_info("abiemu: freebsd[%d]: sigreturn/setcontext on a context we did not create\n",

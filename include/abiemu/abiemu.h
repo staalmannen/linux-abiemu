@@ -105,6 +105,10 @@ struct abi_ctx {
  * through "int $0x80", with the personality's sysent32 table, and
  * abi_native() runs the i386 Linux call of the same name.)
  */
+/* %gs of a 32-bit task: a TLS descriptor based at @base */
+unsigned int abi32_set_gs(unsigned long base);
+void abi32_set_task_gs(struct task_struct *t, unsigned long base);
+
 static inline bool abi_user32(struct pt_regs *regs)
 {
 	return !user_64bit_mode(regs);

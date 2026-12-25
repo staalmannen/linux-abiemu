@@ -116,54 +116,6 @@ int il32_patch_image(unsigned long base, unsigned long bias)
 	return n;
 }
 
-/*
- * %gs for a 32-bit LWP: the first of Linux's TLS descriptors (what
- * set_thread_area() fills in), based at @base; returns the selector,
- * which lwp_private() hands back as illumos does its LWPGS_SEL.
- */
-unsigned int il32_set_gs(unsigned long base)
-{
-	struct user_desc u = {
-		.entry_number	= GDT_ENTRY_TLS_MIN,
-		.base_addr	= base,
-		.limit		= 0xfffff,
-		.seg_32bit	= 1,
-		.limit_in_pages	= 1,
-		.useable	= 1,
-	};
-	unsigned int sel = (GDT_ENTRY_TLS_MIN << 3) | 3;
-
-	preempt_disable();
-	fill_ldt(&current->thread.tls_array[0], &u);
-	load_TLS(&current->thread, smp_processor_id());
-	load_gs_index(sel);
-	current->thread.gsindex = sel;
-	current->thread.gsbase = base;
-	preempt_enable();
-	return sel;
-}
-
-/*
- * The same for a new thread that has not run yet: its own copy of the
- * TLS descriptors (copied from the creator by clone()) gets the base,
- * and the context switch loads it with the selector.
- */
-void il32_set_task_gs(struct task_struct *t, unsigned long base)
-{
-	struct user_desc u = {
-		.entry_number	= GDT_ENTRY_TLS_MIN,
-		.base_addr	= base,
-		.limit		= 0xfffff,
-		.seg_32bit	= 1,
-		.limit_in_pages	= 1,
-		.useable	= 1,
-	};
-
-	fill_ldt(&t->thread.tls_array[0], &u);
-	t->thread.gsindex = (GDT_ENTRY_TLS_MIN << 3) | 3;
-	t->thread.gsbase = base;
-}
-
 /* an anonymous mapping below 4 GiB, outside a 32-bit system call too */
 unsigned long il32_map_anon(unsigned long len)
 {

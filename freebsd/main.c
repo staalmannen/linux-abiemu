@@ -43,7 +43,31 @@ static const struct abi_flagmap freebsd_atflags[] = {
 	{ 0x4000, AT_EMPTY_PATH }, { 0 }
 };
 
+/* i386: calls with 64-bit arguments (bit n: argument n) */
+static const struct abi_bsd_wide32 freebsd_wide32[] = {
+	{ FREEBSD_SYS_lseek, 1<<1, true },
+	{ FREEBSD_SYS_pread, 1<<3, false },
+	{ FREEBSD_SYS_pwrite, 1<<3, false },
+	{ FREEBSD_SYS_mmap, 1<<5, false },
+	{ FREEBSD_SYS_truncate, 1<<1, false },
+	{ FREEBSD_SYS_ftruncate, 1<<1, false },
+	{ FREEBSD_SYS_preadv, 1<<3, false },
+	{ FREEBSD_SYS_pwritev, 1<<3, false },
+	{ FREEBSD_SYS_posix_fallocate, 1<<1 | 1<<2, false },
+	{ FREEBSD_SYS_posix_fadvise, 1<<1 | 1<<2, false },
+	{ FREEBSD_SYS_cpuset_getaffinity, 1<<2, false },
+	{ FREEBSD_SYS_cpuset_setaffinity, 1<<2, false },
+	{ FREEBSD_SYS_cpuset_getdomain, 1<<2, false },
+	{ FREEBSD_SYS_cpuset_setdomain, 1<<2, false },
+	{ FREEBSD_SYS_procctl, 1<<1, false },
+	{ FREEBSD_SYS_wait6, 1<<1, false },
+	{ FREEBSD_SYS_sendfile, 1<<2, false },
+	{ 0 }
+};
+
 static const struct abi_bsd_ops freebsd_bsd_ops = {
+	.wide32		= freebsd_wide32,
+	.time64_32	= false,
 	.oflags		= freebsd_oflags,
 	.atflags	= freebsd_atflags,
 	.wcontinued	= 4,
@@ -73,6 +97,9 @@ static int freebsd_probe_elf(struct linux_binprm *bprm,
 #define FREEBSD_AT_STACKPROT	23
 #define FREEBSD_AT_BSDFLAGS	27
 
+/* an auxiliary vector word: 4 bytes for an i386 program */
+#define FREEBSD_WORD	(abi_user32(current_pt_regs()) ? 4 : 8)
+
 struct freebsd_auxv_state {
 	unsigned long pagesz_ptr;	/* user address of the AT_PAGESZ value */
 	bool rewrite;
@@ -88,7 +115,7 @@ static void freebsd_auxv(struct abi_auxv *av, unsigned long uaddr, void *arg)
 
 	if (!st->rewrite) {
 		if (av->type == AT_PAGESZ)
-			st->pagesz_ptr = uaddr + sizeof(long);
+			st->pagesz_ptr = uaddr + FREEBSD_WORD;
 		return;
 	}
 
@@ -133,7 +160,7 @@ static void freebsd_auxv(struct abi_auxv *av, unsigned long uaddr, void *arg)
 	case AT_SYSINFO_EHDR:
 		if (st->pagesz_ptr) {
 			av->type = FREEBSD_AT_PAGESIZESLEN;
-			av->val = sizeof(long);
+			av->val = FREEBSD_WORD;
 		} else {
 			av->type = FREEBSD_AT_IGNORE;
 		}
@@ -148,6 +175,12 @@ static void freebsd_exec_setup(struct pt_regs *regs)
 	abi_auxv_rewrite(regs->sp, freebsd_auxv, &st);
 	st.rewrite = true;
 	abi_auxv_rewrite(regs->sp, freebsd_auxv, &st);
+
+	if (abi_user32(regs)) {
+		/* i386 _start: %esp at argc, %edx a cleanup function */
+		regs->dx = 0;
+		return;
+	}
 
 	/*
 	 * _start(char **ap, void (*cleanup)(void)) is entered like a C
@@ -164,12 +197,14 @@ static struct abi_personality freebsd_personality = {
 	.per		= PER_ABI_FREEBSD,
 	.owner		= THIS_MODULE,
 	.sysent		= freebsd_sysent,
+	.sysent32	= freebsd_sysent,
 	.errno_map	= freebsd_errno,
 	.nerrno		= ARRAY_SIZE(freebsd_errno),
 	.data		= &freebsd_bsd_ops,
 	.decode		= abi_bsd_decode,
 	.set_result	= abi_bsd_set_result,
 	.fork_child	= abi_bsd_fork_child,
+	.fork_task	= abi_bsd_fork_task,
 	.probe_elf	= freebsd_probe_elf,
 	.exec_setup	= freebsd_exec_setup,
 	.sig_deliver	= freebsd_sig_deliver,
@@ -181,6 +216,7 @@ static int __init abi_freebsd_init(void)
 	int err;
 
 	freebsd_personality.nsysent = freebsd_nsysent;
+	freebsd_personality.nsysent32 = freebsd_nsysent;
 	err = freebsd_robust_init();
 	if (err)
 		return err;

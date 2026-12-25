@@ -1807,7 +1807,7 @@ static long il32_lwp_private(struct abi_ctx *ctx)
 	if (ctx->args[1] != 1)		/* _LWP_GSBASE only */
 		return -EINVAL;
 	if (ctx->args[0] == 0)		/* _LWP_SETPRIVATE */
-		return il32_set_gs((u32)ctx->args[2]);
+		return abi32_set_gs((u32)ctx->args[2]);
 	if (ctx->args[0] == 1)		/* _LWP_GETPRIVATE */
 		return put_user((u32)current->thread.gsbase,
 				(u32 __user *)ctx->args[2]) ? -EFAULT : 0;

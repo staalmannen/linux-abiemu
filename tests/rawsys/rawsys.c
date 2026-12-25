@@ -5,11 +5,14 @@
  * Built once per target OS (-DOS_FREEBSD, -DOS_NETBSD, -DOS_OPENBSD,
  * -DOS_ILLUMOS) with that system's call numbers, structure layouts and
  * ELF branding.  It runs on Linux only through abiemu.  Every check
- * prints "ok"/"not ok" lines in TAP style.
+ * prints "ok"/"not ok" lines in TAP style.  Built with -m32 for the
+ * BSDs, it tests their i386 ABI: "int $0x80", arguments on the stack,
+ * 64-bit arguments in two words.
  */
-typedef unsigned long u64;
-typedef long s64;
+typedef unsigned long long u64;
+typedef long long s64;
 typedef unsigned int u32;
+typedef unsigned long ul;		/* pointer sized */
 #define STR_(x)	#x
 #define STR(x)	STR_(x)
 
@@ -25,6 +28,8 @@ typedef unsigned int u32;
 # define NR_sigaction	P(sigaction)
 # define NR_pipe	P(pipe2)
 # define NR_nanosleep	P(nanosleep)
+# define NR_clock_gettime P(clock_gettime)
+# define NR_gettimeofday P(gettimeofday)
 # define NR_getpid	P(getpid)
 # define NR_uname	0
 # define O_CREAT_	0x200
@@ -46,6 +51,8 @@ typedef unsigned int u32;
 # define NR_sigaction	P(__sigaction_sigtramp)
 # define NR_pipe	P(pipe2)
 # define NR_nanosleep	P(__nanosleep50)
+# define NR_clock_gettime P(__clock_gettime50)
+# define NR_gettimeofday P(__gettimeofday50)
 # define NR_getpid	P(getpid_with_ppid)
 # define NR_uname	0
 # define O_CREAT_	0x200
@@ -66,6 +73,8 @@ typedef unsigned int u32;
 # define NR_sigaction	P(sigaction)
 # define NR_pipe	P(pipe2)
 # define NR_nanosleep	P(nanosleep)
+# define NR_clock_gettime P(clock_gettime)
+# define NR_gettimeofday P(gettimeofday)
 # define NR_getpid	P(getpid)
 # define NR_uname	0
 # define O_CREAT_	0x200
@@ -97,6 +106,26 @@ typedef unsigned int u32;
 # error "define OS_<name>"
 #endif
 
+#if defined(__i386__)
+# if defined(OS_ILLUMOS)
+#  error "the illumos tests have their own 32-bit programs"
+# endif
+# undef STAT_SIZE_OFF
+# if defined(OS_FREEBSD)
+#  define STAT_SIZE_OFF	96	/* time_t is 32 bits, with st_*_ext pads */
+typedef long time_t_;
+# elif defined(OS_NETBSD)
+#  define STAT_SIZE_OFF	88
+typedef s64 time_t_;
+# else
+#  define STAT_SIZE_OFF	68
+typedef s64 time_t_;
+# endif
+#else
+typedef long time_t_;
+#endif
+struct ts { time_t_ sec; long nsec; };
+
 #define NR_write	P(write)
 #define NR_read		P(read)
 #define NR_close	P(close)
@@ -110,6 +139,41 @@ typedef unsigned int u32;
 static u64 rdx_out;
 static int err_out;
 
+#if defined(__i386__)
+/*
+ * i386: the number in %eax, n words of arguments on the stack above a
+ * return address (libc's stubs are called), %eax:%edx back, CF on error.
+ */
+static s64 sysw(long nr, const u32 *w)
+{
+	u32 lo, hi, cf;
+
+	__asm__ volatile("pushl 28(%%esi)\n	pushl 24(%%esi)\n"
+			 "	pushl 20(%%esi)\n	pushl 16(%%esi)\n"
+			 "	pushl 12(%%esi)\n	pushl 8(%%esi)\n"
+			 "	pushl 4(%%esi)\n	pushl (%%esi)\n"
+			 "	pushl $0\n	int $0x80\n"
+			 "	setc %%cl\n	movzbl %%cl, %%ecx\n"
+			 "	addl $36, %%esp"
+			 : "=a"(lo), "=d"(hi), "=c"(cf)
+			 : "a"(nr), "S"(w), "d"(0)
+			 : "memory");
+	rdx_out = hi;
+	if (cf) {
+		err_out = lo;
+		return -1;
+	}
+	err_out = 0;
+	return (int)lo;
+}
+
+static s64 sys6(long nr, u64 a, u64 b, u64 c, u64 d, u64 e, u64 f)
+{
+	u32 w[8] = { a, b, c, d, e, f, 0, 0 };
+
+	return sysw(nr, w);
+}
+#else
 /* All four use %rax/args in rdi rsi rdx r10 r8 r9 and set CF on error. */
 static s64 sys6(long nr, u64 a, u64 b, u64 c, u64 d, u64 e, u64 f)
 {
@@ -132,12 +196,13 @@ static s64 sys6(long nr, u64 a, u64 b, u64 c, u64 d, u64 e, u64 f)
 	err_out = 0;
 	return ret;
 }
+#endif
 
 #define sys0(n)			sys6(n, 0, 0, 0, 0, 0, 0)
-#define sys1(n, a)		sys6(n, (u64)(a), 0, 0, 0, 0, 0)
-#define sys2(n, a, b)		sys6(n, (u64)(a), (u64)(b), 0, 0, 0, 0)
-#define sys3(n, a, b, c)	sys6(n, (u64)(a), (u64)(b), (u64)(c), 0, 0, 0)
-#define sys4(n, a, b, c, d)	sys6(n, (u64)(a), (u64)(b), (u64)(c), (u64)(d), 0, 0)
+#define sys1(n, a)		sys6(n, (ul)(a), 0, 0, 0, 0, 0)
+#define sys2(n, a, b)		sys6(n, (ul)(a), (ul)(b), 0, 0, 0, 0)
+#define sys3(n, a, b, c)	sys6(n, (ul)(a), (ul)(b), (ul)(c), 0, 0, 0)
+#define sys4(n, a, b, c, d)	sys6(n, (ul)(a), (ul)(b), (ul)(c), (ul)(d), 0, 0)
 
 static u64 slen(const char *s) { u64 n = 0; while (s[n]) n++; return n; }
 
@@ -218,7 +283,7 @@ static void lock(void)
 		o = lockword;
 		if ((o & 0x7fffffff) == 0 && cas(&lockword, o, id | o) == o)
 			return;
-		sys6(P(_umtx_op), (u64)&lockword, 17, 0, 0, 0, 0);
+		sys6(P(_umtx_op), (ul)&lockword, 17, 0, 0, 0, 0);
 	}
 }
 
@@ -228,7 +293,7 @@ static void unlock(void)
 
 	do o = lockword; while (cas(&lockword, o, 0) != o);
 	if (o & 0x80000000)
-		sys6(P(_umtx_op), (u64)&lockword, 22, 0, 0, 0, 0);
+		sys6(P(_umtx_op), (ul)&lockword, 22, 0, 0, 0, 0);
 }
 #else
 /* a plain futex style lock: 0 free, 1 locked, 2 contended */
@@ -242,9 +307,9 @@ static void lock(void)
 		c = __sync_lock_test_and_set(&lockword, 2);
 	while (c) {
 # if defined(OS_NETBSD)
-		sys6(P(__futex), (u64)&lockword, 0 /* WAIT */, 2, 0, 0, 0);
+		sys6(P(__futex), (ul)&lockword, 0 /* WAIT */, 2, 0, 0, 0);
 # else
-		sys6(P(futex), (u64)&lockword, 1 /* WAIT */, 2, 0, 0, 0);
+		sys6(P(futex), (ul)&lockword, 1 /* WAIT */, 2, 0, 0, 0);
 # endif
 		c = __sync_lock_test_and_set(&lockword, 2);
 	}
@@ -255,9 +320,9 @@ static void unlock(void)
 	if (__sync_fetch_and_sub(&lockword, 1) != 1) {
 		lockword = 0;
 # if defined(OS_NETBSD)
-		sys6(P(__futex), (u64)&lockword, 1 /* WAKE */, 1, 0, 0, 0);
+		sys6(P(__futex), (ul)&lockword, 1 /* WAKE */, 1, 0, 0, 0);
 # else
-		sys6(P(futex), (u64)&lockword, 2 /* WAKE */, 1, 0, 0, 0);
+		sys6(P(futex), (ul)&lockword, 2 /* WAKE */, 1, 0, 0, 0);
 # endif
 	}
 }
@@ -297,17 +362,30 @@ void thread_main(void *arg)
 
 #if defined(OS_OPENBSD)
 /* like libc's __tfork_thread: the child returns 0 on the new stack */
-long tfork_thread(void *param, u64 size, void (*fn)(void *), void *arg);
+long tfork_thread(void *param, ul size, void (*fn)(void *), void *arg);
+#if defined(__i386__)
+__asm__(".text\ntfork_thread:\n"
+	"	pushl %esi\n	pushl %edi\n"
+	"	movl 20(%esp), %esi\n	movl 24(%esp), %edi\n"
+	"	pushl 16(%esp)\n	pushl 16(%esp)\n	pushl $0\n"
+	"	movl $" STR(OPENBSD_SYS___tfork) ", %eax\n	int $0x80\n"
+	"	jb 2f\n	testl %eax, %eax\n	jz 1f\n"
+	"	addl $12, %esp\n	popl %edi\n	popl %esi\n	ret\n"
+	"1:	pushl %edi\n	call *%esi\n	ud2\n"
+	"2:	addl $12, %esp\n	popl %edi\n	popl %esi\n"
+	"	negl %eax\n	ret\n");
+#else
 __asm__(".text\ntfork_thread:\n"
 	"	movq %rdx, %r8\n	movq %rcx, %r9\n"
 	"	movq $" STR(OPENBSD_SYS___tfork) ", %rax\n	syscall\n"
 	"	jb 2f\n	testq %rax, %rax\n	jz 1f\n	ret\n"
 	"1:	movq %r9, %rdi\n	call *%r8\n	ud2\n"
 	"2:	negq %rax\n	ret\n");
+#endif
 static void tfork_main(void *arg)
 {
 	work();
-	sys1(P(__threxit), (u64)arg);
+	sys1(P(__threxit), (ul)arg);
 	for (;;)
 		;
 }
@@ -322,17 +400,17 @@ static void handler(int sig)
 static int install_handler(int sig)
 {
 #if defined(OS_FREEBSD)
-	struct { u64 h; int flags; u32 mask[4]; } sa = { (u64)handler, 2, {0} };
+	struct { ul h; int flags; u32 mask[4]; } sa = { (ul)handler, 2, {0} };
 	return sys3(NR_sigaction, sig, &sa, 0);
 #elif defined(OS_NETBSD)
-	struct { u64 h; u32 mask[4]; int flags; } sa = { (u64)handler, {0}, 2 };
-	return sys6(NR_sigaction, sig, (u64)&sa, 0, 0, 0, 0);
+	struct { ul h; u32 mask[4]; int flags; } sa = { (ul)handler, {0}, 2 };
+	return sys6(NR_sigaction, sig, (ul)&sa, 0, 0, 0, 0);
 #elif defined(OS_OPENBSD)
-	struct { u64 h; u32 mask; int flags; } sa = { (u64)handler, 0, 2 };
+	struct { ul h; u32 mask; int flags; } sa = { (ul)handler, 0, 2 };
 	return sys3(NR_sigaction, sig, &sa, 0);
 #elif defined(OS_ILLUMOS)
 	struct { int flags; u64 h; u32 mask[4]; int resv[2]; } sa =
-		{ 4 /* SA_RESTART */, (u64)handler, {0}, {0} };
+		{ 4 /* SA_RESTART */, (ul)handler, {0}, {0} };
 	return sys3(NR_sigaction, sig, &sa, 0);
 #endif
 }
@@ -388,8 +466,16 @@ int main(void)
 	check(sys1(NR_unlink, path) == 0, "unlink");
 
 	{
-		u64 p = sys6(NR_mmap, 0, 8192, 3, 2 | MAP_ANON_, -1, 0);
-		check((s64)p > 0 && (*(volatile int *)p = 42) == 42 &&
+#if defined(__i386__) && defined(OS_NETBSD)	/* off_t after a pad word */
+		u32 w[8] = { 0, 8192, 3, 2 | MAP_ANON_, -1, 0, 0, 0 };
+		ul p = sysw(NR_mmap, w);
+#elif defined(__i386__)				/* off_t in two words */
+		u32 w[8] = { 0, 8192, 3, 2 | MAP_ANON_, -1, 0, 0, 0 };
+		ul p = sysw(NR_mmap, w);
+#else
+		ul p = sys6(NR_mmap, 0, 8192, 3, 2 | MAP_ANON_, -1, 0);
+#endif
+		check(p && p != (ul)-1 && (*(volatile int *)p = 42) == 42 &&
 		      sys2(NR_munmap, p, 8192) == 0, "anonymous mmap");
 	}
 
@@ -420,9 +506,25 @@ int main(void)
 	check(got_signal == SIGUSR1_, "signal handler ran with the native number");
 
 	{
-		struct { s64 sec, nsec; } ts = { 0, 1000000 };
+		struct ts ts = { 0, 1000000 };
 		check(sys2(NR_nanosleep, &ts, 0) == 0, "nanosleep");
 	}
+
+#if !defined(OS_ILLUMOS)
+	{
+		/* each OS's own timespec and timeval; the two agree */
+		struct ts now = { 0, -1 };
+		struct { time_t_ sec; long usec; } tv = { 0, -1 };
+
+		check(sys2(NR_clock_gettime, 0, &now) == 0 &&
+		      now.sec > 1000000000 && now.nsec >= 0 &&
+		      now.nsec < 1000000000, "clock_gettime(CLOCK_REALTIME)");
+		check(sys2(NR_gettimeofday, &tv, 0) == 0 &&
+		      tv.usec >= 0 && tv.usec < 1000000 &&
+		      tv.sec - now.sec >= 0 && tv.sec - now.sec < 5,
+		      "gettimeofday agrees with clock_gettime");
+	}
+#endif
 
 #if !defined(OS_ILLUMOS)
 	/*
@@ -431,26 +533,31 @@ int main(void)
 	 */
 	{
 # if defined(OS_NETBSD)
-		struct kev { u64 ident; u32 filter, flags, fflags, pad;
-			     s64 data; u64 udata, ext[4]; };
+#  if defined(__i386__)	/* 64-bit members are 4-byte aligned */
+		struct kev { ul ident; u32 filter, flags, fflags;
+			     s64 data; ul udata; u64 ext[4]; };
+#  else
+		struct kev { ul ident; u32 filter, flags, fflags, pad;
+			     s64 data; ul udata; u64 ext[4]; };
+#  endif
 #  define KF_READ 0
 #  define KF_TIMER 6
 #  define NR_kevent P(__kevent100)
 # elif defined(OS_FREEBSD)
-		struct kev { u64 ident; short filter; unsigned short flags;
-			     u32 fflags; s64 data; u64 udata, ext[4]; };
+		struct kev { ul ident; short filter; unsigned short flags;
+			     u32 fflags; s64 data; ul udata; u64 ext[4]; };
 #  define KF_READ (-1)
 #  define KF_TIMER (-7)
 #  define NR_kevent P(kevent)
 # else
-		struct kev { u64 ident; short filter; unsigned short flags;
-			     u32 fflags; s64 data; u64 udata; };
+		struct kev { ul ident; short filter; unsigned short flags;
+			     u32 fflags; s64 data; ul udata; };
 #  define KF_READ (-1)
 #  define KF_TIMER (-7)
 #  define NR_kevent P(kevent)
 # endif
 		struct kev ch = { 0 }, ev = { 0 };
-		struct { s64 sec, nsec; } t0 = { 0, 0 }, t1 = { 1, 0 };
+		struct ts t0 = { 0, 0 }, t1 = { 1, 0 };
 		long kq = sys0(P(kqueue));
 
 		check(kq >= 0, "kqueue");
@@ -459,8 +566,8 @@ int main(void)
 		ch.flags = 1;			/* EV_ADD */
 		ch.udata = 0x55;
 		sys3(NR_write, fds[1], "kq", 2);
-		n = sys6(NR_kevent, kq, (u64)&ch, 1, (u64)&ev, 1, (u64)&t0);
-		check(n == 1 && ev.ident == (u64)fds[0] && ev.filter == KF_READ &&
+		n = sys6(NR_kevent, kq, (ul)&ch, 1, (ul)&ev, 1, (ul)&t0);
+		check(n == 1 && ev.ident == (ul)fds[0] && ev.filter == KF_READ &&
 		      ev.data == 2 && ev.udata == 0x55,
 		      "kevent: pipe readable with 2 bytes");
 		sys3(NR_read, fds[0], buf, 2);
@@ -468,7 +575,7 @@ int main(void)
 		ch.filter = KF_TIMER;
 		ch.flags = 0x11;		/* EV_ADD | EV_ONESHOT */
 		ch.data = 10;			/* ms */
-		n = sys6(NR_kevent, kq, (u64)&ch, 1, (u64)&ev, 1, (u64)&t1);
+		n = sys6(NR_kevent, kq, (ul)&ch, 1, (ul)&ev, 1, (ul)&t1);
 		check(n == 1 && ev.ident == 9 && ev.filter == KF_TIMER &&
 		      ev.data == 1, "kevent: 10 ms timer");
 		sys1(NR_close, kq);
@@ -484,7 +591,7 @@ int main(void)
 
 		ls = sys3(P(socket), 2, 1, 0);
 		check(ls >= 0, "socket(AF_INET, SOCK_STREAM)");
-		check(sys6(P(setsockopt), ls, 0xffff, 4, (u64)&one, 4, 0) == 0,
+		check(sys6(P(setsockopt), ls, 0xffff, 4, (ul)&one, 4, 0) == 0,
 		      "setsockopt(SOL_SOCKET, SO_REUSEADDR)");
 		check(sys3(P(bind), ls, &sin, 16) == 0 && sys2(P(listen), ls, 5) == 0,
 		      "bind and listen on 127.0.0.1:8796");
@@ -493,8 +600,8 @@ int main(void)
 		as = sys3(P(accept), ls, &peer, &plen);
 		check(as >= 0 && plen == 16 && peer.len == 16 && peer.fam == 2 &&
 		      peer.addr == 0x0100007f, "accept returns a BSD sockaddr");
-		sys6(P(sendto), cs, (u64)"ping", 4, 0, 0, 0);
-		n = sys6(P(recvfrom), as, (u64)buf, sizeof(buf), 0, 0, 0);
+		sys6(P(sendto), cs, (ul)"ping", 4, 0, 0, 0);
+		n = sys6(P(recvfrom), as, (ul)buf, sizeof(buf), 0, 0, 0);
 		check(n == 4 && buf[0] == 'p', "TCP data over loopback");
 		plen = sizeof(peer);
 		check(sys3(P(getsockname), cs, &peer, &plen) == 0 && peer.fam == 2 &&
@@ -503,22 +610,29 @@ int main(void)
 		/* pass a descriptor with SCM_RIGHTS */
 		check(sys4(P(socketpair), 1, 1, 0, sv) == 0, "socketpair(AF_UNIX)");
 		{
+#if defined(__i386__)	/* CMSG data aligned to 4 */
+			struct { unsigned len; int level, type; int fd; }
+				cm = { 16, 0xffff, 1, 0 }, rcm;
+# define CM_SPACE 16
+#else
 			struct { unsigned len; int level, type; int pad; int fd; int pad2; }
 				cm = { 20, 0xffff, 1, 0, 0, 0 }, rcm;
-			struct { u64 base; u64 len; } iov = { (u64)"x", 1 };
-			struct { u64 name; unsigned namelen; u64 iov; int iovlen;
-				 u64 control; unsigned controllen; int flags; } m;
+# define CM_SPACE 24
+#endif
+			struct { ul base; ul len; } iov = { (ul)"x", 1 };
+			struct { ul name; unsigned namelen; ul iov; int iovlen;
+				 ul control; unsigned controllen; int flags; } m;
 
 			cm.fd = as;
-			m = (typeof(m)){ 0, 0, (u64)&iov, 1, (u64)&cm, 24, 0 };
+			m = (typeof(m)){ 0, 0, (ul)&iov, 1, (ul)&cm, CM_SPACE, 0 };
 			check(sys3(P(sendmsg), sv[0], &m, 0) == 1, "sendmsg with SCM_RIGHTS");
-			iov.base = (u64)buf;
-			m = (typeof(m)){ 0, 0, (u64)&iov, 1, (u64)&rcm, sizeof(rcm), 0 };
+			iov.base = (ul)buf;
+			m = (typeof(m)){ 0, 0, (ul)&iov, 1, (ul)&rcm, sizeof(rcm), 0 };
 			n = sys3(P(recvmsg), sv[1], &m, 0);
 			gotfd = rcm.fd;
 			check(n == 1 && rcm.level == 0xffff && rcm.type == 1 &&
 			      gotfd > 2 && gotfd != as, "recvmsg receives a descriptor");
-			sys6(P(sendto), cs, (u64)"pong", 4, 0, 0, 0);
+			sys6(P(sendto), cs, (ul)"pong", 4, 0, 0, 0);
 			n = sys3(NR_read, gotfd, buf, 4);
 			check(n == 4 && buf[1] == 'o', "the received descriptor works");
 		}
@@ -527,10 +641,10 @@ int main(void)
 
 #if defined(OS_FREEBSD)
 	{
-		struct { u64 start, arg, stack, ssize, tls, tlssize, ctid, ptid;
-			 int flags; u64 rtp, spare[3]; } tp = {
-			(u64)thread_main, 0, (u64)tstack, sizeof(tstack), 0, 0,
-			(u64)&thr_state, (u64)&thr_state, 0, 0, {0} };
+		struct { ul start, arg, stack, ssize, tls, tlssize, ctid, ptid;
+			 int flags; ul rtp, spare[3]; } tp = {
+			(ul)thread_main, 0, (ul)tstack, sizeof(tstack), 0, 0,
+			(ul)&thr_state, (ul)&thr_state, 0, 0, {0} };
 		long tid;
 
 		check(sys2(P(thr_new), &tp, sizeof(tp)) == 0, "thr_new");
@@ -538,22 +652,35 @@ int main(void)
 		work();
 		/* pthread_join: wait for the tid word to become 1 */
 		while (thr_state != 1)
-			sys6(P(_umtx_op), (u64)&thr_state, 2 /* WAIT */,
+			sys6(P(_umtx_op), (ul)&thr_state, 2 /* WAIT */,
 			     thr_state, 0, 0, 0);
 		check(tid > 1 && counter == 2 * NLOOP,
 		      "two threads, umutex contention, thr_exit join");
 	}
 #elif defined(OS_NETBSD)
 	{
-		static u64 uc[128];
 		int lid = 0, departed = 0;
+# if defined(__i386__)
+		/* mcontext at 36: __gregs[19] (EIP 14, UESP 17), then FPU */
+		static u32 uc[256];
+		u32 *g = &uc[9], *sp = (u32 *)(tstack + sizeof(tstack) - 16);
+
+		uc[0] = 0x4;			/* _UC_CPU */
+		sp[0] = 0;			/* return address */
+		sp[1] = 0;			/* the argument */
+		g[14] = (ul)thread_main;	/* EIP */
+		g[17] = (ul)sp;			/* UESP */
+		g[7] = (ul)sp;			/* ESP */
+# else
+		static u64 uc[128];
 		u64 *g = &uc[7];	/* gregs at offset 56 */
 
 		uc[0] = 0x4 | 0x00080000;	/* _UC_CPU | _UC_TLSBASE */
-		g[21] = (u64)thread_main;	/* RIP */
+		g[21] = (ul)thread_main;	/* RIP */
 		g[0] = 0;			/* RDI */
-		g[24] = (u64)(tstack + sizeof(tstack) - 8);	/* RSP */
+		g[24] = (ul)(tstack + sizeof(tstack) - 8);	/* RSP */
 		uc[7 + 26] = 0;			/* no TLS */
+# endif
 		check(sys3(P(_lwp_create), uc, 0, &lid) == 0 && lid > 0,
 		      "_lwp_create");
 		sys2(P(_lwp_unpark), lid, 0);
@@ -566,15 +693,15 @@ int main(void)
 #elif defined(OS_OPENBSD)
 	{
 		static volatile int tid;
-		struct { u64 tcb, tid, stack; } tf = { 0, (u64)&tid,
-			(u64)(tstack + sizeof(tstack) - 16) };
+		struct { ul tcb, tid, stack; } tf = { 0, (ul)&tid,
+			(ul)(tstack + sizeof(tstack) - 16) };
 		long r = tfork_thread(&tf, sizeof(tf), tfork_main, (void *)&tid);
 		int t;
 
 		check(r > 0 && tid == r, "__tfork");
 		work();
 		while ((t = tid) != 0)
-			sys6(P(futex), (u64)&tid, 1, t, 0, 0, 0);
+			sys6(P(futex), (ul)&tid, 1, t, 0, 0, 0);
 		check(counter == 2 * NLOOP, "two threads, futex contention, join");
 	}
 #endif
@@ -593,6 +720,15 @@ int main(void)
 }
 
 
+#if defined(__i386__)
+__asm__(".text\n.globl _start\n_start:\n"
+	"	andl $-16, %esp\n"
+	"	call main\n"
+	"	pushl %eax\n	pushl $0\n"
+	"	movl $" STR(NR_exit) ", %eax\n"
+	"	int $0x80\n"
+	"	hlt\n");
+#else
 __asm__(".text\n.globl _start\n_start:\n"
 	"	andq $-16, %rsp\n"
 	"	call main\n"
@@ -600,3 +736,4 @@ __asm__(".text\n.globl _start\n_start:\n"
 	"	movq $" STR(NR_exit) ", %rax\n"
 	"	syscall\n"
 	"	hlt\n");
+#endif

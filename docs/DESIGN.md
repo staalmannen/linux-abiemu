@@ -521,6 +521,50 @@ The knote's file reference would keep a closed socket open, so
 `close`, `dup2`, `dup3`, `close_range` and `closefrom` first drop the
 knotes of the descriptors being closed (`bsd_kq_fdclose`), as BSD does.
 
+## BSD i386 programs
+
+A BSD personality with `sysent32` takes i386 ELF files too, and a
+32-bit task's `int $0x80` comes to the same handlers as the 64-bit
+calls. `bsd/compat32.c` decodes the call: the number is in `%eax`, the
+arguments are words on the user stack above the return address, and the
+`wide32` table of each system says which arguments take two words
+(`off_t`, `id_t`; NetBSD keeps the pad word before an `off_t`). The
+indirect `syscall` (0) and `__syscall` (198) shift the words along.
+Results go in `%eax`, the high half of a 64-bit one (`lseek`) in `%edx`,
+and errors set the carry flag as for x86-64. Native calls made for a
+32-bit task are Linux's i386 calls, so a handler that hands on a
+structure must give it in Linux's i386 form: `msghdr` and its control
+messages (4-byte pointers, 4-byte alignment), timeouts (a 64-bit
+`timespec` in the gap for the i386 `*_time64` calls: `futex_time64`,
+`clock_gettime64`, `ppoll_time64`, `utimensat_time64`, ...). Pointer
+and `long` sized words in user memory go through `abi_bsd_put_long()`
+and `abi_bsd_get_ulong()`.
+
+`time_t` is 32 bits on FreeBSD i386 (as for Linux's old i386 calls) and
+64 bits on NetBSD and OpenBSD i386, where `timespec` and `timeval` are
+12 bytes (`long long` is only 4-byte aligned on i386); `time64_32` in the
+personality's ops says which, and `abi_bsd_get_timespec()` reads either.
+For NetBSD and OpenBSD the calls that return a `timeval`, `itimerval`
+or `rusage` run on a Linux i386 copy in the gap and convert it back;
+`gettimeofday` is answered without a native call.
+
+Signals: the core hands over the Linux ia32 frame it built; each system
+builds its own i386 frame below it (FreeBSD's `ucontext` with the 20
+register `mcontext`, NetBSD's 19 `gregs`, OpenBSD's `sigcontext`) with
+the arguments on the stack and a return into the 32-bit trampoline, and
+on the way back copies the registers and mask into the Linux frame for
+`rt_sigreturn`. `sigaction` reads the 4-byte handler pointer.
+
+Threads: the i386 `clone` takes its arguments in another order (`tls`
+before `ctid`) and its `tls` is a `struct user_desc`, so a 32-bit
+thread is cloned without `CLONE_SETTLS` and the `fork_task` hook gives
+the new task a TLS descriptor at the thread pointer (`abi32_set_task_gs()`,
+in the core, shared with illumos) before it first runs; `_lwp_setprivate`,
+`__set_tcb` and FreeBSD's `I386_SET_GSBASE` load one into `%gs` for the
+calling thread (`abi32_set_gs()`). FreeBSD's `thr_new` writes the
+argument and a null return address on the new stack, as its i386 kernel
+does; NetBSD's libc has already done so in the `ucontext` it passes.
+
 ## illumos libraries, threads and sockets
 
 `ld.so.1` maps each library with `mmapobj(fd, MMOBJ_INTERPRET, ...)`:

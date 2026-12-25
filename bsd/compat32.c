@@ -1,0 +1,529 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * The BSDs' i386 calling convention, for 32-bit programs on x86-64.
+ *
+ * "int $0x80" with the number in %eax and the arguments on the stack
+ * above the return address of libc's stub, one 32-bit word each; an
+ * off_t or id_t takes two (low word first).  The result is %eax, or
+ * %eax:%edx for a 64-bit one (lseek), with the carry flag on errors.
+ * Calls 0 ("syscall") and 198 ("__syscall") are indirect: the number is
+ * the first argument, a quad for __syscall.
+ */
+#include <linux/kernel.h>
+#include <linux/uaccess.h>
+#include <linux/signal.h>
+#include <linux/time.h>
+#include <asm/prctl.h>
+#include <linux/time32.h>
+#include <linux/timekeeping.h>
+#include <abiemu/abiemu.h>
+#include <abiemu/bsd.h>
+
+#define NWORDS	(2 * ABI_MAXARGS + 2)
+
+int abi_bsd_decode32(struct abi_ctx *ctx)
+{
+	const struct abi_bsd_ops *ops = abi_bsd_ops(ctx);
+	const struct abi_bsd_wide32 *w;
+	u32 word[NWORDS] = { 0 };
+	unsigned int i, k = 0, mask = 0;
+	unsigned long sp = (u32)ctx->regs->sp + 4;
+
+	/* as many words as are readable: the stack may end close above */
+	for (i = 0; i < NWORDS; i++)
+		if (get_user(word[i], (u32 __user *)(sp + 4 * i)))
+			break;
+	ctx->nr = (u32)ctx->regs->orig_ax;
+	ctx->flags &= ~BSD_F_RET64;
+	if (ctx->nr == 0) {
+		ctx->nr = word[0];
+		k = 1;
+	} else if (ctx->nr == 198) {
+		ctx->nr = word[0];
+		k = 2;
+		ctx->flags |= BSD_F_RET64;
+	}
+	for (w = ops->wide32; w && w->nr; w++) {
+		if (w->nr == ctx->nr) {
+			mask = w->args;
+			if (w->ret)
+				ctx->flags |= BSD_F_RET64;
+			break;
+		}
+	}
+	for (i = 0; i < ABI_MAXARGS; i++) {
+		if (k >= NWORDS) {
+			ctx->args[i] = 0;
+		} else if ((mask & (1 << i)) && k + 1 < NWORDS) {
+			ctx->args[i] = word[k] | (u64)word[k + 1] << 32;
+			k += 2;
+		} else {
+			ctx->args[i] = word[k++];
+		}
+	}
+	return 0;
+}
+EXPORT_SYMBOL_GPL(abi_bsd_decode32);
+
+/* lseek: an i386 program gets _llseek, whose result goes to memory */
+static long bsd_llseek_post(struct abi_ctx *ctx, long ret)
+{
+	s64 off;
+
+	if (abi_is_error(ret))
+		return ret;
+	if (get_user(off, (s64 __user *)ctx->priv[0]))
+		return -EFAULT;
+	return off;
+}
+
+long abi_bsd_lseek(struct abi_ctx *ctx, unsigned long fd, s64 off,
+		   unsigned int whence)
+{
+	void __user *g;
+
+	if (!abi_user32(ctx->regs))
+		return abi_native3(ctx, __NR_lseek, fd, off, whence);
+	g = abi_gap(ctx, sizeof(s64));
+	ctx->priv[0] = (unsigned long)g;
+	ctx->post = bsd_llseek_post;
+	return abi_native5(ctx, ABI_NR_I386 + 140, fd, (u64)off >> 32,
+			   (u32)off, (unsigned long)g, whence);
+}
+EXPORT_SYMBOL_GPL(abi_bsd_lseek);
+
+/* lseek(int fd, off_t offset, int whence), FreeBSD's and OpenBSD's */
+long bsd_sys_lseek(struct abi_ctx *ctx)
+{
+	return abi_bsd_lseek(ctx, ctx->args[0], ctx->args[1], ctx->args[2]);
+}
+EXPORT_SYMBOL_GPL(bsd_sys_lseek);
+
+/*
+ * Signal frames.  The core hands an i386 program's signal over as the
+ * Linux ia32 frame (pretcode, sig, pinfo, puc); each BSD builds its own
+ * frame below it from what abi_bsd_sig32_get() reads, and on return
+ * abi_bsd_sig32_put() moves the registers and mask the handler may have
+ * changed back into the Linux frame and returns through it.
+ */
+int abi_bsd_sig32_get(unsigned long lframe, struct abi_bsd_sig32 *s)
+{
+	struct abi_linux_sigframe32 lh;
+	struct abi_ucontext32 luc;
+
+	if (copy_from_user(&lh, (void __user *)lframe, sizeof(lh)) ||
+	    copy_from_user(&luc, (void __user *)(unsigned long)lh.puc,
+			   sizeof(luc)) ||
+	    copy_from_user(s->info, (void __user *)(unsigned long)lh.pinfo,
+			   sizeof(s->info)))
+		return -EFAULT;
+	s->sc = luc.uc_mcontext;
+	s->lmask = (u64)luc.uc_sigmask[1] << 32 | luc.uc_sigmask[0];
+	s->ss_sp = luc.ss_sp;
+	s->ss_size = luc.ss_size;
+	s->onstack = luc.ss_flags & SS_ONSTACK;
+	return 0;
+}
+EXPORT_SYMBOL_GPL(abi_bsd_sig32_get);
+
+long abi_bsd_sig32_put(struct abi_ctx *ctx, u32 lframe,
+		       const struct abi_bsd_regs32 *r, u64 lmask)
+{
+	struct abi_linux_sigframe32 lh;
+	struct abi_ucontext32 __user *luc;
+	struct abi_sigcontext32 sc;
+	u32 m[2] = { lmask, lmask >> 32 };
+
+	if (copy_from_user(&lh, (void __user *)(unsigned long)lframe,
+			   sizeof(lh)))
+		return -EFAULT;
+	luc = (void __user *)(unsigned long)lh.puc;
+	if (copy_from_user(&sc, &luc->uc_mcontext, sizeof(sc)))
+		return -EFAULT;
+	sc.di = r->edi; sc.si = r->esi; sc.bp = r->ebp; sc.bx = r->ebx;
+	sc.dx = r->edx; sc.cx = r->ecx; sc.ax = r->eax; sc.ip = r->eip;
+	sc.sp = r->esp;
+	sc.flags = r->eflags;		/* sanitised by rt_sigreturn */
+	if (copy_to_user(&luc->uc_mcontext, &sc, sizeof(sc)) ||
+	    copy_to_user(luc->uc_sigmask, m, sizeof(m)))
+		return -EFAULT;
+	return abi_sigreturn(ctx, lframe);
+}
+EXPORT_SYMBOL_GPL(abi_bsd_sig32_put);
+
+/*
+ * struct timespec: 16 bytes for x86-64 programs; for i386 ones 8 bytes
+ * (FreeBSD's 32-bit time_t) or 12 (NetBSD's and OpenBSD's 64-bit
+ * time_t, 4-byte aligned).
+ */
+size_t abi_bsd_timespec_size(struct abi_ctx *ctx)
+{
+	if (!abi_user32(ctx->regs))
+		return sizeof(struct __kernel_timespec);
+	return abi_bsd_ops(ctx)->time64_32 ? sizeof(struct abi_bsd_ts64_32) :
+					     sizeof(struct abi_bsd_ts32);
+}
+EXPORT_SYMBOL_GPL(abi_bsd_timespec_size);
+
+int abi_bsd_get_timespec(struct abi_ctx *ctx, const void __user *u,
+			 struct timespec64 *ts)
+{
+	if (!abi_user32(ctx->regs))
+		return get_timespec64(ts, u);
+	if (abi_bsd_ops(ctx)->time64_32) {
+		struct abi_bsd_ts64_32 t;
+
+		if (copy_from_user(&t, u, sizeof(t)))
+			return -EFAULT;
+		ts->tv_sec = t.tv_sec;
+		ts->tv_nsec = t.tv_nsec;
+	} else {
+		struct abi_bsd_ts32 t;
+
+		if (copy_from_user(&t, u, sizeof(t)))
+			return -EFAULT;
+		ts->tv_sec = t.tv_sec;
+		ts->tv_nsec = t.tv_nsec;
+	}
+	return 0;
+}
+EXPORT_SYMBOL_GPL(abi_bsd_get_timespec);
+
+static int abi_bsd_put_timespec(struct abi_ctx *ctx, void __user *u,
+				const struct timespec64 *ts)
+{
+	if (!abi_user32(ctx->regs))
+		return put_timespec64(ts, u);
+	if (abi_bsd_ops(ctx)->time64_32) {
+		struct abi_bsd_ts64_32 t = { ts->tv_sec, ts->tv_nsec };
+
+		return copy_to_user(u, &t, sizeof(t)) ? -EFAULT : 0;
+	} else {
+		struct abi_bsd_ts32 t = { ts->tv_sec, ts->tv_nsec };
+
+		return copy_to_user(u, &t, sizeof(t)) ? -EFAULT : 0;
+	}
+}
+
+/* nanosleep(const struct timespec *rqtp, struct timespec *rmtp) */
+static long bsd_nanosleep_post(struct abi_ctx *ctx, long ret)
+{
+	struct timespec64 rem;
+
+	if (ret != -EINTR || !ctx->args[1])
+		return ret;
+	if (get_timespec64(&rem, (void __user *)ctx->priv[1]) ||
+	    abi_bsd_put_timespec(ctx, (void __user *)ctx->args[1], &rem))
+		return -EFAULT;
+	return ret;
+}
+
+long bsd_sys_nanosleep(struct abi_ctx *ctx)
+{
+	struct __kernel_timespec __user *g;
+	struct timespec64 ts;
+
+	if (!abi_user32(ctx->regs))
+		return abi_native2(ctx, __NR_nanosleep, ctx->args[0],
+				   ctx->args[1]);
+	if (abi_bsd_get_timespec(ctx, (void __user *)ctx->args[0], &ts))
+		return -EFAULT;
+	g = abi_gap(ctx, 2 * sizeof(*g));
+	if (put_timespec64(&ts, g))
+		return -EFAULT;
+	ctx->priv[1] = (unsigned long)(g + 1);
+	ctx->post = bsd_nanosleep_post;
+	/* i386 clock_nanosleep_time64(CLOCK_MONOTONIC, 0, req, rem) */
+	return abi_native4(ctx, ABI_NR_I386 + 407, CLOCK_MONOTONIC, 0,
+			   (unsigned long)g, (unsigned long)(g + 1));
+}
+EXPORT_SYMBOL_GPL(bsd_sys_nanosleep);
+
+long abi_bsd_set_tls(struct abi_ctx *ctx, unsigned long base)
+{
+	if (abi_user32(ctx->regs)) {
+		abi32_set_gs((u32)base);
+		return 0;
+	}
+	return abi_native2(ctx, __NR_arch_prctl, ARCH_SET_FS, base);
+}
+EXPORT_SYMBOL_GPL(abi_bsd_set_tls);
+
+/* only for i386 programs: x86-64 ones read %fs with arch_prctl */
+long abi_bsd_get_tls(struct abi_ctx *ctx, unsigned long *base)
+{
+	*base = current->thread.gsbase;
+	return 0;
+}
+EXPORT_SYMBOL_GPL(abi_bsd_get_tls);
+
+/*
+ * Time in i386 programs.  Timeouts going in are read in the program's
+ * form and handed to the i386 *_time64 calls as a 64-bit timespec in
+ * the gap; times coming out are converted back in a post hook.
+ */
+void __user *abi_bsd_ts_in(struct abi_ctx *ctx, unsigned long uts)
+{
+	struct __kernel_timespec __user *g;
+	struct timespec64 ts;
+
+	if (!uts)
+		return NULL;
+	if (abi_bsd_get_timespec(ctx, (void __user *)uts, &ts))
+		return ERR_PTR(-EFAULT);
+	g = abi_gap(ctx, sizeof(*g));
+	if (put_timespec64(&ts, g))
+		return ERR_PTR(-EFAULT);
+	return g;
+}
+EXPORT_SYMBOL_GPL(abi_bsd_ts_in);
+
+/* priv[0]: the program's timespec, priv[1]: the gap's */
+static long bsd_ts_out_post(struct abi_ctx *ctx, long ret)
+{
+	struct timespec64 ts;
+
+	if (abi_is_error(ret) || !ctx->priv[0])
+		return ret;
+	if (get_timespec64(&ts, (void __user *)ctx->priv[1]) ||
+	    abi_bsd_put_timespec(ctx, (void __user *)ctx->priv[0], &ts))
+		return -EFAULT;
+	return ret;
+}
+
+/* clock_gettime(id, ts) or clock_getres(id, ts), @id already Linux's */
+long abi_bsd_clock(struct abi_ctx *ctx, bool res, int id, unsigned long uts)
+{
+	void __user *g;
+
+	if (!abi_user32(ctx->regs))
+		return abi_native2(ctx, res ? __NR_clock_getres :
+				   __NR_clock_gettime, id, uts);
+	g = uts ? abi_gap(ctx, sizeof(struct __kernel_timespec)) : NULL;
+	ctx->priv[0] = uts;
+	ctx->priv[1] = (unsigned long)g;
+	ctx->post = bsd_ts_out_post;
+	return abi_native2(ctx, ABI_NR_I386 + (res ? 406 : 403), id,
+			   (unsigned long)g);
+}
+EXPORT_SYMBOL_GPL(abi_bsd_clock);
+
+/* ppoll(fds, nfds, ts, lset) with the Linux mask already in @gset */
+long abi_bsd_ppoll(struct abi_ctx *ctx, void __user *gset)
+{
+	void __user *g;
+
+	if (!abi_user32(ctx->regs))
+		return abi_native5(ctx, __NR_ppoll, ctx->args[0], ctx->args[1],
+				   ctx->args[2], (unsigned long)gset, 8);
+	/* a copy: the BSD timeout is const, Linux writes the rest back */
+	g = abi_bsd_ts_in(ctx, ctx->args[2]);
+	if (IS_ERR(g))
+		return PTR_ERR(g);
+	return abi_native5(ctx, ABI_NR_I386 + 414, ctx->args[0], ctx->args[1],
+			   (unsigned long)g, (unsigned long)gset, 8);
+}
+EXPORT_SYMBOL_GPL(abi_bsd_ppoll);
+
+/*
+ * The calls below only need help when time_t is 64 bits in a 32-bit
+ * program (NetBSD, OpenBSD): there struct timeval is { s64; s32 },
+ * 12 bytes, where Linux's i386 calls use { s32; s32 }.
+ */
+static bool bsd_t64_32(struct abi_ctx *ctx)
+{
+	return abi_user32(ctx->regs) && abi_bsd_ops(ctx)->time64_32;
+}
+
+struct bsd_tv64_32 {
+	s64	tv_sec;
+	s32	tv_usec;
+} __packed __aligned(4);
+
+static int tv_in(const void __user *u, struct old_timeval32 *tv)
+{
+	struct bsd_tv64_32 t;
+
+	if (copy_from_user(&t, u, sizeof(t)))
+		return -EFAULT;
+	tv->tv_sec = t.tv_sec;
+	tv->tv_usec = t.tv_usec;
+	return 0;
+}
+
+static int tv_out(void __user *u, const struct old_timeval32 *tv)
+{
+	struct bsd_tv64_32 t = { tv->tv_sec, tv->tv_usec };
+
+	return copy_to_user(u, &t, sizeof(t)) ? -EFAULT : 0;
+}
+
+/* gettimeofday(tv, tz) */
+long bsd_sys_gettimeofday(struct abi_ctx *ctx)
+{
+	struct bsd_tv64_32 t;
+	struct timespec64 now;
+
+	if (!bsd_t64_32(ctx))
+		return abi_native2(ctx, __NR_gettimeofday, ctx->args[0],
+				   ctx->args[1]);
+	ktime_get_real_ts64(&now);
+	t.tv_sec = now.tv_sec;
+	t.tv_usec = now.tv_nsec / NSEC_PER_USEC;
+	if (ctx->args[0] &&
+	    copy_to_user((void __user *)ctx->args[0], &t, sizeof(t)))
+		return -EFAULT;
+	if (ctx->args[1] && clear_user((void __user *)ctx->args[1], 8))
+		return -EFAULT;
+	return 0;
+}
+EXPORT_SYMBOL_GPL(bsd_sys_gettimeofday);
+
+/*
+ * struct rusage: two timevals and 14 longs; the Linux i386 one
+ * (72 bytes) in the gap at priv[1] -> the program's (80) at priv[0].
+ */
+static int bsd_rusage_out(unsigned long g, unsigned long u)
+{
+	struct { struct old_timeval32 ut, st; s32 rest[14]; } l;
+
+	if (copy_from_user(&l, (void __user *)g, sizeof(l)) ||
+	    tv_out((void __user *)u, &l.ut) ||
+	    tv_out((void __user *)u + 12, &l.st) ||
+	    copy_to_user((void __user *)u + 24, l.rest, sizeof(l.rest)))
+		return -EFAULT;
+	return 0;
+}
+
+static long bsd_getrusage_post(struct abi_ctx *ctx, long ret)
+{
+	if (abi_is_error(ret))
+		return ret;
+	return bsd_rusage_out(ctx->priv[1], ctx->priv[0]) ? -EFAULT : ret;
+}
+
+long bsd_sys_getrusage(struct abi_ctx *ctx)
+{
+	void __user *g;
+
+	if (!bsd_t64_32(ctx) || !ctx->args[1])
+		return abi_native2(ctx, __NR_getrusage, ctx->args[0],
+				   ctx->args[1]);
+	g = abi_gap(ctx, 72);
+	ctx->priv[0] = ctx->args[1];
+	ctx->priv[1] = (unsigned long)g;
+	ctx->post = bsd_getrusage_post;
+	return abi_native2(ctx, __NR_getrusage, ctx->args[0],
+			   (unsigned long)g);
+}
+EXPORT_SYMBOL_GPL(bsd_sys_getrusage);
+
+/* wait4's rusage, when bsd_sys_wait4() put it in the gap */
+unsigned long abi_bsd_wait4_rusage(struct abi_ctx *ctx)
+{
+	if (!bsd_t64_32(ctx) || !ctx->args[3])
+		return ctx->args[3];
+	ctx->priv[0] = ctx->args[3];
+	ctx->priv[1] = (unsigned long)abi_gap(ctx, 72);
+	return ctx->priv[1];
+}
+EXPORT_SYMBOL_GPL(abi_bsd_wait4_rusage);
+
+int abi_bsd_wait4_rusage_post(struct abi_ctx *ctx)
+{
+	if (!bsd_t64_32(ctx) || !ctx->args[3])
+		return 0;
+	return bsd_rusage_out(ctx->priv[1], ctx->priv[0]);
+}
+EXPORT_SYMBOL_GPL(abi_bsd_wait4_rusage_post);
+
+/* select(nd, in, ou, ex, tv): the remaining time is written back */
+static long bsd_select_post(struct abi_ctx *ctx, long ret)
+{
+	struct old_timeval32 tv;
+
+	if (abi_is_error(ret) || !ctx->args[4])
+		return ret;
+	if (copy_from_user(&tv, (void __user *)ctx->priv[1], sizeof(tv)) ||
+	    tv_out((void __user *)ctx->args[4], &tv))
+		return -EFAULT;
+	return ret;
+}
+
+long bsd_sys_select(struct abi_ctx *ctx)
+{
+	struct old_timeval32 tv, __user *g = NULL;
+
+	if (!bsd_t64_32(ctx))
+		return abi_native(ctx, __NR_select, ctx->args[0], ctx->args[1],
+				  ctx->args[2], ctx->args[3], ctx->args[4], 0);
+	if (ctx->args[4]) {
+		if (tv_in((void __user *)ctx->args[4], &tv))
+			return -EFAULT;
+		g = abi_gap(ctx, sizeof(tv));
+		if (copy_to_user(g, &tv, sizeof(tv)))
+			return -EFAULT;
+	}
+	ctx->priv[1] = (unsigned long)g;
+	ctx->post = bsd_select_post;
+	/* i386 _newselect */
+	return abi_native(ctx, ABI_NR_I386 + 142, ctx->args[0], ctx->args[1],
+			  ctx->args[2], ctx->args[3], (unsigned long)g, 0);
+}
+EXPORT_SYMBOL_GPL(bsd_sys_select);
+
+/* getitimer(which, itv), setitimer(which, itv, oitv): two timevals */
+static long bsd_itimer_post(struct abi_ctx *ctx, long ret)
+{
+	struct old_timeval32 tv[2];
+	unsigned long u = ctx->priv[0];
+
+	if (abi_is_error(ret) || !u)
+		return ret;
+	if (copy_from_user(tv, (void __user *)ctx->priv[1], sizeof(tv)) ||
+	    tv_out((void __user *)u, &tv[0]) ||
+	    tv_out((void __user *)u + 12, &tv[1]))
+		return -EFAULT;
+	return ret;
+}
+
+long bsd_sys_getitimer(struct abi_ctx *ctx)
+{
+	void __user *g;
+
+	if (!bsd_t64_32(ctx) || !ctx->args[1])
+		return abi_native2(ctx, __NR_getitimer, ctx->args[0],
+				   ctx->args[1]);
+	g = abi_gap(ctx, 2 * sizeof(struct old_timeval32));
+	ctx->priv[0] = ctx->args[1];
+	ctx->priv[1] = (unsigned long)g;
+	ctx->post = bsd_itimer_post;
+	return abi_native2(ctx, __NR_getitimer, ctx->args[0],
+			   (unsigned long)g);
+}
+EXPORT_SYMBOL_GPL(bsd_sys_getitimer);
+
+long bsd_sys_setitimer(struct abi_ctx *ctx)
+{
+	struct old_timeval32 tv[2], __user *gn = NULL, __user *go = NULL;
+
+	if (!bsd_t64_32(ctx))
+		return abi_native3(ctx, __NR_setitimer, ctx->args[0],
+				   ctx->args[1], ctx->args[2]);
+	if (ctx->args[1]) {
+		if (tv_in((void __user *)ctx->args[1], &tv[0]) ||
+		    tv_in((void __user *)ctx->args[1] + 12, &tv[1]))
+			return -EFAULT;
+		gn = abi_gap(ctx, sizeof(tv));
+		if (copy_to_user(gn, tv, sizeof(tv)))
+			return -EFAULT;
+	}
+	if (ctx->args[2])
+		go = abi_gap(ctx, sizeof(tv));
+	ctx->priv[0] = ctx->args[2];
+	ctx->priv[1] = (unsigned long)go;
+	ctx->post = bsd_itimer_post;
+	return abi_native3(ctx, __NR_setitimer, ctx->args[0],
+			   (unsigned long)gn, (unsigned long)go);
+}
+EXPORT_SYMBOL_GPL(bsd_sys_setitimer);

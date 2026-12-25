@@ -15,7 +15,7 @@ run: run-rawsys run-plan9 run-9front run-9front386 run-bsdnet run-threads run-om
 # Freestanding raw system call programs, one per OS; no roots needed.
 run-rawsys:
 	@$(MAKE) -s -C rawsys
-	@./run-qemu.sh rawsys/guest.sh rawsys/rawsys-* | grep -a -E '^(RESULT|not ok)'
+	@./run-qemu.sh rawsys/guest.sh rawsys/rawsys-* rawsys/rawsys32-* | grep -a -E '^(RESULT|not ok)'
 
 run-%:
 	@if [ -d roots/$*/bin ]; then \

@@ -99,8 +99,17 @@ long bsd_sys_utimensat(struct abi_ctx *ctx)
 	int i;
 
 	if (ctx->args[2]) {
-		if (copy_from_user(ts, (void __user *)ctx->args[2], sizeof(ts)))
-			return -EFAULT;
+		size_t n = abi_bsd_timespec_size(ctx);
+
+		for (i = 0; i < 2; i++) {
+			struct timespec64 t;
+
+			if (abi_bsd_get_timespec(ctx, (void __user *)ctx->args[2] +
+						 i * n, &t))
+				return -EFAULT;
+			ts[i].tv_sec = t.tv_sec;
+			ts[i].tv_nsec = t.tv_nsec;
+		}
 		for (i = 0; i < 2; i++) {
 			if (ts[i].tv_nsec == -1)
 				ts[i].tv_nsec = UTIME_NOW;
@@ -111,7 +120,9 @@ long bsd_sys_utimensat(struct abi_ctx *ctx)
 		if (copy_to_user(gts, ts, sizeof(ts)))
 			return -EFAULT;
 	}
-	return abi_native4(ctx, __NR_utimensat, ctx->args[0], ctx->args[1],
+	/* i386: utimensat_time64, which takes these 64-bit timespecs */
+	return abi_native4(ctx, abi_user32(ctx->regs) ? ABI_NR_I386 + 412 :
+			   __NR_utimensat, ctx->args[0], ctx->args[1],
 			   (unsigned long)gts,
 			   bsd_atflags(ctx, ctx->args[3]) & AT_SYMLINK_NOFOLLOW);
 }
