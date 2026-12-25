@@ -69,6 +69,7 @@ void p9_errsave_set(const char *s);
 void p9_errsave_init(void);
 void p9_errsave_exit(void);
 bool p9_exitmsg_take(pid_t pid, char *buf);
+void p9_exitmsg_forget(pid_t pid);
 /* the Plan 9 amd64 Ureg */
 struct p9_ureg {
 	u64	ax, bx, cx, dx, si, di, bp, r8, r9, r10, r11, r12, r13, r14, r15;
