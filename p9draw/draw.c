@@ -504,13 +504,14 @@ static void fillpoly(struct dimg *dst, const struct pt *p, int n, bool wind,
 		long yc = 2 * y + 1;	/* doubled, to sample at y + 0.5 */
 
 		for (k = 0, i = 0; i < n; i++) {
-			struct pt a = p[i], b = p[(i + 1) % n];
+			/* long: as int, 2 * (by - ay) can wrap to a 0 divisor */
+			long ax = p[i].x, ay = p[i].y;
+			long bx = p[(i + 1) % n].x, by = p[(i + 1) % n].y;
 
-			if ((2 * a.y <= yc) == (2 * b.y <= yc))
+			if ((2 * ay <= yc) == (2 * by <= yc))
 				continue;
-			xs[k] = a.x + (int)((yc - 2 * a.y) * (b.x - a.x) /
-					   (2 * (b.y - a.y)));
-			dir[k++] = b.y > a.y ? 1 : -1;
+			xs[k] = ax + (yc - 2 * ay) * (bx - ax) / (2 * (by - ay));
+			dir[k++] = by > ay ? 1 : -1;
 		}
 		if (!wind) {
 			sort(xs, k, sizeof(int), xs_cmp, NULL);
@@ -539,26 +540,68 @@ out:
 	kfree(dir);
 }
 
+/*
+ * A one pixel wide line that leaves the image by far, walked along its longer
+ * side inside the clip rectangle only.  The coordinates are the program's:
+ * stepping through all of them could take the kernel minutes.
+ */
+static void longline(struct dimg *dst, struct pt p0, struct pt p1,
+		     struct dimg *src, struct pt sp, int op)
+{
+	long dx = (long)p1.x - p0.x, dy = (long)p1.y - p0.y, i, lo, hi, o;
+	u64 ax = abs(dx), ay = abs(dy);
+
+	if (ax >= ay) {
+		lo = max_t(long, min(p0.x, p1.x), dst->clipr.min.x);
+		hi = min_t(long, max(p0.x, p1.x), (long)dst->clipr.max.x - 1);
+		for (i = lo; i <= hi; i++) {
+			o = mul_u64_u64_div_u64(abs(i - p0.x), ay, ax);
+			o = p0.y + (dy < 0 ? -o : o);
+			if (o >= dst->clipr.min.y && o < dst->clipr.max.y)
+				span(dst, o, i, i + 1, src, sp, p0, op);
+		}
+	} else {
+		lo = max_t(long, min(p0.y, p1.y), dst->clipr.min.y);
+		hi = min_t(long, max(p0.y, p1.y), (long)dst->clipr.max.y - 1);
+		for (i = lo; i <= hi; i++) {
+			o = mul_u64_u64_div_u64(abs(i - p0.y), ax, ay);
+			o = p0.x + (dx < 0 ? -o : o);
+			if (o >= dst->clipr.min.x && o < dst->clipr.max.x)
+				span(dst, i, o, o + 1, src, sp, p0, op);
+		}
+	}
+}
+
+static inline bool far_away(struct pt p)
+{
+	return p.x < -32768 || p.x > 32767 || p.y < -32768 || p.y > 32767;
+}
+
 static void line(struct dimg *dst, struct pt p0, struct pt p1, int radius,
 		 struct dimg *src, struct pt sp, int op)
 {
-	if (radius <= 0) {
+	if (radius <= 0 && (far_away(p0) || far_away(p1))) {
+		longline(dst, p0, p1, src, sp, op);
+	} else if (radius <= 0) {
 		/* Bresenham, one pixel wide */
 		int dx = abs(p1.x - p0.x), dy = -abs(p1.y - p0.y);
 		int sx = p0.x < p1.x ? 1 : -1, sy = p0.y < p1.y ? 1 : -1;
-		int e = dx + dy;
+		int e = dx + dy, e2;
 		struct pt p = p0;
 
 		for (;;) {
 			span(dst, p.y, p.x, p.x + 1, src, sp, p0, op);
 			if (p.x == p1.x && p.y == p1.y)
 				break;
-			if (2 * e >= dy) { e += dy; p.x += sx; }
-			if (2 * e <= dx) { e += dx; p.y += sy; }
+			/* both tests take the old e: with the new one a line
+			 * of (2,1) stepped past its end and never stopped */
+			e2 = 2 * e;
+			if (e2 >= dy) { e += dy; p.x += sx; }
+			if (e2 <= dx) { e += dx; p.y += sy; }
 		}
 	} else {
 		/* a quadrilateral around the segment, width 1 + 2 * radius */
-		long dx = p1.x - p0.x, dy = p1.y - p0.y;
+		long dx = (long)p1.x - p0.x, dy = (long)p1.y - p0.y;
 		long len = int_sqrt(dx * dx + dy * dy) ?: 1;
 		int w2 = 2 * radius + 1;
 		int ox = -dy * w2 / (2 * len), oy = dx * w2 / (2 * len);
@@ -577,15 +620,18 @@ static void line(struct dimg *dst, struct pt p0, struct pt p1, int radius,
 static void ellipse(struct dimg *dst, struct pt c, int a, int b, int thick,
 		    struct dimg *src, struct pt sp, int op)
 {
-	int y, ao = a, bo = b, ai = 0, bi = 0;
+	long y, ymax, ao = a, bo = b, ai = 0, bi = 0;
 
 	if (thick >= 0) {
-		ao = a + thick;
-		bo = b + thick;
-		ai = a - thick - 1;
-		bi = b - thick - 1;
+		ao = (long)a + thick;
+		bo = (long)b + thick;
+		ai = (long)a - thick - 1;
+		bi = (long)b - thick - 1;
 	}
-	for (y = -bo; y <= bo; y++) {
+	/* only the rows that show: the radius is the program's, any number */
+	y = max(-bo, (long)dst->clipr.min.y - c.y);
+	ymax = min(bo, (long)dst->clipr.max.y - 1 - c.y);
+	for (; y <= ymax; y++) {
 		long wo = bo ? (long)ao * int_sqrt((long)bo * bo - (long)y * y) / bo : ao;
 		long wi = -1;
 
