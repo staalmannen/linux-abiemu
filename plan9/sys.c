@@ -1092,6 +1092,7 @@ static void p9_orphan(struct task_struct *child)
 
 void p9_rfork_child(struct abi_ctx *parent, struct task_struct *child)
 {
+	p9_exitmsg_forget(task_tgid_vnr(child));
 	if (parent->priv[4] & P9_FORK_NOTEG)
 		p9_setpgid_call(task_tgid_vnr(child), 0);
 	if (parent->priv[4] & P9_FORK_NOWAIT)

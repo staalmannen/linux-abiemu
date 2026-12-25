@@ -307,6 +307,42 @@ int main(int argc, char **argv)
 	check(n > 0 && contains((char *)buf, n, ": child failed politely'"),
 	      "await returns the exits() message");
 
+	/* a pid used again: an unwaited exit message is not the new one's */
+	pid = p9sys(SYS(rfork), RFPROC | RFFDG);
+	if (pid == 0) {
+		long g = p9sys(SYS(rfork), RFPROC | RFFDG);
+		char b[16];
+
+		if (g == 0)
+			p9sys(SYS(exits), "stale");
+		p9sys(SYS(sleep), 200L);
+		for (i = 0; i < 12; i++) { b[11 - i] = '0' + g % 10; g /= 10; }
+		write(pfd[0], b, 12);
+		p9sys(SYS(exits), 0);
+	}
+	n = read(pfd[1], buf, 12);
+	p9sys(SYS(await), buf + 16, sizeof(buf) - 17);
+	{
+		long g = 0;
+
+		for (i = 0; i < 12; i++) g = g * 10 + buf[i] - '0';
+		g--;
+		for (i = 0; i < 12; i++) { buf[11 - i] = '0' + g % 10; g /= 10; }
+		fd = p9sys(SYS(open), "/proc/sys/kernel/ns_last_pid", OWRITE);
+		for (i = 0; i < 11 && buf[i] == '0'; i++)
+			;		/* a leading 0 would be octal */
+		write(fd, buf + i, 12 - i);
+		p9sys(SYS(close), (long)fd);
+		for (g = 0, i = 0; i < 12; i++) g = g * 10 + buf[i] - '0';
+		pid = p9sys(SYS(rfork), RFPROC | RFFDG);
+		if (pid == 0)
+			p9sys(SYS(exits), 0);
+		n = p9sys(SYS(await), buf, sizeof(buf) - 1);
+		buf[n > 0 ? n : 0] = 0;
+		check(pid == g + 1 && n > 0 && contains((char *)buf, n, "''"),
+		      "a pid used again has no old exit message");
+	}
+
 	/* exec */
 	pid = p9sys(SYS(rfork), RFPROC | RFFDG);
 	if (pid == 0) {
