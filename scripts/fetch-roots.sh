@@ -29,6 +29,8 @@
 #          bsd386/netbsd, bsd386/openbsd) from the official base sets,
 #          cut to the libraries and a few commands; about 200 MB, from
 #          500 MB of downloads.  Not fetched unless asked for by name.
+# bsdarm64: the same for arm64 (bsdarm64/freebsd, ...), for an arm64
+#          kernel (tests/run-qemu.sh with ARCH=arm64).  By name only.
 set -e
 TOP=$(cd "$(dirname "$0")/.." && pwd)
 DEST=${1:-$TOP/tests/roots}
@@ -203,11 +205,12 @@ if want illumos && [ ! -e "$DEST/illumos/lib/amd64/ld.so.1" ]; then
 	find $T -name '*.so*' -type f -exec chmod 755 {} +
 	rm -rf "$TMP"
 fi
-# bsd386 <name> <url>: the parts of a base set that run its commands
-bsd386() {
-	T=$DEST/bsd386/$1
+# bsdset <set> <name> <url>: the parts of a base set that run its commands
+bsdset() {
+	T=$DEST/$1/$2
 	[ -x "$T/bin/sh" ] && return 0
-	echo "== $1 i386 ($2)"
+	shift
+	echo "== $1 ($2)"
 	TMP=$(mktemp -d)
 	curl -sSfL -o "$TMP/base" "$2"
 	mkdir -p "$T"
@@ -238,11 +241,17 @@ bsd386() {
 	[ -f "$T/etc/passwd" ] || printf 'root:*:0:0::/root:/bin/sh\n' > "$T/etc/passwd"
 }
 if want bsd386; then
-	bsd386 freebsd https://download.freebsd.org/releases/i386/14.5-RELEASE/base.txz
-	bsd386 netbsd https://cdn.netbsd.org/pub/NetBSD/NetBSD-10.2/i386/binary/sets/base.tgz
-	bsd386 openbsd https://cdn.openbsd.org/pub/OpenBSD/7.9/i386/base79.tgz
+	bsdset bsd386 freebsd https://download.freebsd.org/releases/i386/14.5-RELEASE/base.txz
+	bsdset bsd386 netbsd https://cdn.netbsd.org/pub/NetBSD/NetBSD-10.2/i386/binary/sets/base.tgz
+	bsdset bsd386 openbsd https://cdn.openbsd.org/pub/OpenBSD/7.9/i386/base79.tgz
 	# no exec bit in the set; abiemu-chroot also does this
 	chmod a+x "$DEST/bsd386/openbsd/usr/libexec/ld.so" 2>/dev/null || true
+fi
+if want bsdarm64; then
+	bsdset bsdarm64 freebsd https://download.freebsd.org/releases/arm64/aarch64/14.5-RELEASE/base.txz
+	bsdset bsdarm64 netbsd https://cdn.netbsd.org/pub/NetBSD/NetBSD-10.2/evbarm-aarch64/binary/sets/base.tar.xz
+	bsdset bsdarm64 openbsd https://cdn.openbsd.org/pub/OpenBSD/7.9/arm64/base79.tgz
+	chmod a+x "$DEST/bsdarm64/openbsd/usr/libexec/ld.so" 2>/dev/null || true
 fi
 if want omnios && [ ! -x "$DEST/omnios/usr/bin/ksh93" ]; then
 	echo "== omnios (IPS packages)"

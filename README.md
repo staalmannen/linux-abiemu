@@ -56,7 +56,8 @@ left unfinished: notes, `await` messages, name spaces, 9P mounts, a working
 
 You need the headers of the kernel you want to run (`linux-headers-$(uname -r)`
 on Debian/Ubuntu). The kernel needs `CONFIG_HAVE_SYSCALL_TRACEPOINTS`
-(every distribution kernel has it). Only x86_64 is supported for now.
+(every distribution kernel has it). x86_64 runs every personality; arm64
+runs FreeBSD, NetBSD and OpenBSD (see [Architectures](#architectures)).
 
 ```
 make                        # against the running kernel
@@ -65,10 +66,18 @@ make KDIR=/path/to/linux    # or a kernel build tree
 sudo make modules_install
 ```
 
+To build for another architecture next to a native build, in a separate
+directory (the target's kernel build tree, and a cross compiler):
+
+```
+scripts/cross-build.sh build-arm64 /path/to/arm64/linux-headers arm64 aarch64-linux-gnu-
+```
+
 ### DKMS and Arch Linux
 
 `dkms.conf` lets DKMS rebuild the modules for every installed kernel and
-after each kernel upgrade (x86-64, Linux 6.12 or later).
+after each kernel upgrade (x86-64 and arm64, Linux 6.12 or later; on
+arm64 without the illumos and Plan 9 modules).
 `packaging/arch/PKGBUILD` is a `-git` package for the AUR that
 installs the sources to `/usr/src/linux-abiemu-<version>` for DKMS,
 `abiemu-chroot` to `/usr/bin`, and the root-fetching scripts to
@@ -295,6 +304,28 @@ Each suite boots the kernel in QEMU with a busybox initramfs:
   in it, and starting a program under a breakpoint at `main` and
   single-stepping.
 
+arm64 is tested separately, in `qemu-system-aarch64` (not part of
+`make test`). `make run-arm64` runs the shared workload in chroots of
+the arm64 FreeBSD, NetBSD and OpenBSD base sets
+(`fetch-roots.sh tests/roots bsdarm64`), and the pthreads, kqueue and
+process-shared tests built for arm64 against their libraries. It needs
+an arm64 kernel image with its modules, a static arm64 busybox, and the
+modules from `scripts/cross-build.sh`:
+
+```
+scripts/cross-build.sh build-arm64 /path/to/arm64/linux-headers
+make -C tests run-arm64 KVER=6.17.0-42-generic KERNEL=/path/to/arm64/vmlinuz \
+	KMODDIR=/path/to/arm64/lib/modules/6.17.0-42-generic \
+	BUSYBOX=/path/to/arm64/busybox MODTOP=$PWD/build-arm64
+```
+
+On Debian or Ubuntu, `dpkg --add-architecture arm64` gives the arm64
+`linux-image`, `linux-modules`, `linux-headers` and `busybox-static`
+packages; `gcc-aarch64-linux-gnu` and `qemu-system-arm` do the rest.
+The arm64 headers package has arm64 helper programs, so copy
+`scripts/basic/fixdep`, `scripts/mod/modpost` and the other programs in
+`scripts/` from the same kernel's x86 headers over them first.
+
 ## Status and limitations
 
 Working (tested):
@@ -444,6 +475,19 @@ Working (tested):
   7.9 (`make run-bsd386`): their shells, `ls`, `cp`, `find`, `awk`,
   `sort`, `tail -F` and the rest of the shared workload, dynamically
   linked.
+* BSD arm64 programs (FreeBSD, NetBSD, OpenBSD) on an arm64 kernel: each
+  system's way of passing the call number (`x8`, the `svc` immediate on
+  NetBSD, the indirect `syscall`/`__syscall`), results with PSTATE.C,
+  program start-up (`x0`/`x2` per system), signal handlers with each
+  system's arm64 `ucontext`/`sigcontext`, threads with the thread
+  pointer in TPIDR_EL0, and the old Linux calls that arm64 lacks
+  (`core/legacy.c`). Unaligned `mmap` file offsets, which OpenBSD's
+  `ld.so` uses, work on every architecture. Tested with the real arm64
+  userlands of FreeBSD 14.5, NetBSD 10.2 and OpenBSD 7.9 (`make
+  run-arm64`). Not done yet on arm64: the FP/SIMD registers in signal
+  contexts (they stay in the Linux frame, so handlers preserve them but
+  cannot see or change them) and `rawsys`, whose programs are x86
+  assembly.
 * OpenBSD's dynamic linker: `mquery` to find room for a library, maps
   with `__MAP_NOREPLACE`, the executable's base in `AT_BASE` for a
   static PIE, and binaries marked `ELFOSABI_OPENBSD`.
@@ -497,16 +541,21 @@ Not done yet (roughly in order of importance):
 
 ## Architectures
 
-Everything so far runs on x86-64, with 32-bit x86 programs of illumos,
-Plan 9 and the BSDs on the same kernel. The plan for other architectures, in
-this order:
+Everything runs on x86-64, with 32-bit x86 programs of illumos, Plan 9
+and the BSDs on the same kernel. FreeBSD, NetBSD and OpenBSD also run on
+arm64. The plan for other architectures, in this order:
 
 1. **386** (32-bit x86 on an x86-64 kernel): illumos, Plan 9 and the
-   BSDs done (the BSDs tested with `rawsys` only so far).
-2. **arm64**: FreeBSD, NetBSD and OpenBSD have arm64 releases, and
-   9front's `7c`/`7l` build arm64 Plan 9 programs inside the amd64 9front
-   chroot (kencc is a cross compiler). illumos has an unofficial arm64
-   port only.
+   BSDs done, each with its real i386 userland.
+2. **arm64**: FreeBSD 14.5, NetBSD 10.2 and OpenBSD 7.9 done. Their real
+   arm64 userlands pass the shared workload (shell, pipes, files,
+   signals, `tail -F` through kqueue, ...), and pthreads, kqueue and
+   process-shared tests linked against their own arm64 libraries pass
+   too (`make run-arm64`). Still to do: Plan 9 (9front's `7c`/`7l`
+   build arm64 Plan 9 programs inside the amd64 9front chroot, since
+   kencc is a cross compiler) and illumos (an unofficial arm64 port
+   only). The `illumos`, `plan9`, `p9net` and `p9draw` modules are only
+   built on x86 for now.
 3. **arm** (32-bit): on an arm kernel, or on arm64 where the CPU still
    runs AArch32 code (`5c`/`5l` for Plan 9).
 4. **mips64**, then **mips** (9front has `vc`/`vl` for 32-bit mips, and
@@ -524,17 +573,25 @@ this order:
 7. **risc-v** (FreeBSD, NetBSD and OpenBSD have riscv64 releases; 9front
    has no risc-v compiler).
 
-What a port needs:
+What a port needs (arm64 shows how):
 * The system call interception (tracepoints on `sys_enter`/`sys_exit`)
   works on every architecture that has them, which includes all of the
-  above. The core reads and sets x86 registers directly in a few places
-  (`core/syscall.c`, `core/signal.c`); these move to the generic
-  `asm/syscall.h` helpers or to small per-architecture headers.
-* How a foreign call reaches the kernel differs: FreeBSD and NetBSD on
-  arm64 use `svc #0` with the number in `x8`, as Linux does; Plan 9 puts
-  the number in `R0` and the arguments on the stack; Solaris on sparc
-  uses trap numbers that Linux no longer routes to its system calls, so
-  they must be rewritten as `INT $64` is for Plan 9 386.
+  above. The core's register accesses go through
+  `include/abiemu/arch.h`: the call number, skipping a call, the stack
+  and program counters, the result, the saved argument registers and
+  the trampoline code for signal returns.
+* Newer architectures lack the old Linux calls that personalities map
+  to (`fork`, `dup2`, `rename`, `select`, `poll`, ... on arm64).
+  `core/legacy.c` turns those into the `*at`, `clone`, `dup3`,
+  `pselect6` and `ppoll` calls, so the personalities stay as they are.
+* How a foreign call reaches the kernel differs. On arm64, FreeBSD and
+  OpenBSD put the number in `x8`, as Linux does, but NetBSD uses the
+  `svc` instruction's immediate (`svc #n`), which the decoder reads back
+  from the instruction. Errors are flagged with PSTATE.C, as with the
+  carry flag on x86. Plan 9 puts the number in `R0` and the arguments
+  on the stack; Solaris on sparc uses trap numbers that Linux no longer
+  routes to its system calls, so they must be rewritten as `INT $64` is
+  for Plan 9 386.
 * Each personality's signal frames, `ucontext` and register files
   (illumos `/proc`, Plan 9's `Ureg`, `/proc/N/regs`) are per
   architecture; most of the 13 000 lines of the illumos module and the
@@ -542,9 +599,9 @@ What a port needs:
 * Loaders: the ELF brand of each system on that architecture, and the
   Plan 9 a.out magic and layout of each (`a.out.h`; the 64-bit ones have
   `HDR_MAGIC` and a 64-bit entry after the header, as amd64 does).
-* Tests: the suite runs in `qemu-system-x86_64`; other architectures use
-  QEMU's system emulation for that architecture with a distribution
-  kernel, and the foreign roots of that architecture.
+* Tests: `tests/run-qemu.sh` boots `qemu-system-x86_64`, or with
+  `ARCH=arm64` `qemu-system-aarch64 -M virt`, using a distribution kernel
+  and the foreign roots of that architecture.
 
 ## History and references
 

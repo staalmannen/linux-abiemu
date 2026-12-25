@@ -82,7 +82,11 @@ static long freebsd_sys_thr_new(struct abi_ctx *ctx)
 	    (p.parent_tid && put_user(0L, (long __user *)p.parent_tid)))
 		return -EFAULT;
 	/* entered as if called: (sp + 8) is 16 byte aligned */
+#ifdef ABI_ARCH_ARM64
+	sp = (p.stack_base + p.stack_size) & ~15UL;	/* lr, not the stack */
+#else
 	sp = ((p.stack_base + p.stack_size) & ~15UL) - 8;
+#endif
 	return abi_bsd_clone_thread(ctx, p.start_func, p.arg, sp, p.tls_base,
 				    p.parent_tid, p.child_tid, false);
 }

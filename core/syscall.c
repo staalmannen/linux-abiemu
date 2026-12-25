@@ -27,7 +27,9 @@
 #include <linux/signal.h>
 #include <linux/uaccess.h>
 #include <linux/errno.h>
+#ifdef CONFIG_X86_64
 #include <asm/unistd_32_ia32.h>
+#endif
 
 #include <abiemu/abiemu.h>
 #include "core.h"
@@ -47,6 +49,46 @@ static void abi_trace_call(struct abi_ctx *ctx, long ret, const char *how)
 		ent ? ent->name : "?", ctx->nr, buf, ret, how);
 }
 
+#ifdef ABI_ARCH_ARM64
+static void abi_save_regs(struct abi_ctx *ctx, struct pt_regs *regs)
+{
+	ctx->sv_nr = regs->syscallno;
+	memcpy(ctx->sv_x, regs->regs, sizeof(ctx->sv_x));
+	ctx->sv_x[0] = regs->orig_x0;	/* x0 may already be -ENOSYS */
+}
+
+static void abi_restore_regs(struct abi_ctx *ctx, struct pt_regs *regs)
+{
+	memcpy(regs->regs, ctx->sv_x, sizeof(ctx->sv_x));
+}
+
+long abi_native(struct abi_ctx *ctx, int nr, unsigned long a0,
+		unsigned long a1, unsigned long a2, unsigned long a3,
+		unsigned long a4, unsigned long a5)
+{
+	struct pt_regs *regs = ctx->regs;
+	unsigned long a[6] = { a0, a1, a2, a3, a4, a5 };
+	int i;
+
+	/* the calls arm64 has only in their newer form */
+	if (nr >= ABI_NR_LEGACY) {
+		long ret = abi_native_legacy(ctx, &nr, a);
+
+		if (ret)
+			return ret;
+	}
+	/* (flags, sp, ptid, ctid, tls) as on x86-64; arm64's has tls first */
+	if (nr == __NR_clone)
+		swap(a[3], a[4]);
+	regs->syscallno = nr;
+	regs->orig_x0 = a[0];
+	for (i = 0; i < 6; i++)
+		regs->regs[i] = a[i];
+	ctx->state = ABI_ST_NATIVE;
+	return 0;
+}
+EXPORT_SYMBOL_GPL(abi_native);
+#else
 static void abi_save_regs(struct abi_ctx *ctx, struct pt_regs *regs)
 {
 	ctx->sv_nr = regs->orig_ax;
@@ -168,10 +210,12 @@ long abi_native(struct abi_ctx *ctx, int nr, unsigned long a0,
 	return 0;
 }
 EXPORT_SYMBOL_GPL(abi_native);
+#endif /* ABI_ARCH_ARM64 */
 
 void __user *abi_gap(struct abi_ctx *ctx, size_t size)
 {
-	unsigned long base = ctx->gap ? ctx->gap : ctx->regs->sp - 128;
+	unsigned long base = ctx->gap ? ctx->gap :
+			     abi_regs_sp(ctx->regs) - ABI_REDZONE;
 
 	base = (base - size) & ~15UL;
 	ctx->gap = base;
@@ -208,11 +252,24 @@ static void abi_finish(struct abi_ctx *ctx, long ret, const char *how)
 
 	ctx->state = ABI_ST_IDLE;
 	/* Keep the kernel's own restart logic out of this. */
-	regs->orig_ax = -1;
+	abi_regs_skip(regs);
 	if (!(ctx->flags & ABI_F_NORESULT))
 		ctx->pers->set_result(ctx, ret);
 	if (abi_trace >= ABI_TRACE_CALLS)
 		abi_trace_call(ctx, ret, how);
+}
+
+/*
+ * Back up onto the system call instruction, which runs again with the
+ * registers it had (abi_restore_regs() has put back the arguments).
+ */
+static void abi_back_up(struct abi_ctx *ctx, struct pt_regs *regs)
+{
+#ifdef ABI_ARCH_X86_64
+	regs->ax = ctx->sv_nr;		/* the number register held the result */
+#endif
+	abi_regs_skip(regs);
+	abi_regs_set_pc(regs, abi_regs_pc(regs) - ABI_SC_INSN_LEN);
 }
 
 void abi_sys_enter(void *data, struct pt_regs *regs, long id)
@@ -229,8 +286,8 @@ void abi_sys_enter(void *data, struct pt_regs *regs, long id)
 
 	t = abi_task_current(true);
 	if (!t) {
-		regs->orig_ax = -1;
-		regs->ax = -ENOMEM;
+		abi_regs_skip(regs);
+		abi_regs_set_ret(regs, -ENOMEM);
 		return;
 	}
 	p = abi_task_bind(t, per);
@@ -242,14 +299,19 @@ void abi_sys_enter(void *data, struct pt_regs *regs, long id)
 	ctx->pers = p;
 	ctx->ent = NULL;
 	ctx->post = NULL;
+	ctx->lpost = NULL;
 	ctx->flags = 0;
 	ctx->gap = 0;
 	ctx->state = ABI_ST_EMUL;
 	abi_save_regs(ctx, regs);
 
 	/* calls made by our signal trampoline, see signal.c */
-	if (unlikely(regs->ip - 2 - ABI_TRAMP_ADDR < 28)) {
-		ctx->nr = (regs->ip - 2 - ABI_TRAMP_ADDR) & 15;	/* 32-bit: +16 */
+	if (unlikely(abi_regs_pc(regs) - ABI_SC_INSN_LEN - ABI_TRAMP_ADDR <
+		     ABI_TRAMP_END)) {
+		ctx->nr = abi_regs_pc(regs) - ABI_SC_INSN_LEN - ABI_TRAMP_ADDR;
+#ifdef ABI_ARCH_X86_64
+		ctx->nr &= 15;		/* 32-bit: +16 */
+#endif
 		memset(ctx->args, 0, sizeof(ctx->args));
 		ret = abi_sig_trap(ctx);
 		if (ctx->state == ABI_ST_NATIVE)
@@ -395,9 +457,7 @@ void abi_sys_exit(void *data, struct pt_regs *regs, long ret)
 		    abi_should_restart(ret)) {
 			/* Back up onto the syscall instruction. */
 			ctx->state = ABI_ST_IDLE;
-			regs->ax = ctx->sv_nr;
-			regs->orig_ax = -1;
-			regs->ip -= 2;
+			abi_back_up(ctx, regs);
 			if (abi_trace >= ABI_TRACE_CALLS)
 				abi_trace_call(ctx, ret, " (restart)");
 			return;
@@ -406,14 +466,14 @@ void abi_sys_exit(void *data, struct pt_regs *regs, long ret)
 		break;
 	}
 
+	if (ctx->lpost)
+		ret = ctx->lpost(ctx, ret);
 	if (ctx->post)
 		ret = ctx->post(ctx, ret);
 	if (ctx->flags & ABI_F_REDO) {
 		/* the handler has more native work to do: enter it again */
 		ctx->state = ABI_ST_IDLE;
-		regs->ax = ctx->sv_nr;
-		regs->orig_ax = -1;
-		regs->ip -= 2;
+		abi_back_up(ctx, regs);
 		return;
 	}
 	abi_finish(ctx, ret, " (native)");
@@ -440,8 +500,14 @@ void abi_tp_fork(void *data, struct task_struct *parent,
 		return;
 
 	regs = task_pt_regs(child);
-	abi_restore_regs(&t->ctx, regs);
-	regs->orig_ax = -1;
+	{
+		/* the child's result, which copy_thread() has set */
+		unsigned long ret = abi_regs_ret(regs);
+
+		abi_restore_regs(&t->ctx, regs);
+		abi_regs_set_ret(regs, ret);
+	}
+	abi_regs_skip(regs);
 	if (t->pers->fork_child)
 		t->pers->fork_child(&t->ctx, regs);
 	if (t->pers->fork_task)

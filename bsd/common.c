@@ -15,7 +15,9 @@
 #include <linux/resource.h>
 #include <uapi/linux/wait.h>
 #include <asm/unistd.h>
+#ifdef CONFIG_X86_64
 #include <asm/processor-flags.h>
+#endif
 
 #include <abiemu/bsd.h>
 
@@ -26,6 +28,28 @@
  */
 int abi_bsd_decode(struct abi_ctx *ctx)
 {
+#ifdef ABI_ARCH_ARM64
+	u32 insn;
+
+	abi_decode_arm64(ctx, 8);
+	switch (abi_bsd_ops(ctx)->a64_conv) {
+	case BSD_A64_SVC_IMM:
+		if (get_user(insn, (u32 __user *)(ctx->regs->pc - 4)))
+			return -EFAULT;
+		ctx->nr = (insn >> 5) & 0xffff;
+		if (ctx->nr == 0 || ctx->nr == 198)
+			ctx->nr = ctx->sv_x[17];
+		break;
+	case BSD_A64_X8_INDIRECT:
+		if (ctx->nr == 0 || ctx->nr == 198) {
+			ctx->nr = ctx->args[0];
+			memmove(&ctx->args[0], &ctx->args[1], 7 * sizeof(long));
+			ctx->args[7] = 0;
+		}
+		break;
+	}
+	return 0;
+#else
 	if (abi_user32(ctx->regs))
 		return abi_bsd_decode32(ctx);
 	abi_decode_sysv(ctx);
@@ -40,6 +64,7 @@ int abi_bsd_decode(struct abi_ctx *ctx)
 		ctx->args[5] = a6;
 	}
 	return 0;
+#endif
 }
 EXPORT_SYMBOL_GPL(abi_bsd_decode);
 
@@ -48,6 +73,19 @@ void abi_bsd_set_result(struct abi_ctx *ctx, long ret)
 {
 	struct pt_regs *regs = ctx->regs;
 
+#ifdef ABI_ARCH_ARM64
+	if (abi_is_error(ret)) {
+		int err = abi_errno(ctx->pers, ret);
+
+		if (err == -ret && err >= 35)
+			err = EIO;
+		regs->regs[0] = err;
+		regs->pstate |= ABI_PSR_C;
+	} else {
+		regs->regs[0] = ret;
+		regs->pstate &= ~ABI_PSR_C;
+	}
+#else
 	if (abi_is_error(ret)) {
 		int err = abi_errno(ctx->pers, ret);
 
@@ -68,12 +106,24 @@ void abi_bsd_set_result(struct abi_ctx *ctx, long ret)
 	}
 	/* lets the kernel return with sysret instead of iret */
 	regs->r11 = regs->flags;
+#endif
 }
 EXPORT_SYMBOL_GPL(abi_bsd_set_result);
 
 /* In the child fork() returns 0 in %rax and 1 in %rdx. */
 void abi_bsd_fork_child(struct abi_ctx *parent, struct pt_regs *child)
 {
+#ifdef ABI_ARCH_ARM64
+	/* x0 0 and x1 1, as in NetBSD's libc fork() */
+	child->regs[0] = 0;
+	child->regs[1] = 1;
+	child->pstate &= ~ABI_PSR_C;
+	if (parent->flags & BSD_F_THREAD) {
+		child->pc = parent->priv[3];
+		child->regs[0] = parent->priv[4];
+		child->regs[1] = 0;
+	}
+#else
 	child->ax = 0;
 	child->dx = 1;
 	child->flags &= ~X86_EFLAGS_CF;
@@ -83,14 +133,17 @@ void abi_bsd_fork_child(struct abi_ctx *parent, struct pt_regs *child)
 		child->di = parent->priv[4];
 		child->dx = 0;
 	}
+#endif
 }
 EXPORT_SYMBOL_GPL(abi_bsd_fork_child);
 
 /* a new 32-bit thread: its TLS descriptor, before it first runs */
 void abi_bsd_fork_task(struct abi_ctx *parent, struct task_struct *child)
 {
+#ifdef ABI_ARCH_X86_64
 	if (parent->flags & BSD_F_GS)
 		abi32_set_task_gs(child, parent->priv[5]);
+#endif
 }
 EXPORT_SYMBOL_GPL(abi_bsd_fork_task);
 
@@ -476,10 +529,26 @@ long abi_bsd_mmap(unsigned long addr, unsigned long len, int prot,
 		  unsigned long align)
 {
 	struct file *file = NULL;
-	unsigned long ret;
+	unsigned long ret, pageoff = 0;
 
 	if (!len)
 		return -EINVAL;
+	/*
+	 * The BSDs take a file offset that is not page aligned: they map
+	 * from the page holding it and return a pointer into that page
+	 * (OpenBSD's ld.so maps its symbol tables like this).  A fixed
+	 * address must then have the same page offset.
+	 */
+	if (!(lflags & MAP_ANONYMOUS) && offset_in_page(off)) {
+		pageoff = offset_in_page(off);
+		if (lflags & (MAP_FIXED | MAP_FIXED_NOREPLACE)) {
+			if (offset_in_page(addr) != pageoff)
+				return -EINVAL;
+			addr -= pageoff;
+		}
+		off -= pageoff;
+		len += pageoff;
+	}
 	if (!(lflags & MAP_ANONYMOUS)) {
 		file = fget(fd);
 		if (!file)
@@ -512,9 +581,24 @@ long abi_bsd_mmap(unsigned long addr, unsigned long len, int prot,
 out:
 	if (file)
 		fput(file);
+	if (pageoff && !IS_ERR_VALUE(ret))
+		ret += pageoff;
 	return ret;
 }
 EXPORT_SYMBOL_GPL(abi_bsd_mmap);
+
+/*
+ * munmap(addr, len): like mmap, the BSDs round an address inside a page
+ * down to the page (OpenBSD's ld.so unmaps what an unaligned mmap gave).
+ */
+long abi_bsd_sys_munmap(struct abi_ctx *ctx)
+{
+	unsigned long addr = ctx->args[0], pageoff = offset_in_page(addr);
+
+	return abi_native2(ctx, __NR_munmap, addr - pageoff,
+			   ctx->args[1] + pageoff);
+}
+EXPORT_SYMBOL_GPL(abi_bsd_sys_munmap);
 
 static int __init abi_bsd_init(void)
 {

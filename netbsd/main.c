@@ -68,6 +68,7 @@ static const struct abi_bsd_ops netbsd_bsd_ops = {
 	.sock_nonblock	= 0x20000000,
 	.msg_nosignal	= 0x400,
 	.f_dupfd_cloexec = 12,
+	.a64_conv	= BSD_A64_SVC_IMM,	/* svc #number; 0/198 take it from x17 */
 };
 
 #define NT_NETBSD_IDENT	1
@@ -149,9 +150,11 @@ static void netbsd_exec_setup(struct pt_regs *regs)
 		if (IS_ERR_VALUE(page) ||
 		    copy_to_user((void __user *)page, ps32, sizeof(ps32)))
 			return;
+#ifdef ABI_ARCH_X86_64
 		regs->bx = page;
 		regs->cx = 0;
 		regs->dx = 0;
+#endif
 		return;
 	}
 	if (get_user(argc, (long __user *)sp))
@@ -167,8 +170,15 @@ static void netbsd_exec_setup(struct pt_regs *regs)
 	if (IS_ERR_VALUE(page) ||
 	    copy_to_user((void __user *)page, &ps, sizeof(ps)))
 		return;
+#ifdef ABI_ARCH_ARM64
+	/* __start(cleanup, obj, ps_strings) */
+	regs->regs[0] = 0;
+	regs->regs[1] = 0;
+	regs->regs[2] = page;
+#else
 	regs->bx = page;
 	regs->dx = 0;		/* no cleanup function */
+#endif
 }
 
 static struct abi_personality netbsd_personality = {

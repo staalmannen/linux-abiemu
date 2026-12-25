@@ -15,7 +15,9 @@
 #include <linux/statfs.h>
 #include <linux/slab.h>
 #include <asm/unistd.h>
+#ifdef CONFIG_X86_64
 #include <asm/prctl.h>
+#endif
 
 #include "netbsd.h"
 
@@ -487,6 +489,7 @@ static long netbsd_sys_lwp_setprivate(struct abi_ctx *ctx)
 	return abi_bsd_set_tls(ctx, ctx->args[0]);
 }
 
+#ifdef ABI_ARCH_X86_64
 static long netbsd_lwp_getprivate_post(struct abi_ctx *ctx, long ret)
 {
 	unsigned long v;
@@ -496,18 +499,24 @@ static long netbsd_lwp_getprivate_post(struct abi_ctx *ctx, long ret)
 	return get_user(v, (unsigned long __user *)ctx->priv[0]) ? -EFAULT : v;
 }
 
+#endif
+
 static long netbsd_sys_lwp_getprivate(struct abi_ctx *ctx)
 {
-	void __user *g = abi_gap(ctx, sizeof(long));
 	unsigned long base;
 
-	if (abi_user32(ctx->regs)) {
-		abi_bsd_get_tls(ctx, &base);
-		return (u32)base;
+#ifdef ABI_ARCH_X86_64
+	if (!abi_user32(ctx->regs)) {
+		void __user *g = abi_gap(ctx, sizeof(long));
+
+		ctx->priv[0] = (unsigned long)g;
+		ctx->post = netbsd_lwp_getprivate_post;
+		return abi_native2(ctx, __NR_arch_prctl, ARCH_GET_FS,
+				   (unsigned long)g);
 	}
-	ctx->priv[0] = (unsigned long)g;
-	ctx->post = netbsd_lwp_getprivate_post;
-	return abi_native2(ctx, __NR_arch_prctl, ARCH_GET_FS, (unsigned long)g);
+#endif
+	abi_bsd_get_tls(ctx, &base);	/* %gs base, TPIDR_EL0 */
+	return abi_user32(ctx->regs) ? (u32)base : base;
 }
 
 /* _lwp_kill(lwpid_t lwp, int sig) */
@@ -523,6 +532,7 @@ static long netbsd_sys_lwp_kill(struct abi_ctx *ctx)
 /* sysarch(int op, void *parms): X86_64_GET_FSBASE 14, SET_FSBASE 15 */
 static long netbsd_sys_sysarch(struct abi_ctx *ctx)
 {
+#ifdef ABI_ARCH_X86_64
 	unsigned long base;
 
 	switch ((int)ctx->args[0]) {
@@ -533,6 +543,7 @@ static long netbsd_sys_sysarch(struct abi_ctx *ctx)
 	case 14:
 		return abi_native2(ctx, __NR_arch_prctl, ARCH_GET_FS, ctx->args[1]);
 	}
+#endif
 	return -EINVAL;
 }
 
@@ -785,7 +796,7 @@ const struct abi_sysent netbsd_sysent[] = {
 
 	/* memory */
 	S(mmap)		= ABI_EMUL("mmap", 7, netbsd_sys_mmap),
-	S(munmap)	= ABI_PASS("munmap", 2, __NR_munmap),
+	S(munmap)	= ABI_EMUL("munmap", 2, abi_bsd_sys_munmap),
 	S(mprotect)	= ABI_PASS("mprotect", 3, __NR_mprotect),
 	S(madvise)	= ABI_EMUL("madvise", 3, bsd_sys_madvise),
 	S(__msync13)	= ABI_EMUL("msync", 3, netbsd_sys_msync),

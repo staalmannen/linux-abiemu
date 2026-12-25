@@ -1,8 +1,9 @@
 # Runs inside the QEMU guest: the cross-linked programs in their roots
 cd /mod; insmod abiemu.ko trace=1; insmod abi_bsd.ko
-insmod abi_freebsd.ko; insmod abi_netbsd.ko; insmod abi_illumos.ko
+insmod abi_freebsd.ko; insmod abi_netbsd.ko; insmod abi_openbsd.ko
+insmod abi_illumos.ko 2>/dev/null	# (x86 only)
 ip link set lo up 2>/dev/null || ifconfig lo 127.0.0.1 up 2>/dev/null
-for os in freebsd netbsd illumos omnios; do
+for os in freebsd netbsd openbsd illumos omnios; do
 	R=/roots/$os
 	mounted=
 	for prog in pthreads pthreads32 sockets sockets32 kqueue pshared robust doors doors32 procfs procctl; do

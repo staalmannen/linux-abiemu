@@ -122,6 +122,193 @@ long netbsd_sys_sigpending(struct abi_ctx *ctx)
 /*
  * Signal frames
  */
+struct netbsd_siginfo {
+	int	nsi_signo, nsi_code, nsi_errno, nsi_pad;
+	union {
+		struct { s32 pid; u32 uid; u64 value; } rt;
+		struct { s32 pid; u32 uid; int status; u64 utime, stime; } child;
+		struct { u64 addr; int trap; } fault;
+		u8 pad[112];
+	};
+};
+
+#define NETBSD_UC_SIGMASK	0x01
+#define NETBSD_UC_STACK		0x02
+#define NETBSD_UC_CPU		0x04
+#define NETBSD_SI_USER		0
+#define NETBSD_SI_QUEUE		(-1)
+#define NETBSD_SS_ONSTACK	1
+
+static void netbsd_fill_siginfo(struct netbsd_siginfo *si, int lsig,
+				const kernel_siginfo_t *info, int trapno)
+{
+	si->nsi_signo = abi_bsd_sig_from_linux(lsig);
+	si->nsi_errno = info->si_errno;
+	si->nsi_code = info->si_code == SI_QUEUE ? NETBSD_SI_QUEUE :
+		       info->si_code <= 0 ? NETBSD_SI_USER : info->si_code;
+	switch (lsig) {
+	case SIGSEGV: case SIGBUS: case SIGILL: case SIGFPE: case SIGTRAP:
+		si->fault.addr = (unsigned long)info->si_addr;
+		si->fault.trap = trapno;
+		break;
+	case SIGCHLD:
+		si->child.pid = info->si_pid;
+		si->child.uid = info->si_uid;
+		si->child.status = info->si_code == CLD_EXITED ?
+			info->si_status : abi_bsd_sig_from_linux(info->si_status);
+		break;
+	default:
+		si->rt.pid = info->si_pid;
+		si->rt.uid = info->si_uid;
+		si->rt.value = (unsigned long)info->si_ptr;
+	}
+}
+
+#ifdef ABI_ARCH_ARM64
+/*
+ * arm64 frames: NetBSD pushes the siginfo, then the ucontext above it,
+ * and enters the handler with x0 the signal, x1 the siginfo, x2 (and
+ * x28) the ucontext and lr at the trampoline (ours, not libc's: theirs
+ * calls setcontext on x28, which would work too).  The FP/SIMD
+ * registers stay in the Linux frame (no _UC_FPU).
+ */
+#define NETBSD_NGREG	35	/* x0-x30, sp, pc, spsr, tpidr */
+#define NB_SP		31
+#define NB_PC		32
+#define NB_SPSR		33
+#define NB_TPIDR	34
+
+struct netbsd_ucontext {
+	u32	uc_flags;
+	u32	pad0;
+	u64	uc_link;
+	u32	uc_sigmask[4];
+	u64	ss_sp;
+	u64	ss_size;
+	s32	ss_flags;
+	u32	pad1;
+	struct {
+		u64	gregs[NETBSD_NGREG];
+		u8	qregs[32][16] __aligned(16);
+		u32	fpcr, fpsr;
+		u64	spare[8];
+	} __aligned(16);
+};
+
+struct netbsd_sigframe {
+	struct netbsd_siginfo	si;
+	struct netbsd_ucontext	uc;
+	u64			magic;
+	u64			lframe;
+};
+
+#define NETBSD_FRAME_MAGIC	0x6162696e65746273ULL
+
+int netbsd_sig_deliver(struct abi_ctx *ctx, int lsig, unsigned long handler,
+		       unsigned long lframe)
+{
+	struct pt_regs *regs = ctx->regs;
+	struct abi_linux_sigframe *lf;
+	struct netbsd_sigframe *f;
+	struct sigcontext *sc;
+	unsigned long sp;
+	int err = -EFAULT;
+
+	lf = kmalloc(sizeof(*lf), GFP_KERNEL);
+	f = kzalloc(sizeof(*f), GFP_KERNEL);
+	if (!lf || !f) {
+		err = -ENOMEM;
+		goto out;
+	}
+	if (copy_from_user(lf, (void __user *)lframe, sizeof(*lf)))
+		goto out;
+	sc = &lf->uc.uc_mcontext;
+	f->magic = NETBSD_FRAME_MAGIC;
+	f->lframe = lframe;
+	f->uc.uc_flags = NETBSD_UC_SIGMASK | NETBSD_UC_STACK | NETBSD_UC_CPU;
+	abi_bsd_sigset_from_linux(lf->uc.uc_sigmask.sig[0], f->uc.uc_sigmask);
+	f->uc.ss_sp = (unsigned long)lf->uc.uc_stack.ss_sp;
+	f->uc.ss_size = lf->uc.uc_stack.ss_size;
+	f->uc.ss_flags = (lf->uc.uc_stack.ss_flags & SS_ONSTACK) ?
+			 NETBSD_SS_ONSTACK : 0;
+	memcpy(f->uc.gregs, sc->regs, 31 * 8);
+	f->uc.gregs[NB_SP] = sc->sp;
+	f->uc.gregs[NB_PC] = sc->pc;
+	f->uc.gregs[NB_SPSR] = sc->pstate;
+	f->uc.gregs[NB_TPIDR] = current->thread.uw.tp_value;
+	netbsd_fill_siginfo(&f->si, lsig, (kernel_siginfo_t *)&lf->info, 0);
+
+	sp = (lframe - sizeof(*f)) & ~15UL;
+	if (copy_to_user((void __user *)sp, f, sizeof(*f)))
+		goto out;
+	regs->sp = sp;
+	regs->pc = handler;
+	regs->regs[0] = f->si.nsi_signo;
+	regs->regs[1] = sp + offsetof(struct netbsd_sigframe, si);
+	regs->regs[2] = sp + offsetof(struct netbsd_sigframe, uc);
+	regs->regs[28] = regs->regs[2];
+	regs->regs[30] = ABI_TRAMP_RETURN;
+	err = 0;
+out:
+	kfree(lf);
+	kfree(f);
+	return err;
+}
+
+static long netbsd_sigreturn_frame(struct abi_ctx *ctx, unsigned long uc)
+{
+	unsigned long base = uc - offsetof(struct netbsd_sigframe, uc);
+	struct netbsd_sigframe *f;
+	struct ucontext __user *luc;
+	struct sigcontext *sc;
+	long ret = -ENOMEM;
+
+	f = kmalloc(sizeof(*f), GFP_KERNEL);
+	sc = kmalloc(sizeof(*sc), GFP_KERNEL);
+	if (!f || !sc)
+		goto out;
+	ret = -EFAULT;
+	if (copy_from_user(f, (void __user *)base, sizeof(*f)))
+		goto out;
+	ret = -EINVAL;
+	if (f->magic != NETBSD_FRAME_MAGIC)
+		goto out;
+	luc = (void __user *)(f->lframe +
+			      offsetof(struct abi_linux_sigframe, uc));
+	ret = -EFAULT;
+	if (copy_from_user(sc, &luc->uc_mcontext,
+			   offsetof(struct sigcontext, __reserved)))
+		goto out;
+	memcpy(sc->regs, f->uc.gregs, 31 * 8);
+	sc->sp = f->uc.gregs[NB_SP];
+	sc->pc = f->uc.gregs[NB_PC];
+	sc->pstate = f->uc.gregs[NB_SPSR];	/* checked by rt_sigreturn */
+	if (copy_to_user(&luc->uc_mcontext, sc,
+			 offsetof(struct sigcontext, __reserved)) ||
+	    put_user(abi_bsd_sigset_to_linux(f->uc.uc_sigmask),
+		     (u64 __user *)&luc->uc_sigmask))
+		goto out;
+	ret = abi_sigreturn(ctx, f->lframe);
+out:
+	kfree(f);
+	kfree(sc);
+	return ret;
+}
+
+/* The handler returned into the trampoline: sp is at the frame again. */
+long netbsd_sig_return(struct abi_ctx *ctx)
+{
+	return netbsd_sigreturn_frame(ctx, ctx->regs->sp +
+				      offsetof(struct netbsd_sigframe, uc));
+}
+
+long netbsd_sys_setcontext(struct abi_ctx *ctx)
+{
+	long ret = netbsd_sigreturn_frame(ctx, ctx->args[0]);
+
+	return ret == -EINVAL ? -ENOSYS : ret;
+}
+#else
 enum {
 	NR_RDI, NR_RSI, NR_RDX, NR_RCX, NR_R8, NR_R9, NR_R10, NR_R11, NR_R12,
 	NR_R13, NR_R14, NR_R15, NR_RBP, NR_RBX, NR_RAX, NR_GS, NR_FS, NR_ES,
@@ -143,22 +330,7 @@ struct netbsd_ucontext {
 	u8	fpregs[512];
 };
 
-struct netbsd_siginfo {
-	int	nsi_signo, nsi_code, nsi_errno, nsi_pad;
-	union {
-		struct { s32 pid; u32 uid; u64 value; } rt;
-		struct { s32 pid; u32 uid; int status; u64 utime, stime; } child;
-		struct { u64 addr; int trap; } fault;
-		u8 pad[112];
-	};
-};
 
-#define NETBSD_UC_SIGMASK	0x01
-#define NETBSD_UC_STACK		0x02
-#define NETBSD_UC_CPU		0x04
-#define NETBSD_SI_USER		0
-#define NETBSD_SI_QUEUE		(-1)
-#define NETBSD_SS_ONSTACK	1
 
 struct netbsd_sigframe {
 	u64			retaddr;
@@ -356,26 +528,7 @@ int netbsd_sig_deliver(struct abi_ctx *ctx, int lsig, unsigned long handler,
 	g[NR_CS] = sc->cs; g[NR_RFLAGS] = sc->flags; g[NR_RSP] = sc->sp;
 	g[NR_SS] = sc->ss;
 
-	f->si.nsi_signo = abi_bsd_sig_from_linux(lsig);
-	f->si.nsi_errno = info->si_errno;
-	f->si.nsi_code = info->si_code == SI_QUEUE ? NETBSD_SI_QUEUE :
-			 info->si_code <= 0 ? NETBSD_SI_USER : info->si_code;
-	switch (lsig) {
-	case SIGSEGV: case SIGBUS: case SIGILL: case SIGFPE: case SIGTRAP:
-		f->si.fault.addr = (unsigned long)info->si_addr;
-		f->si.fault.trap = sc->trapno;
-		break;
-	case SIGCHLD:
-		f->si.child.pid = info->si_pid;
-		f->si.child.uid = info->si_uid;
-		f->si.child.status = info->si_code == CLD_EXITED ?
-			info->si_status : abi_bsd_sig_from_linux(info->si_status);
-		break;
-	default:
-		f->si.rt.pid = info->si_pid;
-		f->si.rt.uid = info->si_uid;
-		f->si.rt.value = (unsigned long)info->si_ptr;
-	}
+	netbsd_fill_siginfo(&f->si, lsig, info, sc->trapno);
 
 	sp = ((lframe - sizeof(*f)) & ~15UL) - 8;
 	if (copy_to_user((void __user *)sp, f, sizeof(*f)))
@@ -454,3 +607,4 @@ long netbsd_sys_setcontext(struct abi_ctx *ctx)
 		return -ENOSYS;
 	return ret;
 }
+#endif /* ABI_ARCH_ARM64 */

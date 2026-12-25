@@ -28,12 +28,19 @@
 /* struct __ucontext, see signal.c */
 #define UC_FLAGS	0
 #define UC_SIGMASK	16
+#ifdef ABI_ARCH_ARM64
+#define UC_GREGS	64		/* the mcontext is 16 byte aligned */
+#define NR_GREGS	35		/* x0-x30, sp, pc, spsr, tpidr */
+#define UC_SIZE		944
+enum { X0 = 0, X30 = 30, XSP, XPC, XSPSR, XTPIDR };
+#else
 #define UC_GREGS	56
 #define NR_GREGS	26
 #define UC_TLSBASE	(UC_GREGS + NR_GREGS * 8)
 #define UC_SIZE		(UC_TLSBASE + 8 + 512)
 enum { RDI = 0, RSI, RDX, RCX, R8, R9, R10, R11, R12, R13, R14, R15, RBP,
        RBX, RAX, GS, FS, ES, DS, TRAPNO, ERR, RIP, CS, RFLAGS, RSP, SS };
+#endif
 
 #define NETBSD_UC_SIGMASK	0x01
 #define NETBSD_UC_STACK		0x02
@@ -80,12 +87,20 @@ long netbsd_sys_lwp_create(struct abi_ctx *ctx)
 	if (get_user(flags, (u32 __user *)(uc + UC_FLAGS)) ||
 	    copy_from_user(gregs, uc + UC_GREGS, sizeof(gregs)))
 		return -EFAULT;
+#ifdef ABI_ARCH_ARM64
+	if (flags & NETBSD_UC_TLSBASE)
+		tls = gregs[XTPIDR];
+	ctx->post = lwp_create_post;
+	return abi_bsd_clone_thread(ctx, gregs[XPC], gregs[X0], gregs[XSP],
+				    tls, ctx->args[2], 0, false);
+#else
 	if ((flags & NETBSD_UC_TLSBASE) &&
 	    get_user(tls, (u64 __user *)(uc + UC_TLSBASE)))
 		return -EFAULT;
 	ctx->post = lwp_create_post;
 	return abi_bsd_clone_thread(ctx, gregs[RIP], gregs[RDI], gregs[RSP],
 				    tls, ctx->args[2], 0, false);
+#endif
 }
 
 long netbsd_sys_lwp_exit(struct abi_ctx *ctx)
@@ -189,6 +204,19 @@ long netbsd_sys_getcontext(struct abi_ctx *ctx)
 				  NETBSD_UC_TLSBASE;
 	abi_bsd_sigset_from_linux(current->blocked.sig[0],
 				  (u32 *)(uc + UC_SIGMASK));
+#ifdef ABI_ARCH_ARM64
+	{
+		int i;
+
+		for (i = 0; i <= X30; i++)
+			g[i] = i < 18 ? ctx->sv_x[i] : regs->regs[i];
+		g[X0] = 0;
+		g[XSP] = regs->sp;
+		g[XPC] = regs->pc;
+		g[XSPSR] = regs->pstate & ~ABI_PSR_C;
+		g[XTPIDR] = current->thread.uw.tp_value;
+	}
+#else
 	g[RDI] = ctx->sv_di; g[RSI] = ctx->sv_si; g[RDX] = ctx->sv_dx;
 	g[RCX] = regs->cx; g[R8] = ctx->sv_r8; g[R9] = ctx->sv_r9;
 	g[R10] = ctx->sv_r10; g[R11] = regs->r11; g[R12] = regs->r12;
@@ -197,6 +225,7 @@ long netbsd_sys_getcontext(struct abi_ctx *ctx)
 	g[RIP] = regs->ip; g[CS] = regs->cs; g[RFLAGS] = regs->flags;
 	g[RSP] = regs->sp; g[SS] = regs->ss;
 	*(u64 *)(uc + UC_TLSBASE) = current->thread.fsbase;
+#endif
 	if (copy_to_user((void __user *)ctx->args[0], uc, UC_SIZE))
 		ret = -EFAULT;
 	kfree(uc);

@@ -58,8 +58,13 @@ static syscall_fn_t sys_futex;
 
 static void rb_wake(u32 __user *uaddr)
 {
+#ifdef ABI_ARCH_ARM64
+	struct pt_regs r = { .regs = { (unsigned long)uaddr, FUTEX_WAKE,
+				       INT_MAX } };
+#else
 	struct pt_regs r = { .di = (unsigned long)uaddr, .si = FUTEX_WAKE,
 			     .dx = INT_MAX };
+#endif
 
 	if (sys_futex)
 		sys_futex(&r);
@@ -245,7 +250,11 @@ static void *rb_lookup(const char *name)
 
 int freebsd_robust_init(void)
 {
+#ifdef ABI_ARCH_ARM64
+	sys_futex = rb_lookup("__arm64_sys_futex");
+#else
 	sys_futex = rb_lookup("__x64_sys_futex");
+#endif
 	for_each_kernel_tracepoint(rb_tp_lookup, NULL);
 	if (!sys_futex || !tp_exit || !tp_fork || !tp_exec) {
 		pr_warn("abi_freebsd: no robust mutex cleanup (futex or tracepoints missing)\n");

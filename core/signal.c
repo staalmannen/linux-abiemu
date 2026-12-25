@@ -34,8 +34,10 @@
 #include <linux/shmem_fs.h>
 #include <linux/uaccess.h>
 #include <linux/sched/signal.h>
+#ifdef CONFIG_X86_64
 #include <asm/desc.h>
 #include <asm/gsseg.h>
+#endif
 #include <asm/unistd.h>
 #include <asm/ucontext.h>
 #include <asm/sigcontext.h>
@@ -43,6 +45,16 @@
 #include <abiemu/abiemu.h>
 #include "core.h"
 
+#ifdef ABI_ARCH_ARM64
+static const u32 abi_tramp_code[] = {
+	0xd4000001,		/* +0: svc #0	(signal entry) */
+	0x00000000,		/*     udf #0 */
+	0xd4000001,		/* +8: svc #0	(signal return) */
+	0x00000000,
+	0xd4000001,		/* +16: svc #0	(personality's tramp_call) */
+	0x00000000,
+};
+#else
 static const u8 abi_tramp_code[] = {
 	0x0f, 0x05,		/* +0: syscall	(signal entry) */
 	0x0f, 0x0b,		/*     ud2 */
@@ -58,6 +70,7 @@ static const u8 abi_tramp_code[] = {
 	0xcd, 0x80,		/* +24 */
 	0x0f, 0x0b,
 };
+#endif
 
 /* contents of the data page */
 struct abi_tramp_data {
@@ -65,7 +78,7 @@ struct abi_tramp_data {
 	u64	flags[_NSIG + 1];	/* SA_* as requested by the program */
 };
 
-/* what the kernel's rt_sigaction() takes on x86_64 */
+/* what the kernel's rt_sigaction() takes on x86_64 (and arm64) */
 struct abi_ksigaction {
 	u64	handler;
 	u64	flags;
@@ -261,8 +274,13 @@ EXPORT_SYMBOL_GPL(abi_sigaction_task);
 
 long abi_sigreturn(struct abi_ctx *ctx, unsigned long lframe)
 {
+#ifdef ABI_ARCH_X86_64
 	/* rt_sigreturn expects the stack as it is after the handler's ret */
 	ctx->regs->sp = lframe + (abi_user32(ctx->regs) ? 4 : sizeof(u64));
+#else
+	/* ... on arm64, at the frame */
+	abi_regs_set_sp(ctx->regs, lframe);
+#endif
 	ctx->flags |= ABI_F_NORESULT;
 	return abi_native0(ctx, __NR_rt_sigreturn);
 }
@@ -309,6 +327,7 @@ void abi_trap_setup(const struct abi_personality *p)
  */
 static int abi_trap(struct abi_ctx *ctx, u64 handler)
 {
+#ifdef ABI_ARCH_X86_64
 	struct pt_regs *regs = ctx->regs;
 	struct sigcontext __user *usc;
 	struct sigcontext sc;
@@ -326,6 +345,9 @@ static int abi_trap(struct abi_ctx *ctx, u64 handler)
 	current->sighand->action[SIGSEGV - 1].sa.sa_handler = SIG_DFL;
 	spin_unlock_irq(&current->sighand->siglock);
 	return -1;
+#else
+	return 0;	/* (no trap hooks on arm64 yet) */
+#endif
 }
 
 /* One of the two system calls in the trampoline page was executed. */
@@ -338,10 +360,10 @@ long abi_sig_trap(struct abi_ctx *ctx)
 	if (ctx->nr == ABI_TRAMP_ENTRY - ABI_TRAMP_ADDR && p->sig_deliver) {
 		/* entered like a Linux handler: (sig, info, uc), sp = frame */
 		bool is32 = abi_user32(regs);
-		int lsig = regs->di;
+		int lsig = abi_regs_arg0(regs);
 		u64 handler;
 
-		if (is32 && get_user(lsig, (s32 __user *)(regs->sp + 4)))
+		if (is32 && get_user(lsig, (s32 __user *)(abi_regs_sp(regs) + 4)))
 			lsig = 0;
 		ret = -EFAULT;
 		if (lsig >= 1 && lsig <= _NSIG &&
@@ -349,9 +371,10 @@ long abi_sig_trap(struct abi_ctx *ctx)
 			if (lsig == SIGSEGV && p->trap && !is32 &&
 			    abi_trap(ctx, handler)) {
 				/* emulated, or back to the default action */
-				return abi_sigreturn(ctx, regs->sp);
+				return abi_sigreturn(ctx, abi_regs_sp(regs));
 			}
-			ret = p->sig_deliver(ctx, lsig, handler, regs->sp);
+			ret = p->sig_deliver(ctx, lsig, handler,
+					     abi_regs_sp(regs));
 		}
 		ctx->flags |= ABI_F_NORESULT;
 	} else if (ctx->nr == ABI_TRAMP_RETURN - ABI_TRAMP_ADDR &&
@@ -394,6 +417,7 @@ void abi_tramp_exit(void)
 	fput(abi_tramp_file);
 }
 
+#ifdef ABI_ARCH_X86_64
 /*
  * %gs for a 32-bit LWP: the first of Linux's TLS descriptors (what
  * set_thread_area() fills in), based at @base; returns the selector,
@@ -443,3 +467,4 @@ void abi32_set_task_gs(struct task_struct *t, unsigned long base)
 	t->thread.gsbase = base;
 }
 EXPORT_SYMBOL_GPL(abi32_set_task_gs);
+#endif
