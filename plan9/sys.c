@@ -1415,6 +1415,9 @@ static long p9_sys_alarm(struct abi_ctx *ctx)
 
 static long p9_sys_nsec(struct abi_ctx *ctx)
 {
+	/* 386: vlong nsec(void) passes where to put the result */
+	if (abi_user32(ctx->regs))
+		return put_user(ktime_get_real_ns(), (u64 __user *)ctx->args[0]);
 	return ktime_get_real_ns();
 }
 

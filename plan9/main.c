@@ -612,6 +612,7 @@ static struct abi_personality plan9_personality = {
 	.load_binary	= p9_load_binary,
 	.exec_setup	= p9_exec_setup,
 	.sig_deliver	= p9_sig_deliver,
+	.tramp32	= P9_TOS386_PAGE + PAGE_SIZE,	/* the heap is below */
 	.catch_sigs	= BIT_ULL(SIGTRAP - 1),	/* breakpoints, see debug.c */
 };
 

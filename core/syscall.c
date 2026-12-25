@@ -217,6 +217,7 @@ static void abi_finish(struct abi_ctx *ctx, long ret, const char *how)
 
 void abi_sys_enter(void *data, struct pt_regs *regs, long id)
 {
+	unsigned long tramp;
 	unsigned int per = current->personality & PER_MASK;
 	const struct abi_personality *p;
 	const struct abi_sysent *ent;
@@ -248,8 +249,9 @@ void abi_sys_enter(void *data, struct pt_regs *regs, long id)
 	abi_save_regs(ctx, regs);
 
 	/* calls made by our signal trampoline, see signal.c */
-	if (unlikely(regs->ip - 2 - ABI_TRAMP_ADDR < 28)) {
-		ctx->nr = (regs->ip - 2 - ABI_TRAMP_ADDR) & 15;	/* 32-bit: +16 */
+	tramp = regs->ip - 2 - abi_tramp_base(p, regs);
+	if (unlikely(tramp < 28)) {
+		ctx->nr = tramp & 15;	/* 32-bit: +16 */
 		memset(ctx->args, 0, sizeof(ctx->args));
 		ret = abi_sig_trap(ctx);
 		if (ctx->state == ABI_ST_NATIVE)

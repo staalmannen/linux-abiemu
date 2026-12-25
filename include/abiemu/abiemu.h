@@ -173,6 +173,12 @@ struct abi_personality {
 	 * then called with handler 0 and must deal with it.
 	 */
 	u64  catch_sigs;
+	/*
+	 * Where the trampoline is in a 32-bit program, if ABI_TRAMP_ADDR
+	 * is in the way of its text and heap.  The ABI_TRAMP_*32 are then
+	 * not the addresses of its three calls.
+	 */
+	unsigned long		tramp32;
 
 	struct list_head	list;
 };

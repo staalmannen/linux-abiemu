@@ -28,6 +28,8 @@ void abi_tp_fork(void *data, struct task_struct *parent,
 
 /* signal.c */
 long abi_sig_trap(struct abi_ctx *ctx);
+unsigned long abi_tramp_base(const struct abi_personality *p,
+			     struct pt_regs *regs);
 void abi_trap_setup(const struct abi_personality *p);
 int abi_tramp_init(void);
 void abi_tramp_exit(void);
