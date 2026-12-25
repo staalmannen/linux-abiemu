@@ -31,3 +31,21 @@ p9net: p9net.elf
 
 clean:
 	rm -f $(PROGS) *.elf
+	rm -rf arm64
+
+# arm64 (make arm64): the same programs in arm64/, for an arm64 guest
+CC64 ?= aarch64-linux-gnu-gcc
+CFLAGS64 = -O1 -ffreestanding -fno-stack-protector -fno-pie -fno-builtin \
+	 -fno-asynchronous-unwind-tables -mgeneral-regs-only -Wall \
+	 -Wno-unused-variable
+LDFLAGS64 = -nostdlib -static -no-pie -Wl,--build-id=none \
+	  -Wl,-T,../../scripts/plan9-aout-arm64.ld
+
+arm64: $(PROGS:%=arm64/%)
+
+arm64/%: %.c sys-arm64.S p9lib.h
+	@mkdir -p arm64
+	$(CC64) $(CFLAGS64) $(LDFLAGS64) -o $@.elf $*.c sys-arm64.S
+	python3 ../../scripts/elf2aout.py $@.elf $@
+	chmod +x $@
+

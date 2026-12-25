@@ -26,7 +26,9 @@
 #include <linux/sched/mm.h>
 #include <asm/processor.h>
 #include <asm/elf.h>
+#ifdef CONFIG_X86_64
 #include <asm/segment.h>
+#endif
 
 #include "plan9.h"
 
@@ -210,6 +212,7 @@ static const char *const p9_argtypes[] = {
 	[PLAN9_SYS_pwrite] = "ipiv",	[PLAN9_SYS_tsemacquire] = "pu",
 };
 
+#ifdef ABI_ARCH_X86_64
 /*
  * A 386 call (int $64, rewritten): the number in AX, the arguments in
  * 4 byte slots above the return address, a vlong in two (va_arg, as the
@@ -246,6 +249,7 @@ static int p9_decode386(struct abi_ctx *ctx, const char *types)
 	}
 	return 0;
 }
+#endif
 
 static int p9_decode(struct abi_ctx *ctx)
 {
@@ -253,6 +257,7 @@ static int p9_decode(struct abi_ctx *ctx)
 	const char *types = NULL;
 	int i;
 
+#ifdef ABI_ARCH_X86_64
 	if (abi_user32(ctx->regs)) {
 		ctx->nr = (u32)ctx->regs->orig_ax;
 		p9_errsave_take(NULL, 0);
@@ -263,6 +268,9 @@ static int p9_decode(struct abi_ctx *ctx)
 		return p9_decode386(ctx, types);
 	}
 	ctx->nr = ctx->regs->bp;
+#else
+	ctx->nr = ctx->sv_x[0];		/* svc #0 with the number in R0 */
+#endif
 	p9_errsave_take(NULL, 0);
 	if (p9_mlock_prologue(ctx))
 		return 0;	/* mlockall() first, then this call again */
@@ -302,13 +310,13 @@ static void p9_set_result(struct abi_ctx *ctx, long ret)
 		}
 		ret = -1;
 	}
-	ctx->regs->ax = ret;
+	abi_regs_set_ret(ctx->regs, ret);
 }
 
 /* rfork() child: returns 0 */
 static void p9_fork_child(struct abi_ctx *parent, struct pt_regs *child)
 {
-	child->ax = 0;
+	abi_regs_set_ret(child, 0);
 }
 
 /* The child's Tos still holds the parent's pid. */
@@ -413,6 +421,7 @@ static int p9_create_tables(struct linux_binprm *bprm, unsigned long *spp,
 	return 0;
 }
 
+#ifdef ABI_ARCH_X86_64
 /*
  * A 386 program's system calls are "movl $N, %eax; int $64" (the stubs
  * libc's 9syscall/mkfile makes, and APE's), which on Linux is a general
@@ -464,10 +473,12 @@ static int p9_patch386(struct file *file, unsigned long text)
 	kfree(buf);
 	return err;
 }
+#endif
 
 /* the process in 32-bit (compat) or 64-bit mode, for the new image */
 static void p9_set_model(bool is386)
 {
+#ifdef ABI_ARCH_X86_64
 	if (is386) {
 		set_personality_ia32(false);
 		return;
@@ -476,6 +487,7 @@ static void p9_set_model(bool is386)
 	clear_thread_flag(TIF_ADDR32);
 #ifdef TS_COMPAT
 	current_thread_info()->status &= ~TS_COMPAT;
+#endif
 #endif
 }
 
@@ -487,10 +499,12 @@ static int p9_load_binary(struct linux_binprm *bprm)
 	bool is386;
 	int err;
 
-	if (be32(h) == P9_S_MAGIC)
+	if (be32(h) == P9_MAGIC)
 		is386 = false;
+#ifdef ABI_ARCH_X86_64
 	else if (be32(h) == P9_I_MAGIC && IS_ENABLED(CONFIG_IA32_EMULATION))
 		is386 = true;
+#endif
 	else
 		return -ENOEXEC;
 	utzero = is386 ? P9_UTZERO386 : P9_UTZERO;
@@ -504,7 +518,7 @@ static int p9_load_binary(struct linux_binprm *bprm)
 	textend = utzero + hdrsz + text;
 	if (entry < utzero + hdrsz || entry >= textend)
 		return -ENOEXEC;
-	adata = is386 ? PAGE_ALIGN(textend) : ALIGN(textend, 0x200000);
+	adata = is386 ? PAGE_ALIGN(textend) : ALIGN(textend, P9_DATARND);
 	abss = PAGE_ALIGN(adata + data);
 	ebss = PAGE_ALIGN(adata + data + bss);
 	if (is386 && ebss > tospage)
@@ -535,11 +549,13 @@ static int p9_load_binary(struct linux_binprm *bprm)
 			pr_warn_once("abi_plan9: a 386 program's text is at 0x1000: needs CAP_SYS_RAWIO or vm.mmap_min_addr=4096\n");
 		return addr;
 	}
+#ifdef ABI_ARCH_X86_64
 	if (is386) {
 		err = p9_patch386(bprm->file, text);
 		if (err)
 			return err;
 	}
+#endif
 	/* data is not page aligned in the file: copy it */
 	if (ebss > adata) {
 		addr = vm_mmap(NULL, adata, ebss - adata, PROT_READ | PROT_WRITE,
@@ -576,7 +592,17 @@ static int p9_load_binary(struct linux_binprm *bprm)
 	if (err)
 		return err;
 	finalize_exec(bprm);
+#ifdef ABI_ARCH_ARM64
+	/*
+	 * start_thread() without its Spectre v4 hook, which is not
+	 * exported: SSBS stays clear, the safe setting.
+	 */
+	start_thread_common(current_pt_regs(), entry, PSR_MODE_EL0t);
+	current_pt_regs()->sp = sp;
+#else
 	start_thread(current_pt_regs(), entry, sp);
+#endif
+#ifdef ABI_ARCH_X86_64
 	if (is386) {
 		/* as compat_start_thread() (not exported) */
 		current_pt_regs()->cs = __USER32_CS;
@@ -584,6 +610,7 @@ static int p9_load_binary(struct linux_binprm *bprm)
 		loadsegment(ds, __USER_DS);
 		loadsegment(es, __USER_DS);
 	}
+#endif
 	return 0;
 }
 
@@ -593,8 +620,13 @@ static void p9_exec_setup(struct pt_regs *regs)
 	u32 pid = task_tgid_vnr(current);
 
 	put_user(pid, (u32 __user *)p9_tos_pid(regs));
+#ifdef ABI_ARCH_ARM64
+	memset(regs->regs, 0, sizeof(regs->regs));
+	regs->regs[0] = p9_tos(regs);	/* execregs() returns the Tos */
+#else
 	regs->ax = p9_tos(regs);
 	regs->bx = regs->cx = regs->dx = regs->si = regs->di = regs->bp = 0;
+#endif
 	p9_env_exec();
 	p9_dbg_exec();		/* "hang": stop before the first instruction */
 }

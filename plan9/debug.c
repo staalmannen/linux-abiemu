@@ -37,7 +37,11 @@
 #include <linux/uaccess.h>
 #include <linux/elf.h>
 #include <linux/regset.h>
+#ifdef CONFIG_X86_64
 #include <asm/processor-flags.h>
+#else
+#include <asm/esr.h>
+#endif
 
 #include "plan9.h"
 
@@ -203,21 +207,28 @@ void p9_dbg_exec(void)
 int p9_dbg_trap(struct abi_ctx *ctx, unsigned long handler,
 		unsigned long lframe, long *ret)
 {
-	struct abi_linux_sigframe __user *lf = (void __user *)lframe;
-	unsigned long ip;
+	struct abi_linux_sigframe __user *lf __maybe_unused =
+		(void __user *)lframe;
 	struct p9dbg *d;
-	int code;
 	bool traced;
 
-	if (get_user(code, &lf->info.si_code) ||
-	    get_user(ip, &lf->uc.uc_mcontext.ip))
-		return 0;
 	traced = dbg_traced(current);
 	if (!traced && handler)
 		return 0;
-	/* Plan 9 reports a breakpoint at the int3, not after it */
-	if (code == SI_KERNEL && put_user(ip - 1, &lf->uc.uc_mcontext.ip))
-		return 0;
+#ifdef ABI_ARCH_X86_64
+	{
+		unsigned long ip;
+		int code;
+
+		/* Plan 9 reports a breakpoint at the int3, not after it */
+		if (get_user(code, &lf->info.si_code) ||
+		    get_user(ip, &lf->uc.uc_mcontext.ip) ||
+		    (code == SI_KERNEL &&
+		     put_user(ip - 1, &lf->uc.uc_mcontext.ip)))
+			return 0;
+	}
+#endif
+	/* (arm64 leaves the pc at the brk #0 already) */
 	if (traced) {
 		mutex_lock(&p9_dbg_lock);
 		d = dbg_get(current, false);
@@ -276,8 +287,16 @@ int p9_dbg_may_access(struct task_struct *t)
 /*
  * The trap number in the Ureg, which libmach names: 3 for a breakpoint
  * ("breakpoint" when an int3 is at the pc), else 64, "system call", as
- * a process stopped by stop or hang is in a system call.
+ * a process stopped by stop or hang is in a system call.  On arm64 the
+ * Ureg has the ESR: the class of a BRK or of an SVC.
  */
+#ifdef ABI_ARCH_ARM64
+#define TYPE_BPT	((u64)ESR_ELx_EC_BRK64 << ESR_ELx_EC_SHIFT)
+#define TYPE_SYSCALL	((u64)ESR_ELx_EC_SVC64 << ESR_ELx_EC_SHIFT)
+#else
+#define TYPE_BPT	3
+#define TYPE_SYSCALL	64
+#endif
 static u64 stop_type(struct task_struct *t)
 {
 	struct p9dbg *d;
@@ -285,11 +304,29 @@ static u64 stop_type(struct task_struct *t)
 
 	mutex_lock(&p9_dbg_lock);
 	d = dbg_get(t, false);
-	type = d && d->bpt ? 3 : 64;
+	type = d && d->bpt ? TYPE_BPT : TYPE_SYSCALL;
 	mutex_unlock(&p9_dbg_lock);
 	return type;
 }
 
+#ifdef ABI_ARCH_ARM64
+static void regs_to_ureg(struct pt_regs *r, struct p9_ureg *u)
+{
+	memset(u, 0, sizeof(*u));
+	memcpy(u->r, r->regs, sizeof(u->r));
+	u->sp = r->sp;
+	u->pc = r->pc;
+	u->psr = r->pstate;
+}
+
+static void ureg_to_regs(struct p9_ureg *u, struct pt_regs *r)
+{
+	memcpy(r->regs, u->r, sizeof(u->r));
+	r->sp = u->sp;
+	r->pc = u->pc;
+	r->pstate = (r->pstate & ~P9_PSR_USER) | (u->psr & P9_PSR_USER);
+}
+#else
 static void regs_to_ureg(struct pt_regs *r, struct p9_ureg *u)
 {
 	memset(u, 0, sizeof(*u));
@@ -314,6 +351,7 @@ static void ureg_to_regs(struct p9_ureg *u, struct pt_regs *r)
 	r->ip = u->pc; r->sp = u->sp;
 	r->flags = (r->flags & ~USER_FLAGS) | (u->flags & USER_FLAGS);
 }
+#endif
 
 static ssize_t mem_rw(struct task_struct *t, char __user *ubuf, size_t n,
 		      loff_t *pos, bool write)
@@ -389,7 +427,26 @@ struct file *p9_dbg_exe(struct task_struct *t)
 	return exe;
 }
 
+#ifdef ABI_ARCH_ARM64
+/*
+ * Plan 9's arm64 FPsave is the 32 Q registers, then control (FPCR) and
+ * status (FPSR); Linux's NT_PRFPREG the same with FPSR first and 8
+ * bytes of padding.  Swapping the two words turns one into the other.
+ */
+#define FPSAVE	520
+#define LFPSAVE	sizeof(struct user_fpsimd_state)
+static void fp_swap(char *buf)
+{
+	u32 *w = (u32 *)(buf + 512), x = w[0];
+
+	w[0] = w[1];
+	w[1] = x;
+}
+#else
 #define FPSAVE	512	/* sizeof(struct fxregs_state), Plan 9's FPsave */
+#define LFPSAVE	FPSAVE
+static void fp_swap(char *buf) { }
+#endif
 
 static const struct user_regset *fp_regset(struct task_struct *t)
 {
@@ -398,7 +455,7 @@ static const struct user_regset *fp_regset(struct task_struct *t)
 
 	for (i = 0; i < view->n; i++)
 		if (view->regsets[i].core_note_type == NT_PRFPREG &&
-		    view->regsets[i].n * view->regsets[i].size == FPSAVE)
+		    view->regsets[i].n * view->regsets[i].size == LFPSAVE)
 			return &view->regsets[i];
 	return NULL;
 }
@@ -419,12 +476,13 @@ static ssize_t fpregs_rw(struct task_struct *t, char __user *ubuf, size_t n,
 		p9_errsave_set("not stopped");
 		return -EBUSY;
 	}
-	kbuf = kzalloc(FPSAVE, GFP_KERNEL);
+	kbuf = kzalloc(LFPSAVE, GFP_KERNEL);
 	if (!kbuf)
 		return -ENOMEM;
-	err = regset_get(t, rs, FPSAVE, kbuf);
+	err = regset_get(t, rs, LFPSAVE, kbuf);
 	if (err >= 0) {
 		err = 0;
+		fp_swap(kbuf);
 		if (!write) {
 			if (copy_to_user(ubuf, kbuf + *pos, n))
 				err = -EFAULT;
@@ -432,7 +490,8 @@ static ssize_t fpregs_rw(struct task_struct *t, char __user *ubuf, size_t n,
 			err = -EFAULT;
 		} else if (rs->set) {
 			/* only whole writes are taken */
-			err = rs->set(t, rs, 0, FPSAVE, kbuf, NULL);
+			fp_swap(kbuf);
+			err = rs->set(t, rs, 0, LFPSAVE, kbuf, NULL);
 		} else {
 			err = -EPERM;
 		}

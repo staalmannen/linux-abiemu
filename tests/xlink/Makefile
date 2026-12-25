@@ -17,6 +17,44 @@ PROGS = $(if $(wildcard $(FB)/lib/libthr.so.3),pthreads-freebsd kqueue-freebsd p
 
 all: $(PROGS)
 
+# arm64 builds against the arm64 roots (fetch-roots.sh bsdarm64), into
+# arm64/ with the same names, for an arm64 guest (make arm64)
+CC64 ?= aarch64-linux-gnu-gcc
+LD64 ?= aarch64-linux-gnu-ld
+CFLAGS64 = -O1 -fno-stack-protector -fno-pie -fno-builtin
+FB64 = $(ROOTS)/bsdarm64/freebsd
+NB64 = $(ROOTS)/bsdarm64/netbsd
+OB64 = $(ROOTS)/bsdarm64/openbsd
+PROGS64 = $(if $(wildcard $(FB64)/lib/libthr.so.3),arm64/pthreads-freebsd arm64/kqueue-freebsd arm64/pshared-freebsd) \
+	$(if $(wildcard $(NB64)/usr/lib/libpthread.so.1),arm64/pthreads-netbsd arm64/pshared-netbsd) \
+	$(if $(wildcard $(OB64)/usr/lib/libpthread.so.*),arm64/pthreads-openbsd)
+
+arm64: $(PROGS64)
+
+arm64/%-freebsd: %.c start-freebsd-arm64.S
+	@mkdir -p arm64
+	$(CC64) $(CFLAGS64) -DOS_FREEBSD -c $*.c -o $@.o
+	$(CC64) -c start-freebsd-arm64.S -o arm64/start-freebsd.o
+	$(LD64) -o $@ -no-pie --dynamic-linker=/libexec/ld-elf.so.1 \
+	   arm64/start-freebsd.o $@.o $(FB64)/lib/libthr.so.3 $(FB64)/lib/libc.so.7
+	printf '\011' | dd of=$@ bs=1 seek=7 conv=notrunc status=none
+
+arm64/%-netbsd: %.c start-netbsd-arm64.S
+	@mkdir -p arm64
+	$(CC64) $(CFLAGS64) -DOS_NETBSD -c $*.c -o $@.o
+	$(CC64) -c start-netbsd-arm64.S -o arm64/start-netbsd.o
+	$(LD64) -o $@ -no-pie --dynamic-linker=/usr/libexec/ld.elf_so \
+	   --hash-style=sysv arm64/start-netbsd.o $@.o \
+	   $(NB64)/usr/lib/libpthread.so.1 $(NB64)/usr/lib/libc.so.12
+
+arm64/%-openbsd: %.c start-openbsd-arm64.S
+	@mkdir -p arm64
+	$(CC64) $(CFLAGS64) -DOS_OPENBSD -c $*.c -o $@.o
+	$(CC64) -c start-openbsd-arm64.S -o arm64/start-openbsd.o
+	$(LD64) -o $@ -no-pie --dynamic-linker=/usr/libexec/ld.so \
+	   --hash-style=sysv arm64/start-openbsd.o $@.o \
+	   $(wildcard $(OB64)/usr/lib/libpthread.so.*) $(wildcard $(OB64)/usr/lib/libc.so.*)
+
 pthreads-freebsd: pthreads.c start-freebsd.S
 	$(CC) $(CFLAGS) -DOS_FREEBSD -c pthreads.c -o $@.o
 	$(CC) -c start-freebsd.S -o start-freebsd.o
@@ -130,4 +168,5 @@ procctl-illumos: procctl.c
 clean:
 	rm -f procctl-illumos procctl-illumos.o pthreads-freebsd pthreads-netbsd pthreads-illumos sockets-illumos sockets-illumos.o doors-illumos doors-illumos.o procfs-illumos procfs-illumos.o pthreads-freebsd.o \
 	      pthreads-netbsd.o pthreads-illumos.o start-freebsd.o start-netbsd.o
+	rm -rf arm64
 .PHONY: all clean

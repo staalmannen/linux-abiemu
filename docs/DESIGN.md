@@ -4,12 +4,14 @@
 
 ```
 include/abiemu/abiemu.h   interface between the core and the personalities
+include/abiemu/arch.h     per-architecture register access (x86-64, arm64)
 include/abiemu/bsd.h      helpers shared by the BSD personalities
 core/                     abiemu.ko
   main.c                  personality registry, per-task state, tracepoints
   syscall.c               system call entry/exit, native rewriting, restarts
   exec.c                  binfmt handler, ELF notes/interpreter, auxv rewriting
   signal.c                signal trampoline
+  legacy.c                old Linux calls that arm64 lacks, rewritten
   vfs.c                   stat and getdents helpers
 bsd/                      abi_bsd.ko: convention, signals, flags, termios, sysctl
 freebsd/ netbsd/ openbsd/ illumos/ plan9/
@@ -574,6 +576,101 @@ in the kernel or through a layout-free call: `statfs` (with
 `statvfs` is 24 bytes shorter) and the resource limits (`prlimit64`,
 whose 64-bit limits are the BSDs' `rlim_t` on both architectures).
 
+## arm64
+
+`include/abiemu/arch.h` holds what the core needs to know about the
+registers: where the call number is and how to skip a call (`orig_ax =
+-1` on x86, `syscallno = NO_SYSCALL` on arm64), the stack and program
+counters, the result register, the registers saved at entry
+(`ABI_ARCH_SAVED_REGS`: the argument registers on x86, `x0`-`x17` and
+the number on arm64), the length of the call instruction (for backing up
+onto it to restart), the red zone below the stack pointer (128 bytes on
+x86, none on arm64), and the trampoline: on arm64 three `svc #0` (entry,
+return and call), each followed by an `udf`. Its page is at 1 MB on x86
+but just under 64 GB on arm64 (`ABI_TRAMP_ADDR`), because Plan 9 arm64
+programs start at 64 KB and their heap grew into it. A personality reaches the
+argument registers through `ctx->args[]` and the saved values in
+`ctx->sv_*`, and only signal frames and thread start-up touch
+`pt_regs` directly, under `#ifdef ABI_ARCH_ARM64`.
+
+`abi_native()` on arm64 sets `syscallno`, `orig_x0` and `x0`-`x5`.
+arm64's `clone` takes `(flags, sp, ptid, tls, ctid)`; the core swaps the
+last two, so personalities keep using x86's order. The child of a
+`clone` or `fork` does not pass through `sys_exit` on arm64. The child's
+registers (fork's results, a new BSD thread's `pc` and `x0`) are set by
+the `fork_child` hook. The core calls it from the `sched_process_fork`
+tracepoint, on both architectures, before the child first runs. There
+the core also queues task work on the child (`task_work_add`,
+`TWA_RESUME`) that calls `fork_return` (which only Plan 9 uses, to put
+the child's pid in its Tos and reset its notes) on the child's first way
+out to user space, before any of its code runs.
+
+arm64 has no `fork`, `vfork`, `dup2`, `chmod`, `chown`, `lchown`,
+`link`, `symlink`, `readlink`, `unlink`, `rmdir`, `mkdir`, `rename`,
+`utimes`, `getpgrp`, `select` or `poll`. The personalities still name
+them (`__NR_fork`, ...): `arch.h` defines those as numbers above
+`ABI_NR_LEGACY`, and `core/legacy.c` rewrites them into `clone`,
+`dup3`, the `*at` calls, `utimensat`, `getpgid(0)`, `pselect6` and
+`ppoll`, converting the timeout into the gap. `dup2(fd, fd)`, which
+`dup3` refuses, becomes `fcntl(fd, F_GETFD)` with a post that returns
+`fd`, through `ctx->lpost`, which runs before the personality's `post`.
+
+The BSDs on arm64:
+
+| | number | indirect call | errors | start-up |
+|---|---|---|---|---|
+| FreeBSD | `x8` | 0/198: number in `x0`, arguments shift | PSTATE.C | `x0` = argc pointer, `x2` = cleanup |
+| NetBSD | `svc #n` immediate | 0/198: number in `x17` | PSTATE.C | `x2` = `ps_strings` |
+| OpenBSD | `x8` | 0/198 as FreeBSD | PSTATE.C | `sp` = argc, `x2` = cleanup |
+
+NetBSD's libc puts the number only in the instruction, so the decoder
+reads the `svc` at `pc - 4` (`abi_ops->a64_conv`). Second results
+(NetBSD's `fork` in the child, `pipe`) go in `x1`. OpenBSD's kernel
+returns 8 bytes past the `svc`, over a speculation barrier that libc
+puts there; the emulator returns to the barrier, which is harmless to
+run.
+
+Signal frames are each system's own (`freebsd/signal.c`,
+`netbsd/signal.c`, `openbsd/signal.c` under `ABI_ARCH_ARM64`), pushed
+below the Linux frame. The handler is entered with `x0` the signal,
+`x1` the `siginfo`, `x2` the context and `lr` at the trampoline. On the
+way back only the integer registers, `sp`, `pc` and PSTATE are copied
+into the Linux `sigcontext`. Its FP/SIMD record (after
+`__reserved`) is left alone, so a handler's FP registers are restored
+but are not visible in the foreign context. Threads get their thread
+pointer in TPIDR_EL0 (`CLONE_SETTLS`; `__set_tcb`, `_lwp_setprivate`),
+and the "get" calls read it back from `thread.uw.tp_value`.
+
+Plan 9 on arm64 (`plan9/` under `ABI_ARCH_ARM64`), from 9front's
+`sys/src/9/arm64`:
+
+* The a.out is `R_MAGIC` (0x8c47) with the 64-bit entry after the
+  header; text at `UTZERO` 0x10000, data on the next 64 KB. The Tos page
+  cannot go below the text as on amd64 (`UTZERO` 0x200000), so it is a
+  fixed page under 64 GB (`P9_TOS_PAGE`). `R0` holds the Tos at start.
+  `start_thread()` is open-coded: its Spectre v4 hook is not exported.
+* Calls are `svc #0` with the number in `R0` and the arguments on the
+  stack from `8(SP)`, as on amd64; the result goes in `R0`.
+* The `Ureg` is `r0`-`r30`, `sp`, `pc`, `psr` and `type` (the ESR).
+  Notes build it from the Linux `sigcontext` and enter the handler with
+  `R0` = the `Ureg`, the link register 0. `noted` copies the registers
+  back, with only NZCV taken from `psr`. Faults are named as 9front's
+  trap.c names them, read or write from the ESR's WnR bit.
+* `/proc/N/regs` is the same `Ureg`, its `type` the ESR class of a BRK
+  or an SVC. `fpregs` is 9front's `FPsave` (the Q registers, then FPCR
+  and FPSR), Linux's `NT_PRFPREG` with those two words swapped. A
+  breakpoint is `brk #0`, after which the `pc` is already at the
+  instruction.
+* The kernel entry points called directly (`umount`, `mount`,
+  `setpgid`, `mremap`) are `__arm64_sys_*`, with their arguments in
+  `regs[0..4]` (`p9_ksys_args()`); the `errstr` kprobe reads its
+  arguments with `regs_get_kernel_argument()`.
+
+`scripts/cross-build.sh` builds the modules in a copy of the tree for
+another architecture, and `tests/run-qemu.sh` with `ARCH=arm64` boots
+`qemu-system-aarch64 -M virt -cpu max` with an arm64 distribution kernel
+(`make -C tests run-arm64`).
+
 ## OpenBSD's dynamic linker
 
 OpenBSD's `ld.so` was first run here with the i386 base set. It needs:
@@ -591,6 +688,11 @@ OpenBSD's `ld.so` was first run here with the i386 base set. It needs:
   0, as OpenBSD's kernel passes it for a static PIE (`_dl_boot_bind`);
 * binaries with `EI_OSABI` 12 (`ELFOSABI_OPENBSD`), which the real ones
   have, as well as 0;
+* `mmap` at a file offset that is not page aligned (the arm64 `ld.so`
+  maps a library's symbol tables like this): every BSD maps from the
+  start of the page and returns a pointer into it, and rounds the
+  address of a later `munmap` down the same way (`abi_bsd_mmap()`,
+  `abi_bsd_sys_munmap()`);
 * an execute bit on `/usr/libexec/ld.so`, which Linux checks for an
   interpreter and OpenBSD's sets lack (`abiemu-chroot` adds it).
 

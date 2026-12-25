@@ -18,9 +18,7 @@
 #include <asm/ucontext.h>
 #include <asm/page.h>
 
-#ifndef CONFIG_X86_64
-#error "abiemu currently only supports x86_64"
-#endif
+#include <abiemu/arch.h>
 
 /*
  * Personality identifiers.  They live in the low byte of
@@ -51,7 +49,7 @@ typedef long (*abi_post_t)(struct abi_ctx *ctx, long ret);
 struct abi_sysent {
 	const char	*name;
 	abi_handler_t	handler;
-	short		native;
+	int		native;
 	unsigned char	nargs;
 };
 
@@ -90,14 +88,14 @@ struct abi_ctx {
 	unsigned int			nr;
 	unsigned long			args[ABI_MAXARGS];
 	abi_post_t			post;
+	abi_post_t			lpost;	  /* the core's, before @post */
 	unsigned long			priv[6];  /* handler -> post scratch */
+	unsigned long			lpriv;	  /* ... and its scratch */
 	unsigned int			flags;
 	enum abi_state			state;
 	unsigned long			gap;	  /* stack gap cursor */
 	/* user registers saved at entry */
-	unsigned long			sv_nr, sv_di, sv_si, sv_dx,
-					sv_r10, sv_r8, sv_r9,
-					sv_bx, sv_cx, sv_bp;	/* 32-bit */
+	ABI_ARCH_SAVED_REGS
 };
 
 /*
@@ -105,6 +103,7 @@ struct abi_ctx {
  * through "int $0x80", with the personality's sysent32 table, and
  * abi_native() runs the i386 Linux call of the same name.)
  */
+#ifdef ABI_ARCH_X86_64
 /* %gs of a 32-bit task: a TLS descriptor based at @base */
 unsigned int abi32_set_gs(unsigned long base);
 void abi32_set_task_gs(struct task_struct *t, unsigned long base);
@@ -113,6 +112,13 @@ static inline bool abi_user32(struct pt_regs *regs)
 {
 	return !user_64bit_mode(regs);
 }
+#else
+/* (no 32-bit programs yet on other architectures) */
+static inline bool abi_user32(struct pt_regs *regs)
+{
+	return false;
+}
+#endif
 
 /**
  * struct abi_personality - description of a foreign ABI
@@ -211,6 +217,11 @@ int abi_enable(void);
 struct abi_task *abi_task_current(bool create);
 void *abi_task_priv(size_t size);
 
+#ifdef ABI_NR_LEGACY
+/* rewrite a legacy call for abi_native(); 0, or the result */
+long abi_native_legacy(struct abi_ctx *ctx, int *nr, unsigned long *a);
+#endif
+
 /* Run a native Linux system call in place of the foreign one. */
 long abi_native(struct abi_ctx *ctx, int nr, unsigned long a0,
 		unsigned long a1, unsigned long a2, unsigned long a3,
@@ -274,6 +285,7 @@ int abi_elf_interp(struct linux_binprm *bprm, const struct elfhdr *eh,
  * personality, which then builds the signal frame the foreign handler
  * expects.  All signal numbers, flags and masks here are Linux ones.
  */
+#ifdef ABI_ARCH_X86_64
 #define ABI_TRAMP_ADDR		0x100000UL
 #define ABI_TRAMP_ENTRY		(ABI_TRAMP_ADDR + 0)
 #define ABI_TRAMP_RETURN	(ABI_TRAMP_ADDR + 4)
@@ -282,6 +294,23 @@ int abi_elf_interp(struct linux_binprm *bprm, const struct elfhdr *eh,
 #define ABI_TRAMP_ENTRY32	(ABI_TRAMP_ADDR + 16)
 #define ABI_TRAMP_RETURN32	(ABI_TRAMP_ADDR + 20)
 #define ABI_TRAMP_CALL32	(ABI_TRAMP_ADDR + 24)
+#define ABI_TRAMP_END		28	/* bytes of calls from ABI_TRAMP_ADDR */
+#else
+/*
+ * arm64: an svc and a udf each; ctx->nr is 0, 8, 16.  Not at 1 MB as on
+ * x86: Plan 9 arm64 programs start at 64 KB and their heap would run
+ * into it.  Just under 64 GB, below Plan 9's Tos page, nothing is put
+ * (room for its data page and 64 KB alignment with 64 KB pages too).
+ */
+#define ABI_TRAMP_ADDR		((64UL << 30) - 0x40000)
+#define ABI_TRAMP_ENTRY		(ABI_TRAMP_ADDR + 0)
+#define ABI_TRAMP_RETURN	(ABI_TRAMP_ADDR + 8)
+#define ABI_TRAMP_CALL		(ABI_TRAMP_ADDR + 16)
+#define ABI_TRAMP_ENTRY32	ABI_TRAMP_ENTRY		/* (none) */
+#define ABI_TRAMP_RETURN32	ABI_TRAMP_RETURN
+#define ABI_TRAMP_CALL32	ABI_TRAMP_CALL
+#define ABI_TRAMP_END		24
+#endif
 #define ABI_TRAMP_DATA		(ABI_TRAMP_ADDR + PAGE_SIZE)
 
 struct abi_sigact {
@@ -290,12 +319,24 @@ struct abi_sigact {
 	u64		mask;
 };
 
+#ifdef ABI_ARCH_X86_64
 /* Layout of the frame Linux pushes for a signal handler (x86_64). */
 struct abi_linux_sigframe {
 	u64			pretcode;
 	struct ucontext		uc;
 	struct siginfo		info;
 };
+#else
+/*
+ * arm64 (struct rt_sigframe): the handler is entered with sp at the
+ * frame, x1 = &info, x2 = &uc, and lr at the restorer; a frame record
+ * follows (where the uc_mcontext.__reserved records end).
+ */
+struct abi_linux_sigframe {
+	struct siginfo		info;
+	struct ucontext		uc;
+};
+#endif
 
 /*
  * ... and for a 32-bit task (rt_sigframe_ia32): the handler is entered
@@ -352,6 +393,20 @@ static inline bool abi_is_error(long ret)
 	return (unsigned long)ret >= (unsigned long)-MAX_ERRNO;
 }
 
+#ifdef ABI_ARCH_ARM64
+/*
+ * arm64: the arguments in x0-x7 and the number in x8 (FreeBSD,
+ * OpenBSD, illumos) or x17 (NetBSD)
+ */
+static inline void abi_decode_arm64(struct abi_ctx *ctx, int nrreg)
+{
+	int i;
+
+	ctx->nr = ctx->sv_x[nrreg];
+	for (i = 0; i < 8 && i < ABI_MAXARGS; i++)
+		ctx->args[i] = ctx->sv_x[i];
+}
+#else
 /* x86_64 SysV style calling convention shared by the BSDs and illumos */
 static inline void abi_decode_sysv(struct abi_ctx *ctx)
 {
@@ -363,5 +418,6 @@ static inline void abi_decode_sysv(struct abi_ctx *ctx)
 	ctx->args[4] = ctx->sv_r8;
 	ctx->args[5] = ctx->sv_r9;
 }
+#endif
 
 #endif /* _ABIEMU_ABIEMU_H */

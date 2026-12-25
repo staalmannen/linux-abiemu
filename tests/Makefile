@@ -62,6 +62,34 @@ run-bsd386:
 			grep -a -E '^(RESULT|MISSING|\[)'; \
 	else echo "RESULT bsd386: SKIP (no roots/bsd386)"; fi
 
+# arm64: the BSD workload and the threads tests on the arm64 roots
+# (fetch-roots.sh roots bsdarm64), in qemu-system-aarch64.  Not part of
+# "run"; needs an arm64 kernel and its modules, an arm64 busybox and the
+# modules built with ../scripts/cross-build.sh:
+#   make run-arm64 KVER=... KERNEL=vmlinuz KMODDIR=.../lib/modules/KVER \
+#	BUSYBOX=arm64/busybox MODTOP=build-arm64
+# (the BSD roots in roots/bsdarm64, Plan 9 test programs, and 9front arm64
+# programs built in roots/9front386 by an x86 guest first)
+run-arm64:
+	@if [ -z "$(MODTOP)" ]; then echo "RESULT arm64: SKIP (no MODTOP)"; \
+	elif [ ! -d roots/bsdarm64 ]; then echo "RESULT arm64: SKIP (no roots/bsdarm64)"; \
+	else \
+		ROOTS="$(foreach o,freebsd netbsd openbsd,$(if $(wildcard roots/bsdarm64/$(o)/bin/sh),-r $(o)=roots/bsdarm64/$(o)))"; \
+		ARCH=arm64 ./run-qemu.sh $$ROOTS bsdarm64/guest.sh workload.sh expected.txt \
+			../scripts/abiemu-chroot | grep -a -E '^(RESULT|MISSING|\[)'; \
+		$(MAKE) -s -C xlink arm64 >/dev/null; \
+		ARCH=arm64 ./run-qemu.sh $$ROOTS xlink/guest.sh $$(ls xlink/arm64/*-*bsd 2>/dev/null) | \
+			grep -a -E '^(RESULT [a-z0-9]+-|counter|\[)'; \
+	fi
+	@if [ -n "$(MODTOP)" ]; then \
+		$(MAKE) -s -C plan9 arm64 >/dev/null && \
+		ARCH=arm64 ./run-qemu.sh plan9/guest.sh plan9/arm64/p9test plan9/arm64/p9net \
+			plan9/arm64/p9draw plan9/arm64/p9mem | grep -a -E '^RESULT'; \
+	fi
+	@if [ -z "$(MODTOP)" ]; then :; \
+	elif [ -x roots/9front386/amd64/bin/7c ]; then sh 9frontarm64/run.sh; \
+	else echo "RESULT 9frontarm64: SKIP (no 7c in roots/9front386)"; fi
+
 # BSD networking between the FreeBSD and NetBSD roots
 run-bsdnet:
 	@if [ -d roots/freebsd/bin ] && [ -e roots/netbsd/usr/bin/nc ]; then \

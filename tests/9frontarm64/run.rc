@@ -1,0 +1,23 @@
+#!/bin/rc
+# Runs in the 9front root on arm64, with only arm64 commands in /bin:
+# rc, cat, echo, ls, wc, 7c and 7l built by build.rc.  guest.sh checks
+# the output (there is no arm64 grep here).
+cd /usr/glenda
+ref/tarm64 a b
+
+x=(a b c)
+echo $#x words: $x
+fn f { echo in f $* }
+f 1 2
+for(i in 1 2 3) echo -n $i
+echo
+echo piped | cat
+echo hello there | wc -w
+wc run.rc
+ls -d /usr/glenda
+if(~ $x(2) b) echo match
+
+# the compiler: the same object and binary as the amd64 cross compiler
+cd o	# (guest.sh made it: no arm64 mkdir)
+if(7c ../tarm64.c && 7l -o tarm64 tarm64.7) echo ok arm64 compiler runs
+if not echo not ok arm64 compiler runs

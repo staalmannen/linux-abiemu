@@ -1,0 +1,97 @@
+/* SPDX-License-Identifier: GPL-2.0 */
+/*
+ * abiemu - what the core needs to know about the CPU: where the system
+ * call number, the arguments, the result, the stack pointer and the
+ * program counter are kept in struct pt_regs, and how Linux is told to
+ * skip a system call.  One section per architecture.
+ */
+#ifndef _ABIEMU_ARCH_H
+#define _ABIEMU_ARCH_H
+
+#include <linux/ptrace.h>
+
+#if defined(CONFIG_X86_64)
+
+#define ABI_ARCH_X86_64		1
+#define ABI_ARCH_NAME		"amd64"
+/* bytes of the system call instruction ("syscall", "int $0x80") */
+#define ABI_SC_INSN_LEN		2
+/* below the user stack pointer that a native call may not touch */
+#define ABI_REDZONE		128
+
+static inline unsigned long abi_regs_nr(struct pt_regs *r)	{ return r->orig_ax; }
+static inline void abi_regs_skip(struct pt_regs *r)		{ r->orig_ax = -1; }
+static inline unsigned long abi_regs_sp(struct pt_regs *r)	{ return r->sp; }
+static inline void abi_regs_set_sp(struct pt_regs *r, unsigned long v) { r->sp = v; }
+static inline unsigned long abi_regs_pc(struct pt_regs *r)	{ return r->ip; }
+static inline void abi_regs_set_pc(struct pt_regs *r, unsigned long v) { r->ip = v; }
+static inline unsigned long abi_regs_ret(struct pt_regs *r)	{ return r->ax; }
+static inline void abi_regs_set_ret(struct pt_regs *r, unsigned long v) { r->ax = v; }
+/* the first argument of a Linux signal handler (the signal number) */
+static inline unsigned long abi_regs_arg0(struct pt_regs *r)	{ return r->di; }
+
+/* user registers a native call may change, saved at entry */
+#define ABI_ARCH_SAVED_REGS \
+	unsigned long sv_nr, sv_di, sv_si, sv_dx, sv_r10, sv_r8, sv_r9, \
+		      sv_bx, sv_cx, sv_bp;	/* 32-bit */
+
+#elif defined(CONFIG_ARM64)
+
+#include <asm/syscall.h>
+
+#define ABI_ARCH_ARM64		1
+#define ABI_ARCH_NAME		"arm64"
+#define ABI_SC_INSN_LEN		4	/* svc #0 */
+#define ABI_REDZONE		0
+
+/* PSTATE.C: the BSDs' error flag, as CF is on x86 */
+#define ABI_PSR_C		0x20000000UL
+
+static inline unsigned long abi_regs_nr(struct pt_regs *r)	{ return r->syscallno; }
+static inline void abi_regs_skip(struct pt_regs *r)		{ r->syscallno = NO_SYSCALL; }
+static inline unsigned long abi_regs_sp(struct pt_regs *r)	{ return r->sp; }
+static inline void abi_regs_set_sp(struct pt_regs *r, unsigned long v) { r->sp = v; }
+static inline unsigned long abi_regs_pc(struct pt_regs *r)	{ return r->pc; }
+static inline void abi_regs_set_pc(struct pt_regs *r, unsigned long v) { r->pc = v; }
+static inline unsigned long abi_regs_ret(struct pt_regs *r)	{ return r->regs[0]; }
+static inline void abi_regs_set_ret(struct pt_regs *r, unsigned long v) { r->regs[0] = v; }
+static inline unsigned long abi_regs_arg0(struct pt_regs *r)	{ return r->regs[0]; }
+
+/*
+ * x0-x17 as they were at the svc: arguments (x0-x7), the number
+ * (x8, NetBSD's x17) and the rest of the scratch registers, which the
+ * foreign kernels preserve and a native call may not.
+ */
+#define ABI_ARCH_SAVED_REGS \
+	unsigned long sv_nr, sv_x[18];
+
+/*
+ * The calls arm64 has only in their newer form: numbers of our own,
+ * which abi_native() turns into the newer call (core/legacy.c), so
+ * that the personalities can name them as on x86-64.
+ */
+#include <asm/unistd.h>
+#define ABI_NR_LEGACY		0x20000
+#define __NR_chmod		(ABI_NR_LEGACY + 0)
+#define __NR_chown		(ABI_NR_LEGACY + 1)
+#define __NR_lchown		(ABI_NR_LEGACY + 2)
+#define __NR_dup2		(ABI_NR_LEGACY + 3)
+#define __NR_fork		(ABI_NR_LEGACY + 4)
+#define __NR_vfork		(ABI_NR_LEGACY + 5)
+#define __NR_getpgrp		(ABI_NR_LEGACY + 6)
+#define __NR_link		(ABI_NR_LEGACY + 7)
+#define __NR_mkdir		(ABI_NR_LEGACY + 8)
+#define __NR_poll		(ABI_NR_LEGACY + 9)
+#define __NR_readlink		(ABI_NR_LEGACY + 10)
+#define __NR_rename		(ABI_NR_LEGACY + 11)
+#define __NR_rmdir		(ABI_NR_LEGACY + 12)
+#define __NR_select		(ABI_NR_LEGACY + 13)
+#define __NR_symlink		(ABI_NR_LEGACY + 14)
+#define __NR_unlink		(ABI_NR_LEGACY + 15)
+#define __NR_utimes		(ABI_NR_LEGACY + 16)
+
+#else
+#error "abiemu supports x86_64 and arm64"
+#endif
+
+#endif /* _ABIEMU_ARCH_H */

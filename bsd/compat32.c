@@ -13,7 +13,9 @@
 #include <linux/uaccess.h>
 #include <linux/signal.h>
 #include <linux/time.h>
+#ifdef CONFIG_X86_64
 #include <asm/prctl.h>
+#endif
 #include <linux/time32.h>
 #include <linux/timekeeping.h>
 #include <linux/namei.h>
@@ -37,7 +39,7 @@ int abi_bsd_decode32(struct abi_ctx *ctx)
 	for (i = 0; i < NWORDS; i++)
 		if (get_user(word[i], (u32 __user *)(sp + 4 * i)))
 			break;
-	ctx->nr = (u32)ctx->regs->orig_ax;
+	ctx->nr = (u32)abi_regs_nr(ctx->regs);
 	ctx->flags &= ~BSD_F_RET64;
 	if (ctx->nr == 0) {
 		ctx->nr = word[0];
@@ -245,18 +247,31 @@ EXPORT_SYMBOL_GPL(bsd_sys_nanosleep);
 
 long abi_bsd_set_tls(struct abi_ctx *ctx, unsigned long base)
 {
+#ifdef ABI_ARCH_ARM64
+	/* TPIDR_EL0, and the copy the context switch loads it from */
+	preempt_disable();
+	current->thread.uw.tp_value = base;
+	write_sysreg(base, tpidr_el0);
+	preempt_enable();
+	return 0;
+#else
 	if (abi_user32(ctx->regs)) {
 		abi32_set_gs((u32)base);
 		return 0;
 	}
 	return abi_native2(ctx, __NR_arch_prctl, ARCH_SET_FS, base);
+#endif
 }
 EXPORT_SYMBOL_GPL(abi_bsd_set_tls);
 
 /* only for i386 programs: x86-64 ones read %fs with arch_prctl */
 long abi_bsd_get_tls(struct abi_ctx *ctx, unsigned long *base)
 {
+#ifdef ABI_ARCH_ARM64
+	*base = read_sysreg(tpidr_el0);
+#else
 	*base = current->thread.gsbase;
+#endif
 	return 0;
 }
 EXPORT_SYMBOL_GPL(abi_bsd_get_tls);

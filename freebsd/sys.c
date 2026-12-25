@@ -22,7 +22,9 @@
 #include <linux/uuid.h>
 #include <linux/dcache.h>
 #include <asm/unistd.h>
+#ifdef CONFIG_X86_64
 #include <asm/prctl.h>
+#endif
 
 #include "freebsd.h"
 
@@ -584,6 +586,10 @@ static long freebsd_sys_sysarch(struct abi_ctx *ctx)
 		}
 		return -EINVAL;
 	}
+#ifdef ABI_ARCH_ARM64
+	/* (arm64 programs set TPIDR_EL0 themselves) */
+	return -EINVAL;
+#else
 	switch ((int)ctx->args[0]) {
 	case 129:	/* AMD64_SET_FSBASE */
 		if (get_user(base, (unsigned long __user *)ctx->args[1]))
@@ -599,6 +605,7 @@ static long freebsd_sys_sysarch(struct abi_ctx *ctx)
 		return abi_native2(ctx, __NR_arch_prctl, ARCH_GET_GS, ctx->args[1]);
 	}
 	return -EINVAL;
+#endif
 }
 
 /*
@@ -616,8 +623,9 @@ static long freebsd_sys_wait6(struct abi_ctx *ctx)
 	case 7:		pid = -1; break;			/* P_ALL */
 	default:	return -EINVAL;
 	}
-	if (ctx->args[5])		/* siginfo: not filled in */
-		clear_user((void __user *)ctx->args[5], 80);
+	/* siginfo: not filled in */
+	if (ctx->args[5] && clear_user((void __user *)ctx->args[5], 80))
+		return -EFAULT;
 	/* struct __wrusage starts with the rusage of the child itself */
 	ctx->args[0] = pid;
 	ctx->args[1] = ctx->args[2];
@@ -923,7 +931,7 @@ const struct abi_sysent freebsd_sysent[] = {
 
 	/* memory */
 	S(mmap)		= ABI_EMUL("mmap", 6, freebsd_sys_mmap),
-	S(munmap)	= ABI_PASS("munmap", 2, __NR_munmap),
+	S(munmap)	= ABI_EMUL("munmap", 2, abi_bsd_sys_munmap),
 	S(mprotect)	= ABI_PASS("mprotect", 3, __NR_mprotect),
 	S(madvise)	= ABI_EMUL("madvise", 3, bsd_sys_madvise),
 	S(msync)	= ABI_EMUL("msync", 3, freebsd_sys_msync),

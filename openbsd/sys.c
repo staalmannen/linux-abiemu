@@ -17,7 +17,9 @@
 #include <linux/cpumask.h>
 #include <linux/sched/signal.h>
 #include <asm/unistd.h>
+#ifdef CONFIG_X86_64
 #include <asm/prctl.h>
+#endif
 #include <asm/ioctls.h>
 #include <linux/futex.h>
 
@@ -276,6 +278,7 @@ static long openbsd_sys_set_tcb(struct abi_ctx *ctx)
 	return abi_bsd_set_tls(ctx, ctx->args[0]);
 }
 
+#ifdef ABI_ARCH_X86_64
 static long openbsd_get_tcb_post(struct abi_ctx *ctx, long ret)
 {
 	unsigned long v;
@@ -285,18 +288,24 @@ static long openbsd_get_tcb_post(struct abi_ctx *ctx, long ret)
 	return get_user(v, (unsigned long __user *)ctx->priv[0]) ? -EFAULT : v;
 }
 
+#endif
+
 static long openbsd_sys_get_tcb(struct abi_ctx *ctx)
 {
-	void __user *g = abi_gap(ctx, sizeof(long));
 	unsigned long base;
 
-	if (abi_user32(ctx->regs)) {
-		abi_bsd_get_tls(ctx, &base);
-		return (u32)base;
+#ifdef ABI_ARCH_X86_64
+	if (!abi_user32(ctx->regs)) {
+		void __user *g = abi_gap(ctx, sizeof(long));
+
+		ctx->priv[0] = (unsigned long)g;
+		ctx->post = openbsd_get_tcb_post;
+		return abi_native2(ctx, __NR_arch_prctl, ARCH_GET_FS,
+				   (unsigned long)g);
 	}
-	ctx->priv[0] = (unsigned long)g;
-	ctx->post = openbsd_get_tcb_post;
-	return abi_native2(ctx, __NR_arch_prctl, ARCH_GET_FS, (unsigned long)g);
+#endif
+	abi_bsd_get_tls(ctx, &base);	/* %gs base, TPIDR_EL0 */
+	return abi_user32(ctx->regs) ? (u32)base : base;
 }
 
 static long openbsd_sys_seteuid(struct abi_ctx *ctx)
@@ -355,18 +364,20 @@ long openbsd_sys_threxit(struct abi_ctx *ctx)
  */
 long openbsd_sys_futex(struct abi_ctx *ctx)
 {
-	int priv = ctx->args[1] & 128;
-
+	/*
+	 * FUTEX_PRIVATE_FLAG (128) is ignored: abi_futex_wait() sleeps on
+	 * the shared key, and a private wake would not find it.
+	 */
 	switch (ctx->args[1] & 127) {
 	case 1:
 		return abi_futex_wait(ctx, ctx->args[0], ctx->args[2],
 				      ctx->args[3], 0, false);
 	case 2:
 		return abi_native3(ctx, __NR_futex, ctx->args[0],
-				   FUTEX_WAKE | priv, ctx->args[2]);
+				   FUTEX_WAKE, ctx->args[2]);
 	case 3:	/* wake val, requeue up to (int)timeout onto g */
 		return abi_native5(ctx, __NR_futex, ctx->args[0],
-				   FUTEX_REQUEUE | priv, ctx->args[2],
+				   FUTEX_REQUEUE, ctx->args[2],
 				   ctx->args[3], ctx->args[4]);
 	}
 	return -ENOSYS;
@@ -690,7 +701,7 @@ const struct abi_sysent openbsd_sysent[] = {
 	/* memory */
 	S(mmap)		= ABI_EMUL("mmap", 6, openbsd_sys_mmap),
 	S(mquery)	= ABI_EMUL("mquery", 6, openbsd_sys_mquery),
-	S(munmap)	= ABI_PASS("munmap", 2, __NR_munmap),
+	S(munmap)	= ABI_EMUL("munmap", 2, abi_bsd_sys_munmap),
 	S(mprotect)	= ABI_PASS("mprotect", 3, __NR_mprotect),
 	S(madvise)	= ABI_EMUL("madvise", 3, bsd_sys_madvise),
 	S(msync)	= ABI_EMUL("msync", 3, openbsd_sys_msync),

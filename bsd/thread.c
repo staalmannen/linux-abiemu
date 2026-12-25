@@ -11,6 +11,7 @@
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/sched.h>
+#include <linux/atomic.h>
 #include <linux/sched/signal.h>
 #include <linux/hashtable.h>
 #include <linux/mm.h>
@@ -477,7 +478,7 @@ void abi_kcv_wake(unsigned long uaddr, bool all)
 	u32 *slot = kcv_slot(uaddr);
 
 	/* atomic: wakers in other processes share the slot */
-	__atomic_add_fetch(slot, 1, __ATOMIC_SEQ_CST);
+	atomic_inc((atomic_t *)slot);
 	/* all sleepers recheck; waking one precisely is not worth it */
 	wake_up_interruptible_all(&kcv_wq);
 }

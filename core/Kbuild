@@ -3,3 +3,5 @@ ccflags-y := -I$(src)/../include
 
 obj-m := abiemu.o
 abiemu-y := main.o syscall.o exec.o vfs.o signal.o
+# the calls arm64 has only in their newer form
+abiemu-$(CONFIG_ARM64) += legacy.o

@@ -62,6 +62,7 @@ static const struct abi_bsd_ops openbsd_bsd_ops = {
 	.sock_nonblock	= 0x4000,
 	.msg_nosignal	= 0x400,
 	.f_dupfd_cloexec = 10,
+	.a64_conv	= BSD_A64_X8,	/* number in x8 */
 };
 
 #define NT_OPENBSD_IDENT	1
@@ -119,7 +120,11 @@ static void openbsd_exec_setup(struct pt_regs *regs)
 	unsigned long phdr = 0;
 
 	abi_auxv_rewrite(regs->sp, openbsd_auxv, &phdr);
+#ifdef ABI_ARCH_ARM64
+	regs->regs[2] = 0;	/* no cleanup function */
+#else
 	regs->dx = 0;		/* no cleanup function */
+#endif
 }
 
 static struct abi_personality openbsd_personality = {

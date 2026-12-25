@@ -11,13 +11,50 @@
 /* a Linux call by name, or for a 386 program the i386 call numbered n32 */
 #define P9_NR(name, n32) \
 	(abi_user32(ctx->regs) ? ABI_NR_I386 + (n32) : __NR_##name)
-#define P9_UTZERO	0x200000UL
+/*
+ * A kernel system call entry point called directly (p9_ksym()), with
+ * its arguments in a pt_regs as the system call path gives them.
+ */
+#ifdef ABI_ARCH_ARM64
+#define P9_KSYS(name)	"__arm64_sys_" name
+static inline void p9_ksys_args(struct pt_regs *r, unsigned long a0,
+				unsigned long a1, unsigned long a2,
+				unsigned long a3, unsigned long a4)
+{
+	r->regs[0] = a0; r->regs[1] = a1; r->regs[2] = a2;
+	r->regs[3] = a3; r->regs[4] = a4;
+}
+#else
+#define P9_KSYS(name)	"__x64_sys_" name
+static inline void p9_ksys_args(struct pt_regs *r, unsigned long a0,
+				unsigned long a1, unsigned long a2,
+				unsigned long a3, unsigned long a4)
+{
+	r->di = a0; r->si = a1; r->dx = a2; r->r10 = a3; r->r8 = a4;
+}
+#endif
+
 #define P9_USTKSIZE	(16UL << 20)	/* the stack of a process */
-#define P9_S_MAGIC	0x8a97		/* amd64, with HDR_MAGIC */
-#define P9_HDRSZ	40
+#define P9_HDRSZ	40		/* with HDR_MAGIC: + a 64-bit entry */
+#ifdef ABI_ARCH_ARM64
+/*
+ * arm64 binaries (7l): text at 64 KB, data on the next 64 KB.  The Tos
+ * page cannot go below the text as for amd64; it goes at 64 GB, far
+ * above the heap and below the stack and mappings even with 39-bit
+ * addresses.
+ */
+#define P9_MAGIC	0x8c47		/* R_MAGIC: arm64, with HDR_MAGIC */
+#define P9_UTZERO	0x10000UL
+#define P9_DATARND	0x10000UL
+#define P9_TOS_PAGE	((64UL << 30) - PAGE_SIZE)
+#else
+#define P9_MAGIC	0x8a97		/* S_MAGIC: amd64, with HDR_MAGIC */
+#define P9_UTZERO	0x200000UL
+#define P9_DATARND	0x200000UL
+#define P9_TOS_PAGE	(P9_UTZERO - PAGE_SIZE)
+#endif
 
 /* the Tos ("top of stack") page, shared between kernel and user */
-#define P9_TOS_PAGE	(P9_UTZERO - PAGE_SIZE)
 #define P9_TOS_SIZE	72
 #define P9_TOS		(P9_TOS_PAGE + PAGE_SIZE - P9_TOS_SIZE)
 #define P9_TOS_PID	64		/* offsetof(Tos, pid) */
@@ -99,11 +136,20 @@ void p9_errsave_exit(void);
 bool p9_exitmsg_take(pid_t pid, char *buf);
 void p9_exitmsg_forget(pid_t pid);
 /* the Plan 9 amd64 Ureg */
+#ifdef ABI_ARCH_ARM64
+/* /arm64/include/ureg.h */
+struct p9_ureg {
+	u64	r[31];			/* r30 is the link register */
+	u64	sp, pc, psr, type;
+};
+#define P9_PSR_USER	0xf0000000UL	/* NZCV: what a Ureg may change */
+#else
 struct p9_ureg {
 	u64	ax, bx, cx, dx, si, di, bp, r8, r9, r10, r11, r12, r13, r14, r15;
 	u16	ds, es, fs, gs;
 	u64	type, error, pc, cs, flags, sp, ss;
 };
+#endif
 
 /* debug.c: /proc for debuggers */
 enum { P9DBG_MEM, P9DBG_REGS, P9DBG_KREGS, P9DBG_FPREGS, P9DBG_TEXT };

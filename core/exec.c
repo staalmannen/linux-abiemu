@@ -43,7 +43,7 @@ static bool abi_elf_ok(const struct elfhdr *eh)
 	return !memcmp(eh->e_ident, ELFMAG, SELFMAG) &&
 	       eh->e_ident[EI_CLASS] == ELFCLASS64 &&
 	       eh->e_ident[EI_DATA] == ELFDATA2LSB &&
-	       eh->e_machine == EM_X86_64 &&
+	       eh->e_machine == ELF_ARCH &&
 	       (eh->e_type == ET_EXEC || eh->e_type == ET_DYN) &&
 	       eh->e_phentsize == sizeof(struct elf_phdr) &&
 	       eh->e_phnum > 0 && eh->e_phnum <= 64;
@@ -57,6 +57,8 @@ static bool abi_elf32_ok(const void *buf, struct elfhdr *eh)
 {
 	const struct elf32_hdr *h = buf;
 
+	if (!IS_ENABLED(CONFIG_X86_64))
+		return false;	/* (no 32-bit programs elsewhere yet) */
 	if (memcmp(h->e_ident, ELFMAG, SELFMAG) ||
 	    h->e_ident[EI_CLASS] != ELFCLASS32 ||
 	    h->e_ident[EI_DATA] != ELFDATA2LSB || h->e_machine != EM_386 ||

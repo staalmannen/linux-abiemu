@@ -107,7 +107,7 @@ int p9_mem_share(void)
 	if (p9_mem_current())
 		return 0;
 	if (!p9_mremap)
-		p9_mremap = p9_ksym("__x64_sys_mremap");
+		p9_mremap = p9_ksym(P9_KSYS("mremap"));
 	if (!p9_mremap)
 		return -ENOSYS;
 	if (!base || end <= base)
@@ -309,10 +309,9 @@ void p9_mem_fork_return(void)
 	err = IS_ERR_VALUE(addr) ? (long)addr : p9_mem_copy(m, addr, len);
 	p9_mem_copied(found);
 	if (!err) {
-		r = (struct pt_regs){
-			.di = addr, .si = len, .dx = len,
-			.r10 = MREMAP_MAYMOVE | MREMAP_FIXED, .r8 = base,
-		};
+		r = (struct pt_regs){ };
+		p9_ksys_args(&r, addr, len, len,
+			     MREMAP_MAYMOVE | MREMAP_FIXED, base);
 		/* nothing may be mapped above the heap, or brk could not grow */
 		if (vm_munmap(base, m->size) || p9_mremap(&r) != base)
 			err = -ENOMEM;

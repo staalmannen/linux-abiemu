@@ -77,6 +77,7 @@ static const struct abi_bsd_ops freebsd_bsd_ops = {
 	.sock_nonblock	= 0x20000000,
 	.msg_nosignal	= 0x20000,
 	.f_dupfd_cloexec = 17,
+	.a64_conv	= BSD_A64_X8_INDIRECT,	/* number in x8; 0/198 take it from x0 */
 };
 
 static int freebsd_probe_elf(struct linux_binprm *bprm,
@@ -176,6 +177,12 @@ static void freebsd_exec_setup(struct pt_regs *regs)
 	st.rewrite = true;
 	abi_auxv_rewrite(regs->sp, freebsd_auxv, &st);
 
+#ifdef ABI_ARCH_ARM64
+	/* _start(ap): x0 at argc, x2 a cleanup function (none) */
+	regs->regs[0] = regs->sp;
+	regs->regs[2] = 0;
+	regs->regs[30] = regs->pc;
+#else
 	if (abi_user32(regs)) {
 		/* i386 _start: %esp at argc, %edx a cleanup function */
 		regs->dx = 0;
@@ -190,6 +197,7 @@ static void freebsd_exec_setup(struct pt_regs *regs)
 	regs->di = regs->sp;
 	regs->si = 0;
 	regs->sp = ((regs->sp - 8) & ~0xfUL) + 8;
+#endif
 }
 
 static struct abi_personality freebsd_personality = {

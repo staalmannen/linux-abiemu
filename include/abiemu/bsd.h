@@ -36,7 +36,19 @@ struct abi_bsd_ops {
 	 */
 	const struct abi_bsd_wide32 *wide32;	/* 0 terminated */
 	bool			time64_32;	/* i386 time_t is 64 bits */
+	/* arm64: where the call number is (BSD_A64_*) */
+	unsigned char		a64_conv;
 };
+
+/*
+ * arm64 system calls: the arguments are in x0-x7, errors set PSTATE.C
+ * with the errno in x0, a second result goes in x1.  The number:
+ */
+#define BSD_A64_X8		0	/* in x8 (OpenBSD) */
+#define BSD_A64_X8_INDIRECT	1	/* in x8; 0 and 198 take it from x0
+					   and shift the arguments (FreeBSD) */
+#define BSD_A64_SVC_IMM		2	/* "svc #nr"; 0 and 198 take it from
+					   x17 (NetBSD) */
 
 /*
  * i386 timespecs: FreeBSD's time_t is 32 bits there, NetBSD's and
@@ -93,7 +105,7 @@ static inline int abi_bsd_get_ulong(struct abi_ctx *ctx, unsigned long u,
 /* hw.machine, hw.machine_arch */
 static inline const char *abi_bsd_machine(void)
 {
-	return abi_user32(current_pt_regs()) ? "i386" : "amd64";
+	return abi_user32(current_pt_regs()) ? "i386" : ABI_ARCH_NAME;
 }
 
 /* a size_t in the calling program's memory (sysctl's *oldlenp) */
@@ -158,11 +170,16 @@ int abi_bsd_decode(struct abi_ctx *ctx);
 int abi_bsd_decode32(struct abi_ctx *ctx);
 void abi_bsd_set_result(struct abi_ctx *ctx, long ret);
 void abi_bsd_fork_child(struct abi_ctx *parent, struct pt_regs *child);
-/* Return a second value in %rdx (pipe(), fork(), ...). */
+/* Return a second value in %rdx, x1 on arm64 (pipe(), fork(), ...). */
 static inline void abi_bsd_retval2(struct abi_ctx *ctx, unsigned long v)
 {
+#ifdef ABI_ARCH_ARM64
+	ctx->sv_x[1] = v;
+	ctx->regs->regs[1] = v;
+#else
 	ctx->sv_dx = v;
 	ctx->regs->dx = v;
+#endif
 }
 
 /* Argument @n (>= 6) of a call made from a C stub: it is on the stack. */
@@ -172,9 +189,16 @@ static inline unsigned long abi_bsd_stackarg(struct abi_ctx *ctx, int n)
 
 	if (abi_user32(ctx->regs))	/* all of them were on the stack */
 		return n < ABI_MAXARGS ? ctx->args[n] : 0;
-
+#ifdef ABI_ARCH_ARM64
+	/* eight in registers, the rest from sp up */
+	if (n < 8)
+		return ctx->args[n];
+	if (get_user(v, (unsigned long __user *)(ctx->regs->sp + 8 * (n - 8))))
+		v = 0;
+#else
 	if (get_user(v, (unsigned long __user *)(ctx->regs->sp + 8 * (n - 5))))
 		v = 0;
+#endif
 	return v;
 }
 
@@ -334,6 +358,7 @@ void abi_kcv_wake(unsigned long uaddr, bool all);
 long abi_bsd_mmap(unsigned long addr, unsigned long len, int prot,
 		  unsigned long lflags, int fd, loff_t off,
 		  unsigned long align);
+long abi_bsd_sys_munmap(struct abi_ctx *ctx);
 
 /* sysctl (see bsd/sysctl.c) */
 #define ABI_SYSCTL_BUFSZ	256
