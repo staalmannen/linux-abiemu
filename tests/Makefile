@@ -87,8 +87,9 @@ run-arm64:
 			plan9/arm64/p9draw plan9/arm64/p9mem | grep -a -E '^RESULT'; \
 	fi
 	@if [ -z "$(MODTOP)" ]; then :; \
-	elif [ -x roots/9front386/amd64/bin/7c ]; then sh 9frontarm64/run.sh; \
-	else echo "RESULT 9frontarm64: SKIP (no 7c in roots/9front386)"; fi
+	elif [ -x roots/9front386/amd64/bin/5c ]; then \
+		sh 9frontcross/run.sh arm64; sh 9frontcross/run.sh arm; \
+	else echo "RESULT 9frontarm64: SKIP (no 7c, 5c in roots/9front386)"; fi
 
 # BSD networking between the FreeBSD and NetBSD roots
 run-bsdnet:

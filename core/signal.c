@@ -53,6 +53,14 @@ static const u32 abi_tramp_code[] = {
 	0x00000000,
 	0xd4000001,		/* +16: svc #0	(personality's tramp_call) */
 	0x00000000,
+	0x00000000, 0x00000000,
+	/* AArch32 tasks, at +32 of their page (ABI_TRAMP_ADDR32) */
+	0xef000000,		/* +32: svc #0 */
+	0xe7f000f0,		/*      udf */
+	0xef000000,		/* +40 */
+	0xe7f000f0,
+	0xef000000,		/* +48 */
+	0xe7f000f0,
 };
 #else
 static const u8 abi_tramp_code[] = {
@@ -105,23 +113,25 @@ static int abi_tramp_map(void)
 {
 	unsigned long addr;
 
-	addr = vm_mmap(abi_tramp_file, ABI_TRAMP_ADDR, PAGE_SIZE,
-		       PROT_READ | PROT_EXEC,
+	unsigned long base = abi_tramp_base(current_pt_regs());
+
+	addr = vm_mmap(abi_tramp_file, base, PAGE_SIZE, PROT_READ | PROT_EXEC,
 		       MAP_PRIVATE | MAP_FIXED_NOREPLACE, 0);
 	if (addr == -EEXIST)
 		return 0;		/* already there */
 	if (IS_ERR_VALUE(addr))
 		return addr;
-	addr = vm_mmap(NULL, ABI_TRAMP_DATA, PAGE_SIZE, PROT_READ | PROT_WRITE,
+	addr = vm_mmap(NULL, base + PAGE_SIZE, PAGE_SIZE, PROT_READ | PROT_WRITE,
 		       MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, 0);
 	if (IS_ERR_VALUE(addr) && addr != -EEXIST)
 		return addr;
 	return 0;
 }
 
-#define TRAMP_SLOT(field, sig) \
-	((u64 __user *)(ABI_TRAMP_DATA + \
+#define TRAMP_SLOT_OF(regs, field, sig) \
+	((u64 __user *)(abi_tramp_base(regs) + PAGE_SIZE + \
 			offsetof(struct abi_tramp_data, field[sig])))
+#define TRAMP_SLOT(field, sig)	TRAMP_SLOT_OF(current_pt_regs(), field, sig)
 
 /*
  * Change a signal action on behalf of a foreign program.  Must be the
@@ -171,7 +181,6 @@ long abi_sigaction(struct abi_ctx *ctx, int lsig,
 			ka.handler = ABI_TRAMP_ENTRY;
 			ka.flags |= SA_SIGINFO;
 		}
-#ifdef ABI_ARCH_X86_64
 		if (abi_user32(ctx->regs)) {
 			struct abi_ksigaction32 k32 = {
 				.handler = ka.handler == ABI_TRAMP_ENTRY ?
@@ -184,9 +193,7 @@ long abi_sigaction(struct abi_ctx *ctx, int lsig,
 			gact = abi_gap(ctx, sizeof(k32));
 			if (copy_to_user(gact, &k32, sizeof(k32)))
 				return -EFAULT;
-		} else
-#endif
-		{
+		} else {
 			gact = abi_gap(ctx, sizeof(ka));
 			if (copy_to_user(gact, &ka, sizeof(ka)))
 				return -EFAULT;
@@ -264,10 +271,12 @@ int abi_sigaction_task(struct task_struct *t, int lsig, struct abi_sigact *out)
 	out->flags = ka.sa.sa_flags & ~SA_RESTORER;
 	out->mask = ka.sa.sa_mask.sig[0];
 	if (abi_is_entry(out->handler)) {
-		if (access_process_vm(t, (unsigned long)TRAMP_SLOT(handler, lsig),
+		if (access_process_vm(t, (unsigned long)
+				      TRAMP_SLOT_OF(task_pt_regs(t), handler, lsig),
 				      &v, sizeof(v), FOLL_FORCE) == sizeof(v))
 			out->handler = v;
-		if (access_process_vm(t, (unsigned long)TRAMP_SLOT(flags, lsig),
+		if (access_process_vm(t, (unsigned long)
+				      TRAMP_SLOT_OF(task_pt_regs(t), flags, lsig),
 				      &v, sizeof(v), FOLL_FORCE) == sizeof(v))
 			out->flags = v;
 	}
@@ -366,8 +375,11 @@ long abi_sig_trap(struct abi_ctx *ctx)
 		int lsig = abi_regs_arg0(regs);
 		u64 handler;
 
+#ifdef ABI_ARCH_X86_64
+		/* (i386: on the stack; arm: in r0, as for 64-bit tasks) */
 		if (is32 && get_user(lsig, (s32 __user *)(abi_regs_sp(regs) + 4)))
 			lsig = 0;
+#endif
 		ret = -EFAULT;
 		if (lsig >= 1 && lsig <= _NSIG &&
 		    !get_user(handler, TRAMP_SLOT(handler, lsig))) {

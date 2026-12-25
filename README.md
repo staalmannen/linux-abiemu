@@ -311,10 +311,11 @@ the arm64 FreeBSD, NetBSD and OpenBSD base sets
 (`fetch-roots.sh tests/roots bsdarm64`), and the pthreads, kqueue and
 process-shared tests built for arm64 against their libraries. For Plan
 9 it runs the `plan9` test programs built for arm64 (with
-`aarch64-linux-gnu-gcc`), and `tests/9frontarm64`: an x86 guest first
-builds arm64 libraries, rc, a few commands, `7c`/`7l` and a test program
-with the compilers of `tests/roots/9front386`; the arm64 guest then runs
-them, the compiler included. It needs an arm64 kernel image with its
+`aarch64-linux-gnu-gcc`), and `tests/9frontcross`, once for arm64 and
+once for 32-bit arm: an x86 guest first builds the libraries, rc, a few
+commands, the compiler (`7c`/`7l` or `5c`/`5l`) and a test program with
+the compilers of `tests/roots/9front386`; the arm64 guest then runs
+them, the compiler included (the arm ones as AArch32 tasks). It needs an arm64 kernel image with its
 modules, a static arm64 busybox, and the modules from
 `scripts/cross-build.sh`:
 
@@ -504,6 +505,14 @@ Working (tested):
   and the compiler itself built by 9front's own compilers: the arm64
   `7c`/`7l`, running here, make the same object and binary as the
   amd64 cross compiler (`make run-arm64`).
+* Plan 9 arm programs (`5c`/`5l`) on an arm64 kernel, as 32-bit AArch32
+  tasks (where the CPU runs AArch32 code at EL0): their a.out
+  (`E_MAGIC`, text at 4 KB, so `vm.mmap_min_addr` must be 4096 as for
+  386), `SWI 0` with the number in `R0` and 4-byte arguments on the
+  stack, the 386 Tos, and notes with the arm `Ureg`. Tested as for
+  arm64: rc, cat, ls, wc and `5c`/`5l` built by 9front's compilers,
+  the arm compiler making the same object and binary as the amd64 one.
+  Not done yet for arm programs: `/proc` registers for acid.
 * OpenBSD's dynamic linker: `mquery` to find room for a library, maps
   with `__MAP_NOREPLACE`, the executable's base in `AT_BASE` for a
   static PIE, and binaries marked `ELFOSABI_OPENBSD`.
@@ -572,8 +581,12 @@ also run on arm64. The plan for other architectures, in this order:
    cross compiler) in an x86 guest, run in the arm64 one. Still to do:
    illumos (an unofficial arm64 port only); the `illumos` module is
    only built on x86 for now.
-3. **arm** (32-bit): on an arm kernel, or on arm64 where the CPU still
-   runs AArch32 code (`5c`/`5l` for Plan 9).
+3. **arm** (32-bit): Plan 9 done on arm64, as AArch32 tasks: rc, the
+   commands and `5c`/`5l`, cross-built by 9front's amd64 compilers, run
+   there. The core turns a personality's Linux calls into the arm EABI
+   ones for those tasks (`core/nrarm.h`). Still to do: the armv7 BSDs
+   (their ELF files, register layout and signal frames), and arm
+   kernels themselves (a 32-bit host).
 4. **mips64**, then **mips** (9front has `vc`/`vl` for 32-bit mips, and
    no mips64 compiler).
 5. **sparc64**: illumos/OpenSolaris and, for older programs, Solaris

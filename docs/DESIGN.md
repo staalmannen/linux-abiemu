@@ -4,7 +4,7 @@
 
 ```
 include/abiemu/abiemu.h   interface between the core and the personalities
-include/abiemu/arch.h     per-architecture register access (x86-64, arm64)
+include/abiemu/arch.h     per-architecture register access (x86-64, arm64, AArch32)
 include/abiemu/bsd.h      helpers shared by the BSD personalities
 core/                     abiemu.ko
   main.c                  personality registry, per-task state, tracepoints
@@ -665,6 +665,35 @@ Plan 9 on arm64 (`plan9/` under `ABI_ARCH_ARM64`), from 9front's
   `setpgid`, `mremap`) are `__arm64_sys_*`, with their arguments in
   `regs[0..4]` (`p9_ksys_args()`); the `errstr` kprobe reads its
   arguments with `regs_get_kernel_argument()`.
+
+32-bit arm programs on arm64 run as AArch32 (compat) tasks, as 386
+programs do on x86-64:
+
+* `abi_user32()` is `compat_user_mode()`. The task's stack pointer is
+  `regs[13]`, its link register `regs[14]`; a call instruction is 2
+  bytes in Thumb state, 4 otherwise (`abi_sc_insn_len()`).
+* `abi_native()` turns an arm64 call number into the arm EABI one of
+  the same name (`core/nrarm.h`, made by `scripts/gen-nr32.py` from the
+  arm64 headers' `unistd_compat_32.h`): `syscallno` and `r7` get the
+  number, `r0`-`r5` the arguments. The old calls arm64 lacks have their
+  arm numbers; the calls with a 64-bit argument (`pread64`, `pwrite64`,
+  `truncate`, `ftruncate`, `fallocate`, `fadvise64`) are rewritten into
+  arm's even register pairs. `ABI_NR_COMPAT + n` names arm call `n`.
+* Their trampoline page is at `ABI_TRAMP_ADDR32` (under 2 GB), with
+  A32 `svc #0` at +32, +40 and +48 (`abi_tramp_base()`). The
+  `sigaction` given to Linux has the i386 layout, which compat arm
+  shares; the signal number of a handler is in `r0`.
+
+Plan 9 arm (`5c`/`5l`), from 9front's `sys/src/9/omap`: the a.out is
+`E_MAGIC` (0x647) with a 32-byte header, text at 0x1020, data on the
+next page, as 386. The loader sets `TIF_32BIT` before
+`setup_new_exec()` and starts the task in `PSR_AA32_MODE_USR` with the
+stack in `regs[13]` and the Tos in `R0`. Calls are `SWI 0` with the
+number in `R0` and the arguments in 4-byte slots from `4(SP)`, decoded
+as 386 ones (arm's `va_arg` packs a `vlong` the same way). A note
+gives the handler `R0` = the 17-word `Ureg` (`r0`-`r12`, `sp`, `link`,
+`type`, `psr`, `pc`), built from the compat signal frame; `noted`
+copies it back with only NZCVQ taken from `psr`.
 
 `scripts/cross-build.sh` builds the modules in a copy of the tree for
 another architecture, and `tests/run-qemu.sh` with `ARCH=arm64` boots

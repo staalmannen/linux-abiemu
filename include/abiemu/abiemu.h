@@ -113,10 +113,10 @@ static inline bool abi_user32(struct pt_regs *regs)
 	return !user_64bit_mode(regs);
 }
 #else
-/* (no 32-bit programs yet on other architectures) */
+/* arm64: an AArch32 task (abi_native() runs the arm EABI call) */
 static inline bool abi_user32(struct pt_regs *regs)
 {
-	return false;
+	return abi_arch_user32(regs);
 }
 #endif
 
@@ -226,6 +226,8 @@ long abi_native(struct abi_ctx *ctx, int nr, unsigned long a0,
  * name (-ENOSYS if there is none); ABI_NR_I386 + n names i386 call n.
  */
 #define ABI_NR_I386			0x10000
+/* (the same on arm64: ABI_NR_COMPAT + n names arm EABI call n) */
+#define ABI_NR_COMPAT			ABI_NR_I386
 int abi_nr32(int nr);
 
 #define abi_native0(c, nr)		abi_native(c, nr, 0, 0, 0, 0, 0, 0)
@@ -300,12 +302,29 @@ int abi_elf_interp(struct linux_binprm *bprm, const struct elfhdr *eh,
 #define ABI_TRAMP_ENTRY		(ABI_TRAMP_ADDR + 0)
 #define ABI_TRAMP_RETURN	(ABI_TRAMP_ADDR + 8)
 #define ABI_TRAMP_CALL		(ABI_TRAMP_ADDR + 16)
-#define ABI_TRAMP_ENTRY32	ABI_TRAMP_ENTRY		/* (none) */
-#define ABI_TRAMP_RETURN32	ABI_TRAMP_RETURN
-#define ABI_TRAMP_CALL32	ABI_TRAMP_CALL
-#define ABI_TRAMP_END		24
+/*
+ * AArch32 tasks have their own page below 4 GB, from the same file:
+ * the A32 code at +32 (svc #0 and udf each).  At 2 GB: above the heap
+ * of a program loaded low, below the mappings that the kernel puts
+ * under the stack.
+ */
+#define ABI_TRAMP_ADDR32	0x7ffe0000UL
+#define ABI_TRAMP_ENTRY32	(ABI_TRAMP_ADDR32 + 32)
+#define ABI_TRAMP_RETURN32	(ABI_TRAMP_ADDR32 + 40)
+#define ABI_TRAMP_CALL32	(ABI_TRAMP_ADDR32 + 48)
+#define ABI_TRAMP_END		56
 #endif
 #define ABI_TRAMP_DATA		(ABI_TRAMP_ADDR + PAGE_SIZE)
+
+/* the trampoline page of a task (and its data page after it) */
+static inline unsigned long abi_tramp_base(struct pt_regs *regs)
+{
+#ifdef ABI_ARCH_ARM64
+	if (abi_user32(regs))
+		return ABI_TRAMP_ADDR32;
+#endif
+	return ABI_TRAMP_ADDR;
+}
 
 struct abi_sigact {
 	unsigned long	handler;	/* SIG_DFL, SIG_IGN or user function */

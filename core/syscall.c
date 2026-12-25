@@ -64,6 +64,109 @@ static void abi_restore_regs(struct abi_ctx *ctx, struct pt_regs *regs)
 	memcpy(regs->regs, ctx->sv_x, sizeof(ctx->sv_x));
 }
 
+#ifdef CONFIG_COMPAT
+#include <asm/unistd_compat_32.h>
+
+/* arm64 Linux call numbers -> arm EABI ones + 1 (0: none), see nrarm.h */
+static const short abi_nr32_tab[] = {
+#define NR32(n)		[__NR_##n] = __NR_compat32_##n + 1,
+#define NR32_AS(n, m)	[__NR_##n] = __NR_compat32_##m + 1,
+#include "nrarm.h"
+#undef NR32
+#undef NR32_AS
+};
+
+/* the calls arm64 has only in their newer form, which arm EABI has */
+static const short abi_nr32_legacy[] = {
+	[__NR_chmod - ABI_NR_LEGACY]	= __NR_compat32_chmod,
+	[__NR_chown - ABI_NR_LEGACY]	= __NR_compat32_chown32,
+	[__NR_lchown - ABI_NR_LEGACY]	= __NR_compat32_lchown32,
+	[__NR_dup2 - ABI_NR_LEGACY]	= __NR_compat32_dup2,
+	[__NR_fork - ABI_NR_LEGACY]	= __NR_compat32_fork,
+	[__NR_vfork - ABI_NR_LEGACY]	= __NR_compat32_vfork,
+	[__NR_getpgrp - ABI_NR_LEGACY]	= __NR_compat32_getpgrp,
+	[__NR_link - ABI_NR_LEGACY]	= __NR_compat32_link,
+	[__NR_mkdir - ABI_NR_LEGACY]	= __NR_compat32_mkdir,
+	[__NR_poll - ABI_NR_LEGACY]	= __NR_compat32_poll,
+	[__NR_readlink - ABI_NR_LEGACY]	= __NR_compat32_readlink,
+	[__NR_rename - ABI_NR_LEGACY]	= __NR_compat32_rename,
+	[__NR_rmdir - ABI_NR_LEGACY]	= __NR_compat32_rmdir,
+	[__NR_select - ABI_NR_LEGACY]	= __NR_compat32__newselect,
+	[__NR_symlink - ABI_NR_LEGACY]	= __NR_compat32_symlink,
+	[__NR_unlink - ABI_NR_LEGACY]	= __NR_compat32_unlink,
+	[__NR_utimes - ABI_NR_LEGACY]	= __NR_compat32_utimes,
+};
+
+/* the arm EABI number of arm64 call @nr, or -1 */
+int abi_nr32(int nr)
+{
+	if (nr >= ABI_NR_LEGACY)
+		return nr - ABI_NR_LEGACY < ARRAY_SIZE(abi_nr32_legacy) ?
+		       abi_nr32_legacy[nr - ABI_NR_LEGACY] : -1;
+	return nr >= 0 && nr < ARRAY_SIZE(abi_nr32_tab) ?
+	       abi_nr32_tab[nr] - 1 : -1;
+}
+EXPORT_SYMBOL_GPL(abi_nr32);
+
+/*
+ * The calls with a 64-bit argument, which arm EABI takes in an even
+ * register pair (low word first): rewrite them for a 32-bit task.
+ * Returns the arm number, or -1 if @nr is not one of them.
+ */
+static int abi_native32_wide(int nr, unsigned long *a)
+{
+	switch (nr) {
+	case __NR_pread64:		/* (fd, buf, count, pad, pos) */
+	case __NR_pwrite64:
+		a[5] = a[3] >> 32;
+		a[4] = (u32)a[3];
+		return nr == __NR_pread64 ? __NR_compat32_pread64 :
+					    __NR_compat32_pwrite64;
+	case __NR_truncate:		/* (path/fd, pad, length) */
+	case __NR_ftruncate:
+		a[3] = a[1] >> 32;
+		a[2] = (u32)a[1];
+		return nr == __NR_truncate ? __NR_compat32_truncate64 :
+					     __NR_compat32_ftruncate64;
+	case __NR_fallocate:		/* (fd, mode, offset, len) */
+		a[5] = a[3] >> 32;
+		a[4] = (u32)a[3];
+		a[3] = a[2] >> 32;
+		a[2] = (u32)a[2];
+		return __NR_compat32_fallocate;
+	case __NR_fadvise64:		/* arm_fadvise64_64(fd, advice, off, len) */
+		swap(a[1], a[3]);	/* (fd, advice, len, off) */
+		a[5] = a[2] >> 32;
+		a[4] = (u32)a[2];
+		a[2] = (u32)a[3];
+		a[3] = a[3] >> 32;
+		return __NR_compat32_arm_fadvise64_64;
+	}
+	return -1;
+}
+
+/* a call of an AArch32 task: the arm EABI call of that name */
+static long abi_native32(struct abi_ctx *ctx, int nr, unsigned long *a)
+{
+	struct pt_regs *regs = ctx->regs;
+	int n32 = nr >= ABI_NR_COMPAT && nr < ABI_NR_LEGACY ?
+		  nr - ABI_NR_COMPAT : abi_native32_wide(nr, a);
+	int i;
+
+	if (n32 < 0)
+		n32 = abi_nr32(nr);
+	if (n32 < 0)
+		return -ENOSYS;
+	regs->syscallno = n32;
+	regs->regs[7] = n32;
+	regs->orig_x0 = (u32)a[0];
+	for (i = 0; i < 6; i++)
+		regs->regs[i] = (u32)a[i];
+	ctx->state = ABI_ST_NATIVE;
+	return 0;
+}
+#endif
+
 long abi_native(struct abi_ctx *ctx, int nr, unsigned long a0,
 		unsigned long a1, unsigned long a2, unsigned long a3,
 		unsigned long a4, unsigned long a5)
@@ -71,6 +174,11 @@ long abi_native(struct abi_ctx *ctx, int nr, unsigned long a0,
 	struct pt_regs *regs = ctx->regs;
 	unsigned long a[6] = { a0, a1, a2, a3, a4, a5 };
 	int i;
+
+#ifdef CONFIG_COMPAT
+	if (abi_user32(regs))
+		return abi_native32(ctx, nr, a);
+#endif
 
 	/* the calls arm64 has only in their newer form */
 	if (nr >= ABI_NR_LEGACY) {
@@ -271,7 +379,7 @@ static void abi_back_up(struct abi_ctx *ctx, struct pt_regs *regs)
 	regs->ax = ctx->sv_nr;		/* the number register held the result */
 #endif
 	abi_regs_skip(regs);
-	abi_regs_set_pc(regs, abi_regs_pc(regs) - ABI_SC_INSN_LEN);
+	abi_regs_set_pc(regs, abi_regs_pc(regs) - abi_sc_insn_len(regs));
 }
 
 void abi_sys_enter(void *data, struct pt_regs *regs, long id)
@@ -308,11 +416,14 @@ void abi_sys_enter(void *data, struct pt_regs *regs, long id)
 	abi_save_regs(ctx, regs);
 
 	/* calls made by our signal trampoline, see signal.c */
-	if (unlikely(abi_regs_pc(regs) - ABI_SC_INSN_LEN - ABI_TRAMP_ADDR <
-		     ABI_TRAMP_END)) {
-		ctx->nr = abi_regs_pc(regs) - ABI_SC_INSN_LEN - ABI_TRAMP_ADDR;
+	if (unlikely(abi_regs_pc(regs) - abi_sc_insn_len(regs) -
+		     abi_tramp_base(regs) < ABI_TRAMP_END)) {
+		ctx->nr = abi_regs_pc(regs) - abi_sc_insn_len(regs) -
+			  abi_tramp_base(regs);
 #ifdef ABI_ARCH_X86_64
 		ctx->nr &= 15;		/* 32-bit: +16 */
+#else
+		ctx->nr &= 31;		/* 32-bit: +32 */
 #endif
 		memset(ctx->args, 0, sizeof(ctx->args));
 		ret = abi_sig_trap(ctx);

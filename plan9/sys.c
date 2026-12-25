@@ -632,7 +632,8 @@ static long p9_sys_pread(struct abi_ctx *ctx)
 	if ((long)ctx->args[3] == -1 || p9_noseek(ctx->args[0], FMODE_PREAD))
 		return abi_native3(ctx, __NR_read, ctx->args[0], ctx->args[1],
 				   ctx->args[2]);
-	if (abi_user32(ctx->regs))	/* i386 pread64: the offset in halves */
+	/* i386 pread64: the offset in halves (arm: the core splits it) */
+	if (IS_ENABLED(CONFIG_X86_64) && abi_user32(ctx->regs))
 		return abi_native5(ctx, ABI_NR_I386 + 180, ctx->args[0],
 				   ctx->args[1], ctx->args[2], (u32)ctx->args[3],
 				   ctx->args[3] >> 32);
@@ -658,7 +659,7 @@ static long p9_sys_pwrite(struct abi_ctx *ctx)
 	if ((long)ctx->args[3] == -1 || p9_noseek(ctx->args[0], FMODE_PWRITE))
 		return abi_native3(ctx, __NR_write, ctx->args[0], ctx->args[1],
 				   ctx->args[2]);
-	if (abi_user32(ctx->regs))
+	if (IS_ENABLED(CONFIG_X86_64) && abi_user32(ctx->regs))
 		return abi_native5(ctx, ABI_NR_I386 + 181, ctx->args[0],
 				   ctx->args[1], ctx->args[2], (u32)ctx->args[3],
 				   ctx->args[3] >> 32);
@@ -704,11 +705,12 @@ static long p9_sys_seek(struct abi_ctx *ctx)
 	}
 	ctx->post = p9_seek_post;
 	ctx->priv[0] = 0;
-	if (abi_user32(ctx->regs)) {	/* _llseek(fd, hi, lo, &res, whence) */
+	/* _llseek(fd, hi, lo, &res, whence): 140 on i386 and arm alike */
+	if (abi_user32(ctx->regs)) {
 		void __user *g = abi_gap(ctx, sizeof(s64));
 
 		ctx->priv[0] = (unsigned long)g;
-		return abi_native5(ctx, ABI_NR_I386 + 140, ctx->args[1],
+		return abi_native5(ctx, ABI_NR_COMPAT + 140, ctx->args[1],
 				   ctx->args[2] >> 32, (u32)ctx->args[2],
 				   (unsigned long)g, ctx->args[3]);
 	}
@@ -1368,8 +1370,8 @@ static long p9_sys_sleep(struct abi_ctx *ctx)
 	if (copy_to_user(g, &ts, sizeof(ts)))
 		return -EFAULT;
 	ctx->flags |= ABI_F_NORESTART;
-	if (abi_user32(ctx->regs))	/* clock_nanosleep_time64 */
-		return abi_native4(ctx, ABI_NR_I386 + 407, CLOCK_MONOTONIC, 0,
+	if (abi_user32(ctx->regs))	/* clock_nanosleep_time64 (i386, arm) */
+		return abi_native4(ctx, ABI_NR_COMPAT + 407, CLOCK_MONOTONIC, 0,
 				   (unsigned long)g, 0);
 	return abi_native2(ctx, __NR_nanosleep, (unsigned long)g, 0);
 }

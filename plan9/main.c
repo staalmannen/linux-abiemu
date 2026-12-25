@@ -212,7 +212,6 @@ static const char *const p9_argtypes[] = {
 	[PLAN9_SYS_pwrite] = "ipiv",	[PLAN9_SYS_tsemacquire] = "pu",
 };
 
-#ifdef ABI_ARCH_X86_64
 /*
  * A 386 call (int $64, rewritten): the number in AX, the arguments in
  * 4 byte slots above the return address, a vlong in two (va_arg, as the
@@ -220,7 +219,7 @@ static const char *const p9_argtypes[] = {
  */
 static int p9_decode386(struct abi_ctx *ctx, const char *types)
 {
-	u32 __user *ap = (u32 __user *)(ctx->regs->sp + 4);
+	u32 __user *ap = (u32 __user *)(abi_regs_sp(ctx->regs) + 4);
 	int i, slot = 0;
 
 	for (i = 0; i < 6; i++) {
@@ -249,7 +248,6 @@ static int p9_decode386(struct abi_ctx *ctx, const char *types)
 	}
 	return 0;
 }
-#endif
 
 static int p9_decode(struct abi_ctx *ctx)
 {
@@ -269,6 +267,15 @@ static int p9_decode(struct abi_ctx *ctx)
 	}
 	ctx->nr = ctx->regs->bp;
 #else
+	if (abi_user32(ctx->regs)) {	/* arm: SWI 0, the same as 386 */
+		ctx->nr = (u32)ctx->sv_x[0];
+		p9_errsave_take(NULL, 0);
+		if (p9_mlock_prologue(ctx))
+			return 0;
+		if (ctx->nr < ARRAY_SIZE(p9_argtypes))
+			types = p9_argtypes[ctx->nr];
+		return p9_decode386(ctx, types);
+	}
 	ctx->nr = ctx->sv_x[0];		/* svc #0 with the number in R0 */
 #endif
 	p9_errsave_take(NULL, 0);
@@ -488,6 +495,12 @@ static void p9_set_model(bool is386)
 #ifdef TS_COMPAT
 	current_thread_info()->status &= ~TS_COMPAT;
 #endif
+#elif defined(CONFIG_COMPAT)
+	/* as the ELF loader's COMPAT_SET_PERSONALITY(), or its undoing */
+	if (is386)
+		set_thread_flag(TIF_32BIT);
+	else
+		clear_thread_flag(TIF_32BIT);
 #endif
 }
 
@@ -503,6 +516,11 @@ static int p9_load_binary(struct linux_binprm *bprm)
 		is386 = false;
 #ifdef ABI_ARCH_X86_64
 	else if (be32(h) == P9_I_MAGIC && IS_ENABLED(CONFIG_IA32_EMULATION))
+		is386 = true;
+#elif defined(CONFIG_COMPAT)
+	else if (be32(h) == P9_E_MAGIC &&
+		 /* system_supports_32bit_el0() but for asymmetric systems */
+		 id_aa64pfr0_32bit_el0(read_sanitised_ftr_reg(SYS_ID_AA64PFR0_EL1)))
 		is386 = true;
 #endif
 	else
@@ -594,11 +612,17 @@ static int p9_load_binary(struct linux_binprm *bprm)
 	finalize_exec(bprm);
 #ifdef ABI_ARCH_ARM64
 	/*
-	 * start_thread() without its Spectre v4 hook, which is not
-	 * exported: SSBS stays clear, the safe setting.
+	 * start_thread() (or compat_start_thread()) without its Spectre v4
+	 * hook, which is not exported: SSBS stays clear, the safe setting.
 	 */
-	start_thread_common(current_pt_regs(), entry, PSR_MODE_EL0t);
-	current_pt_regs()->sp = sp;
+	if (is386) {
+		start_thread_common(current_pt_regs(), entry,
+				    PSR_AA32_MODE_USR);
+		current_pt_regs()->regs[13] = sp;
+	} else {
+		start_thread_common(current_pt_regs(), entry, PSR_MODE_EL0t);
+		current_pt_regs()->sp = sp;
+	}
 #else
 	start_thread(current_pt_regs(), entry, sp);
 #endif
@@ -621,7 +645,13 @@ static void p9_exec_setup(struct pt_regs *regs)
 
 	put_user(pid, (u32 __user *)p9_tos_pid(regs));
 #ifdef ABI_ARCH_ARM64
-	memset(regs->regs, 0, sizeof(regs->regs));
+	{
+		unsigned long sp32 = regs->regs[13];	/* an arm task's sp */
+
+		memset(regs->regs, 0, sizeof(regs->regs));
+		if (abi_user32(regs))
+			regs->regs[13] = sp32;
+	}
 	regs->regs[0] = p9_tos(regs);	/* execregs() returns the Tos */
 #else
 	regs->ax = p9_tos(regs);

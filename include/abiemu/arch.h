@@ -19,6 +19,8 @@
 /* below the user stack pointer that a native call may not touch */
 #define ABI_REDZONE		128
 
+/* the length of the call instruction of this task */
+static inline unsigned int abi_sc_insn_len(struct pt_regs *r)	{ return ABI_SC_INSN_LEN; }
 static inline unsigned long abi_regs_nr(struct pt_regs *r)	{ return r->orig_ax; }
 static inline void abi_regs_skip(struct pt_regs *r)		{ r->orig_ax = -1; }
 static inline unsigned long abi_regs_sp(struct pt_regs *r)	{ return r->sp; }
@@ -47,10 +49,35 @@ static inline unsigned long abi_regs_arg0(struct pt_regs *r)	{ return r->di; }
 /* PSTATE.C: the BSDs' error flag, as CF is on x86 */
 #define ABI_PSR_C		0x20000000UL
 
+/*
+ * 32-bit (AArch32) tasks, which a CONFIG_COMPAT kernel runs: their sp
+ * is r13 (compat_sp), and their svc is 2 bytes long in Thumb state.
+ */
+#ifdef CONFIG_COMPAT
+#define abi_arch_user32(r)	compat_user_mode(r)
+#define abi_arch_thumb(r)	compat_thumb_mode(r)
+#else
+#define abi_arch_user32(r)	false
+#define abi_arch_thumb(r)	false
+#endif
+
+static inline unsigned int abi_sc_insn_len(struct pt_regs *r)
+{
+	return abi_arch_thumb(r) ? 2 : ABI_SC_INSN_LEN;
+}
 static inline unsigned long abi_regs_nr(struct pt_regs *r)	{ return r->syscallno; }
 static inline void abi_regs_skip(struct pt_regs *r)		{ r->syscallno = NO_SYSCALL; }
-static inline unsigned long abi_regs_sp(struct pt_regs *r)	{ return r->sp; }
-static inline void abi_regs_set_sp(struct pt_regs *r, unsigned long v) { r->sp = v; }
+static inline unsigned long abi_regs_sp(struct pt_regs *r)
+{
+	return abi_arch_user32(r) ? r->regs[13] : r->sp;
+}
+static inline void abi_regs_set_sp(struct pt_regs *r, unsigned long v)
+{
+	if (abi_arch_user32(r))
+		r->regs[13] = v;
+	else
+		r->sp = v;
+}
 static inline unsigned long abi_regs_pc(struct pt_regs *r)	{ return r->pc; }
 static inline void abi_regs_set_pc(struct pt_regs *r, unsigned long v) { r->pc = v; }
 static inline unsigned long abi_regs_ret(struct pt_regs *r)	{ return r->regs[0]; }

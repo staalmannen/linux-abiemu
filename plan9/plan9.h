@@ -8,9 +8,16 @@
 
 #define P9_ERRMAX	128
 
-/* a Linux call by name, or for a 386 program the i386 call numbered n32 */
+/*
+ * a Linux call by name, or for a 386 program the i386 call numbered n32
+ * (on arm64 the core finds an arm program's arm EABI call by name)
+ */
+#ifdef ABI_ARCH_X86_64
 #define P9_NR(name, n32) \
 	(abi_user32(ctx->regs) ? ABI_NR_I386 + (n32) : __NR_##name)
+#else
+#define P9_NR(name, n32)	__NR_##name
+#endif
 /*
  * A kernel system call entry point called directly (p9_ksym()), with
  * its arguments in a pt_regs as the system call path gives them.
@@ -63,8 +70,11 @@ static inline void p9_ksys_args(struct pt_regs *r, unsigned long a0,
  * 386 binaries (8l): text at 4096 + the 32 byte header, data on the next
  * page, the entry point a 32-bit word.  They run as 32-bit (compat)
  * processes; their Tos, with 4 byte pointers, is on a page of its own.
+ * arm binaries (5l) on arm64 are laid out the same way, run as AArch32
+ * tasks and have the same Tos: below, "386" stands for both.
  */
 #define P9_I_MAGIC	0x01eb		/* 386 */
+#define P9_E_MAGIC	0x0647		/* arm */
 #define P9_UTZERO386	0x1000UL
 #define P9_HDRSZ386	32
 #define P9_TOS386_PAGE	0xeffff000UL

@@ -1,4 +1,4 @@
-/* Plan 9 arm64 calls, notes and formats: built with 7c/7l (tests/9frontarm64) */
+/* Plan 9 calls, notes and formats for arm64 and arm (7c/7l, 5c/5l): tests/9frontcross */
 #include <u.h>
 #include <libc.h>
 
@@ -37,7 +37,7 @@ main(int argc, char **argv)
 	vlong t0;
 
 	ok("argv", argc == 3 && strcmp(argv[1], "a") == 0);
-	fd = create("/tmp/tarm64.dat", ORDWR, 0644);
+	fd = create("/tmp/tcross.dat", ORDWR, 0644);
 	ok("create", fd >= 0);
 	ok("write", write(fd, "0123456789abcdef", 16) == 16);
 	ok("seek", seek(fd, 4, 0) == 4);
@@ -50,7 +50,7 @@ main(int argc, char **argv)
 	ok("pwrite landed", n == 6 && memcmp(buf, "01XY45", 6) == 0);
 	ok("seek big", seek(fd, 0x123456789LL, 0) == 0x123456789LL);
 	close(fd);
-	remove("/tmp/tarm64.dat");
+	remove("/tmp/tcross.dat");
 	ok("error string", open("/nonexistent", OREAD) < 0 &&
 	   (rerrstr(buf, sizeof buf), strstr(buf, "does not exist") != nil));
 	ok("getpid", getpid() > 1);
@@ -72,7 +72,7 @@ main(int argc, char **argv)
 	sleep(1000);
 	ok("alarm note", got == 1);
 
-	/* (arm64 divides by 0 without a trap: a fault instead) */
+	/* (arm divides by 0 without a trap: a fault instead) */
 	pid = fork();
 	if(pid == 0){
 		*(volatile int*)0 = 1;
@@ -93,6 +93,6 @@ main(int argc, char **argv)
 		print("# llud %llud lld %lld lud %lud d %d\n", (uvlong)7, (vlong)-3, 9UL, 11);
 		ok("formats uvlong", strcmp(fb, "       5") == 0);
 	}
-	print("tarm64 fails: %d\n", fails);
+	print("tcross fails: %d\n", fails);
 	exits(fails ? "fail" : nil);
 }

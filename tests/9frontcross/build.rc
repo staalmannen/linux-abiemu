@@ -1,0 +1,28 @@
+#!/bin/rc
+# Runs in the 9front386 root on amd64: build libraries, commands and the
+# compiler itself for $objtype (arm64 or arm, from env.rc) with 9front's
+# own compilers (cross-compiling), and a test program; guest-build.sh
+# takes them out for the arm64 guest (guest.sh), which runs them.
+# Lines starting "not ok" are checked.
+. /usr/glenda/env.rc
+fn step { if(! eval $*) echo not ok $1 }
+cd /sys/src/libc && step mk install >/dev/null >[2=1]
+cd /sys/src/libbio && step mk install >/dev/null >[2=1]
+cd /sys/src/cmd/rc && step mk install >/dev/null >[2=1]
+cd /sys/src/cmd
+for(c in cat echo ls wc){
+	if($O^c $c.c >/dev/null && $O^l -o /$objtype/bin/$c $c.$O) echo ok build $c
+	if not echo not ok build $c
+}
+# the compiler as a program of that architecture
+cd /sys/src/cmd/cc && step mk install >/dev/null >[2=1]
+cd /sys/src/cmd/$O^c && mk $O.out >/dev/null >[2=1] && cp $O.out /$objtype/bin/$O^c
+cd /sys/src/cmd/$O^l && mk $O.out >/dev/null >[2=1] && cp $O.out /$objtype/bin/$O^l
+if(test -x /$objtype/bin/$O^c && test -x /$objtype/bin/$O^l) echo ok build $O^c $O^l
+if not echo not ok build $O^c $O^l
+# the test program, and what the compiler must make of it (in o/,
+# where run.rc builds it: the object has the file's path)
+mkdir -p /usr/glenda/o /usr/glenda/ref && cd /usr/glenda/o
+if($O^c ../tcross.c && $O^l -o tcross tcross.$O) echo ok build tcross
+if not echo not ok build tcross
+mv tcross tcross.$O ../ref/
