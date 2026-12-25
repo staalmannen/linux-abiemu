@@ -27,6 +27,8 @@
 #include <linux/signal.h>
 #include <linux/uaccess.h>
 #include <linux/errno.h>
+#include <linux/slab.h>
+#include <linux/task_work.h>
 #ifdef CONFIG_X86_64
 #include <asm/unistd_32_ia32.h>
 #endif
@@ -479,6 +481,45 @@ void abi_sys_exit(void *data, struct pt_regs *regs, long ret)
 	abi_finish(ctx, ret, " (native)");
 }
 
+#ifdef ABI_ARCH_ARM64
+/*
+ * On arm64 a new task goes back to user space without passing the
+ * sys_exit tracepoint, so its fork_return runs as task work instead:
+ * queued here before the child first runs, run on its way out.
+ */
+struct abi_fork_work {
+	struct callback_head cb;
+	const struct abi_personality *pers;
+};
+
+static void abi_fork_work_fn(struct callback_head *cb)
+{
+	struct abi_fork_work *w = container_of(cb, struct abi_fork_work, cb);
+
+	w->pers->fork_return(current_pt_regs());
+	module_put(w->pers->owner);
+	kfree(w);
+}
+
+static void abi_fork_queue(const struct abi_personality *p,
+			   struct task_struct *child)
+{
+	struct abi_fork_work *w;
+
+	if (!p->fork_return || !try_module_get(p->owner))
+		return;
+	w = kmalloc(sizeof(*w), GFP_ATOMIC);
+	if (w) {
+		init_task_work(&w->cb, abi_fork_work_fn);
+		w->pers = p;
+		if (!task_work_add(child, &w->cb, TWA_RESUME))
+			return;
+		kfree(w);
+	}
+	module_put(p->owner);
+}
+#endif
+
 /*
  * The child's registers are a copy of the parent's, which currently
  * hold a rewritten native clone()/fork() call.  Called in the parent,
@@ -512,4 +553,7 @@ void abi_tp_fork(void *data, struct task_struct *parent,
 		t->pers->fork_child(&t->ctx, regs);
 	if (t->pers->fork_task)
 		t->pers->fork_task(&t->ctx, child);
+#ifdef ABI_ARCH_ARM64
+	abi_fork_queue(t->pers, child);
+#endif
 }

@@ -68,6 +68,8 @@ run-bsd386:
 # modules built with ../scripts/cross-build.sh:
 #   make run-arm64 KVER=... KERNEL=vmlinuz KMODDIR=.../lib/modules/KVER \
 #	BUSYBOX=arm64/busybox MODTOP=build-arm64
+# (the BSD roots in roots/bsdarm64, Plan 9 test programs, and 9front arm64
+# programs built in roots/9front386 by an x86 guest first)
 run-arm64:
 	@if [ -z "$(MODTOP)" ]; then echo "RESULT arm64: SKIP (no MODTOP)"; \
 	elif [ ! -d roots/bsdarm64 ]; then echo "RESULT arm64: SKIP (no roots/bsdarm64)"; \
@@ -79,6 +81,14 @@ run-arm64:
 		ARCH=arm64 ./run-qemu.sh $$ROOTS xlink/guest.sh $$(ls xlink/arm64/*-*bsd 2>/dev/null) | \
 			grep -a -E '^(RESULT [a-z0-9]+-|counter|\[)'; \
 	fi
+	@if [ -n "$(MODTOP)" ]; then \
+		$(MAKE) -s -C plan9 arm64 >/dev/null && \
+		ARCH=arm64 ./run-qemu.sh plan9/guest.sh plan9/arm64/p9test plan9/arm64/p9net \
+			plan9/arm64/p9draw plan9/arm64/p9mem | grep -a -E '^RESULT'; \
+	fi
+	@if [ -z "$(MODTOP)" ]; then :; \
+	elif [ -x roots/9front386/amd64/bin/7c ]; then sh 9frontarm64/run.sh; \
+	else echo "RESULT 9frontarm64: SKIP (no 7c in roots/9front386)"; fi
 
 # BSD networking between the FreeBSD and NetBSD roots
 run-bsdnet:

@@ -873,8 +873,10 @@ typedef long (*p9_native_t)(const struct pt_regs *);
 
 static long p9_umount_call(unsigned long where)
 {
-	p9_native_t umount = p9_ksym("__x64_sys_umount");
-	struct pt_regs r = { .di = where, .si = MNT_DETACH };
+	p9_native_t umount = p9_ksym(P9_KSYS("umount"));
+	struct pt_regs r = { };
+
+	p9_ksys_args(&r, where, MNT_DETACH, 0, 0, 0);
 
 	return umount ? umount(&r) : -ENOSYS;
 }
@@ -882,10 +884,9 @@ static long p9_umount_call(unsigned long where)
 /* MBEFORE, MAFTER: a union over the server and what it was mounted on */
 static long p9_mount_union(struct abi_ctx *ctx)
 {
-	p9_native_t mount = p9_ksym("__x64_sys_mount");
+	p9_native_t mount = p9_ksym(P9_KSYS("mount"));
 	char __user *ufs = abi_gap_str(ctx, "p9union"), *uopts;
-	struct pt_regs r = { .di = (unsigned long)ufs, .si = ctx->args[2],
-			     .dx = (unsigned long)ufs };
+	struct pt_regs r = { };
 	char opts[24];
 	int id;
 
@@ -902,7 +903,8 @@ static long p9_mount_union(struct abi_ctx *ctx)
 	uopts = abi_gap_str(ctx, opts);
 	if (!uopts)
 		return -EFAULT;
-	r.r8 = (unsigned long)uopts;
+	p9_ksys_args(&r, (unsigned long)ufs, ctx->args[2], (unsigned long)ufs,
+		     0, (unsigned long)uopts);
 	return mount(&r);
 }
 
@@ -1086,10 +1088,11 @@ rwlock_t *p9_tasklist(void)
 
 int p9_setpgid_call(pid_t pid, pid_t pgid)
 {
-	struct pt_regs r = { .di = pid, .si = pgid };
+	struct pt_regs r = { };
 
+	p9_ksys_args(&r, pid, pgid, 0, 0, 0);
 	if (!p9_setpgid)
-		p9_setpgid = p9_ksym("__x64_sys_setpgid");
+		p9_setpgid = p9_ksym(P9_KSYS("setpgid"));
 
 	return p9_setpgid ? p9_setpgid(&r) : -ENOSYS;
 }
@@ -1143,7 +1146,7 @@ static long p9_sys_rfork(struct abi_ctx *ctx)
 	unsigned long cf = 0;
 
 	if ((flags & RFNOTEG) && !p9_setpgid)
-		p9_setpgid = p9_ksym("__x64_sys_setpgid");
+		p9_setpgid = p9_ksym(P9_KSYS("setpgid"));
 	if ((flags & RFNOWAIT) && !p9_tasklist_lock)
 		p9_tasklist_lock = p9_ksym_data("tasklist_lock");
 	ctx->priv[3] = ctx->priv[4] = ctx->priv[5] = 0;

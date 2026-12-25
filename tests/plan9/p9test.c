@@ -93,7 +93,11 @@ static volatile int notes;
 static char lastnote[128];
 
 /* APE runs signal handlers so: NSAVE, the handler, NRSTR */
+#ifdef __aarch64__
+enum { NSAVE = 2, NRSTR = 3, UPC = 32 };	/* r0-r30, sp, pc */
+#else
 enum { NSAVE = 2, NRSTR = 3, UPC = 18 };
+#endif
 void aftersave(void);
 static volatile int saving, saved;
 static u64 savedpc;
@@ -421,6 +425,7 @@ int main(int argc, char **argv)
 	n = p9sys(SYS(await), buf, sizeof(buf) - 1);
 	check(n > 0 && contains((char *)buf, n, ": sys: trap: fault"),
 	      "exit message of a fault");
+#ifdef __x86_64__	/* (arm64 divides by 0 without a trap) */
 	pid = p9sys(SYS(rfork), RFPROC | RFFDG);
 	if (pid == 0) {
 		p9sys(SYS(notify), 0L);
@@ -429,6 +434,7 @@ int main(int argc, char **argv)
 	n = p9sys(SYS(await), buf, sizeof(buf) - 1);
 	check(n > 0 && contains((char *)buf, n, ": sys: trap: divide error"),
 	      "exit message of a division by 0");
+#endif
 
 	/* time */
 	{

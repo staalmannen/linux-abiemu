@@ -586,7 +586,9 @@ counters, the result register, the registers saved at entry
 the number on arm64), the length of the call instruction (for backing up
 onto it to restart), the red zone below the stack pointer (128 bytes on
 x86, none on arm64), and the trampoline: on arm64 three `svc #0` (entry,
-return and call), each followed by an `udf`. A personality reaches the
+return and call), each followed by an `udf`. Its page is at 1 MB on x86
+but just under 64 GB on arm64 (`ABI_TRAMP_ADDR`), because Plan 9 arm64
+programs start at 64 KB and their heap grew into it. A personality reaches the
 argument registers through `ctx->args[]` and the saved values in
 `ctx->sv_*`, and only signal frames and thread start-up touch
 `pt_regs` directly, under `#ifdef ABI_ARCH_ARM64`.
@@ -594,11 +596,14 @@ argument registers through `ctx->args[]` and the saved values in
 `abi_native()` on arm64 sets `syscallno`, `orig_x0` and `x0`-`x5`.
 arm64's `clone` takes `(flags, sp, ptid, tls, ctid)`; the core swaps the
 last two, so personalities keep using x86's order. The child of a
-`clone` or `fork` does not pass through `sys_exit` on arm64, so
-`fork_return` (which only Plan 9 uses) does not run there. The child's
+`clone` or `fork` does not pass through `sys_exit` on arm64. The child's
 registers (fork's results, a new BSD thread's `pc` and `x0`) are set by
 the `fork_child` hook. The core calls it from the `sched_process_fork`
-tracepoint, on both architectures, before the child first runs.
+tracepoint, on both architectures, before the child first runs. There
+the core also queues task work on the child (`task_work_add`,
+`TWA_RESUME`) that calls `fork_return` (which only Plan 9 uses, to put
+the child's pid in its Tos and reset its notes) on the child's first way
+out to user space, before any of its code runs.
 
 arm64 has no `fork`, `vfork`, `dup2`, `chmod`, `chown`, `lchown`,
 `link`, `symlink`, `readlink`, `unlink`, `rmdir`, `mkdir`, `rename`,
@@ -635,6 +640,31 @@ into the Linux `sigcontext`. Its FP/SIMD record (after
 but are not visible in the foreign context. Threads get their thread
 pointer in TPIDR_EL0 (`CLONE_SETTLS`; `__set_tcb`, `_lwp_setprivate`),
 and the "get" calls read it back from `thread.uw.tp_value`.
+
+Plan 9 on arm64 (`plan9/` under `ABI_ARCH_ARM64`), from 9front's
+`sys/src/9/arm64`:
+
+* The a.out is `R_MAGIC` (0x8c47) with the 64-bit entry after the
+  header; text at `UTZERO` 0x10000, data on the next 64 KB. The Tos page
+  cannot go below the text as on amd64 (`UTZERO` 0x200000), so it is a
+  fixed page under 64 GB (`P9_TOS_PAGE`). `R0` holds the Tos at start.
+  `start_thread()` is open-coded: its Spectre v4 hook is not exported.
+* Calls are `svc #0` with the number in `R0` and the arguments on the
+  stack from `8(SP)`, as on amd64; the result goes in `R0`.
+* The `Ureg` is `r0`-`r30`, `sp`, `pc`, `psr` and `type` (the ESR).
+  Notes build it from the Linux `sigcontext` and enter the handler with
+  `R0` = the `Ureg`, the link register 0. `noted` copies the registers
+  back, with only NZCV taken from `psr`. Faults are named as 9front's
+  trap.c names them, read or write from the ESR's WnR bit.
+* `/proc/N/regs` is the same `Ureg`, its `type` the ESR class of a BRK
+  or an SVC. `fpregs` is 9front's `FPsave` (the Q registers, then FPCR
+  and FPSR), Linux's `NT_PRFPREG` with those two words swapped. A
+  breakpoint is `brk #0`, after which the `pc` is already at the
+  instruction.
+* The kernel entry points called directly (`umount`, `mount`,
+  `setpgid`, `mremap`) are `__arm64_sys_*`, with their arguments in
+  `regs[0..4]` (`p9_ksys_args()`); the `errstr` kprobe reads its
+  arguments with `regs_get_kernel_argument()`.
 
 `scripts/cross-build.sh` builds the modules in a copy of the tree for
 another architecture, and `tests/run-qemu.sh` with `ARCH=arm64` boots

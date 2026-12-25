@@ -68,6 +68,7 @@ for r in $ROOTS; do
 done
 
 echo "P9_SCREENSHOT=$P9_SCREENSHOT" > $R/t/env
+echo "HOSTTIME=$(date +%s)" >> $R/t/env
 cat > $R/init <<'INIT'
 #!/bin/busybox sh
 /bin/busybox --install -s /bin
@@ -76,7 +77,10 @@ mount -t sysfs sys /sys
 mount -t devtmpfs dev /dev
 echo "=== guest $(uname -r) ==="
 for k in $(cat /kmod/order); do insmod /kmod/$k.ko; done
-. /t/env; export P9_SCREENSHOT; sh /t/run.sh
+. /t/env; export P9_SCREENSHOT
+# a guest without a real-time clock (arm64 virt: the PL031 is a module)
+[ "$(date +%Y)" = 1970 ] && date -s "@$HOSTTIME" >/dev/null
+sh /t/run.sh
 echo "=== guest exit status $? ==="
 poweroff -f
 INIT

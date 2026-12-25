@@ -171,6 +171,7 @@ long abi_sigaction(struct abi_ctx *ctx, int lsig,
 			ka.handler = ABI_TRAMP_ENTRY;
 			ka.flags |= SA_SIGINFO;
 		}
+#ifdef ABI_ARCH_X86_64
 		if (abi_user32(ctx->regs)) {
 			struct abi_ksigaction32 k32 = {
 				.handler = ka.handler == ABI_TRAMP_ENTRY ?
@@ -183,7 +184,9 @@ long abi_sigaction(struct abi_ctx *ctx, int lsig,
 			gact = abi_gap(ctx, sizeof(k32));
 			if (copy_to_user(gact, &k32, sizeof(k32)))
 				return -EFAULT;
-		} else {
+		} else
+#endif
+		{
 			gact = abi_gap(ctx, sizeof(ka));
 			if (copy_to_user(gact, &ka, sizeof(ka)))
 				return -EFAULT;

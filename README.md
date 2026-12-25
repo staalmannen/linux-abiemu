@@ -57,7 +57,8 @@ left unfinished: notes, `await` messages, name spaces, 9P mounts, a working
 You need the headers of the kernel you want to run (`linux-headers-$(uname -r)`
 on Debian/Ubuntu). The kernel needs `CONFIG_HAVE_SYSCALL_TRACEPOINTS`
 (every distribution kernel has it). x86_64 runs every personality; arm64
-runs FreeBSD, NetBSD and OpenBSD (see [Architectures](#architectures)).
+runs FreeBSD, NetBSD, OpenBSD and Plan 9 (see
+[Architectures](#architectures)).
 
 ```
 make                        # against the running kernel
@@ -77,7 +78,7 @@ scripts/cross-build.sh build-arm64 /path/to/arm64/linux-headers arm64 aarch64-li
 
 `dkms.conf` lets DKMS rebuild the modules for every installed kernel and
 after each kernel upgrade (x86-64 and arm64, Linux 6.12 or later; on
-arm64 without the illumos and Plan 9 modules).
+arm64 without the illumos module).
 `packaging/arch/PKGBUILD` is a `-git` package for the AUR that
 installs the sources to `/usr/src/linux-abiemu-<version>` for DKMS,
 `abiemu-chroot` to `/usr/bin`, and the root-fetching scripts to
@@ -308,9 +309,14 @@ arm64 is tested separately, in `qemu-system-aarch64` (not part of
 `make test`). `make run-arm64` runs the shared workload in chroots of
 the arm64 FreeBSD, NetBSD and OpenBSD base sets
 (`fetch-roots.sh tests/roots bsdarm64`), and the pthreads, kqueue and
-process-shared tests built for arm64 against their libraries. It needs
-an arm64 kernel image with its modules, a static arm64 busybox, and the
-modules from `scripts/cross-build.sh`:
+process-shared tests built for arm64 against their libraries. For Plan
+9 it runs the `plan9` test programs built for arm64 (with
+`aarch64-linux-gnu-gcc`), and `tests/9frontarm64`: an x86 guest first
+builds arm64 libraries, rc, a few commands, `7c`/`7l` and a test program
+with the compilers of `tests/roots/9front386`; the arm64 guest then runs
+them, the compiler included. It needs an arm64 kernel image with its
+modules, a static arm64 busybox, and the modules from
+`scripts/cross-build.sh`:
 
 ```
 scripts/cross-build.sh build-arm64 /path/to/arm64/linux-headers
@@ -488,6 +494,16 @@ Working (tested):
   contexts (they stay in the Linux frame, so handlers preserve them but
   cannot see or change them) and `rawsys`, whose programs are x86
   assembly.
+* Plan 9 arm64 programs (`7c`/`7l`) on an arm64 kernel: their a.out
+  (`R_MAGIC`, text at 64 KB), `svc #0` with the call number in `R0`,
+  notes with the arm64 `Ureg` (`NSAVE`/`NRSTR` too), the 9front names
+  for faults, `/proc` registers, `FPsave` and `brk #0` breakpoints for
+  acid, and `/net` and `/dev/draw` (the same modules). The Tos page
+  cannot sit below the text as on amd64 and is at a fixed page under
+  64 GB. Tested with gcc-built test programs and with rc, cat, ls, wc
+  and the compiler itself built by 9front's own compilers: the arm64
+  `7c`/`7l`, running here, make the same object and binary as the
+  amd64 cross compiler (`make run-arm64`).
 * OpenBSD's dynamic linker: `mquery` to find room for a library, maps
   with `__MAP_NOREPLACE`, the executable's base in `AT_BASE` for a
   static PIE, and binaries marked `ELFOSABI_OPENBSD`.
@@ -542,8 +558,8 @@ Not done yet (roughly in order of importance):
 ## Architectures
 
 Everything runs on x86-64, with 32-bit x86 programs of illumos, Plan 9
-and the BSDs on the same kernel. FreeBSD, NetBSD and OpenBSD also run on
-arm64. The plan for other architectures, in this order:
+and the BSDs on the same kernel. FreeBSD, NetBSD, OpenBSD and Plan 9
+also run on arm64. The plan for other architectures, in this order:
 
 1. **386** (32-bit x86 on an x86-64 kernel): illumos, Plan 9 and the
    BSDs done, each with its real i386 userland.
@@ -551,11 +567,11 @@ arm64. The plan for other architectures, in this order:
    arm64 userlands pass the shared workload (shell, pipes, files,
    signals, `tail -F` through kqueue, ...), and pthreads, kqueue and
    process-shared tests linked against their own arm64 libraries pass
-   too (`make run-arm64`). Still to do: Plan 9 (9front's `7c`/`7l`
-   build arm64 Plan 9 programs inside the amd64 9front chroot, since
-   kencc is a cross compiler) and illumos (an unofficial arm64 port
-   only). The `illumos`, `plan9`, `p9net` and `p9draw` modules are only
-   built on x86 for now.
+   too (`make run-arm64`). Plan 9 done too: rc, the commands and the
+   compiler, built for arm64 by 9front's amd64 compilers (kencc is a
+   cross compiler) in an x86 guest, run in the arm64 one. Still to do:
+   illumos (an unofficial arm64 port only); the `illumos` module is
+   only built on x86 for now.
 3. **arm** (32-bit): on an arm kernel, or on arm64 where the CPU still
    runs AArch32 code (`5c`/`5l` for Plan 9).
 4. **mips64**, then **mips** (9front has `vc`/`vl` for 32-bit mips, and

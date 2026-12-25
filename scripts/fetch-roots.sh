@@ -14,10 +14,11 @@
 # 9front:  the amd64 root archive of https://github.com/staalmannen/nativix;
 #          /bin is made of symlinks (Linux has no union directories).
 #          FULL9=1 keeps the whole tree instead of the test subset.
-# 9front386: from the same archive, a root to build and run 386
-#          programs: the compilers (8c, 8l, 8a, mk, yacc) and the
-#          sources of libc, libbio, rc, the compiler and a few
-#          commands; tests/9front386 builds them there.  About 30 MB.
+# 9front386: from the same archive, a root to build and run 386 and
+#          arm64 programs: the compilers (8c, 8l, 8a, 7c, 7l, 7a, mk,
+#          yacc) and the sources of libc, libbio, rc, the compilers and
+#          a few commands; tests/9front386 and tests/9frontarm64 build
+#          them there.  About 30 MB.
 # illumos: the 64-bit libraries of the illumos sysroot release (ld.so.1,
 #          libc, libsocket, ...); enough to run programs linked against
 #          them, no commands.  The test programs are cross-linked.
@@ -150,7 +151,7 @@ if want 9front && [ ! -e "$DEST/9front/bin/rc" ]; then
 	fi
 	rm -rf "$TMP"
 fi
-if want 9front386 && [ ! -e "$DEST/9front386/amd64/bin/8c" ]; then
+if want 9front386 && [ ! -e "$DEST/9front386/amd64/bin/7c" ]; then
 	echo "== 9front386 (nativix root archive: compilers and sources)"
 	TMP=$(mktemp -d)
 	git clone -q --depth 1 https://github.com/staalmannen/nativix "$TMP/nativix"
@@ -162,11 +163,13 @@ if want 9front386 && [ ! -e "$DEST/9front386/amd64/bin/8c" ]; then
 		 $T/bin $T/env $T/tmp $T/dev $T/net $T/mnt $T/srv $T/proc \
 		 $T/fd $T/n $T/usr/glenda
 	cp -a $N/rc $N/386 $T/
+	mkdir -p $T/arm64/bin $T/arm64/lib
+	cp -a $N/arm64/include $N/arm64/mkfile $T/arm64/
 	cp -a $N/adm/timezone $T/adm/ 2>/dev/null || true
 	mkdir -p $T/386/lib $T/386/bin
 	for b in rc ls cat echo date mkdir rm mv cp wc sed awk grep sort \
 		 test tr uniq basename cmp touch tail xd mk ar yacc \
-		 8c 8l 8a; do
+		 8c 8l 8a 7c 7l 7a; do
 		cp $N/amd64/bin/$b $T/amd64/bin/
 	done
 	cp -a $N/sys/include $T/sys/
@@ -174,7 +177,7 @@ if want 9front386 && [ ! -e "$DEST/9front386/amd64/bin/8c" ]; then
 	cp -a $N/lib/ucd $T/lib/
 	cp -a $N/sys/src/mkfile.proto $N/sys/src/libc $N/sys/src/libbio \
 	      $T/sys/src/
-	for f in mksyslib mkone mkmany mklib rc cc 8c 8l \
+	for f in mksyslib mkone mkmany mklib rc cc 8c 8l 7c 7l \
 		 cat.c echo.c ls.c wc.c; do
 		cp -a $N/sys/src/cmd/$f $T/sys/src/cmd/
 	done

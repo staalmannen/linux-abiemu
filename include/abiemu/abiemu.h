@@ -279,8 +279,8 @@ int abi_elf_interp(struct linux_binprm *bprm, const struct elfhdr *eh,
  * personality, which then builds the signal frame the foreign handler
  * expects.  All signal numbers, flags and masks here are Linux ones.
  */
-#define ABI_TRAMP_ADDR		0x100000UL
 #ifdef ABI_ARCH_X86_64
+#define ABI_TRAMP_ADDR		0x100000UL
 #define ABI_TRAMP_ENTRY		(ABI_TRAMP_ADDR + 0)
 #define ABI_TRAMP_RETURN	(ABI_TRAMP_ADDR + 4)
 #define ABI_TRAMP_CALL		(ABI_TRAMP_ADDR + 8)	/* ->tramp_call() */
@@ -290,7 +290,13 @@ int abi_elf_interp(struct linux_binprm *bprm, const struct elfhdr *eh,
 #define ABI_TRAMP_CALL32	(ABI_TRAMP_ADDR + 24)
 #define ABI_TRAMP_END		28	/* bytes of calls from ABI_TRAMP_ADDR */
 #else
-/* arm64: an svc and a udf each; ctx->nr is 0, 8, 16 */
+/*
+ * arm64: an svc and a udf each; ctx->nr is 0, 8, 16.  Not at 1 MB as on
+ * x86: Plan 9 arm64 programs start at 64 KB and their heap would run
+ * into it.  Just under 64 GB, below Plan 9's Tos page, nothing is put
+ * (room for its data page and 64 KB alignment with 64 KB pages too).
+ */
+#define ABI_TRAMP_ADDR		((64UL << 30) - 0x40000)
 #define ABI_TRAMP_ENTRY		(ABI_TRAMP_ADDR + 0)
 #define ABI_TRAMP_RETURN	(ABI_TRAMP_ADDR + 8)
 #define ABI_TRAMP_CALL		(ABI_TRAMP_ADDR + 16)

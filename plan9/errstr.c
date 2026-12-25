@@ -69,8 +69,8 @@ static void p9_errsave_put(const char *s, int len)
 /* p9_errstr2errno(char *errstr, int len) */
 static int p9_errprobe_pre(struct kprobe *p, struct pt_regs *regs)
 {
-	const char *s = (const char *)regs->di;
-	int len = (int)regs->si;
+	const char *s = (const char *)regs_get_kernel_argument(regs, 0);
+	int len = (int)regs_get_kernel_argument(regs, 1);
 
 	if (s && len > 0 && current->mm)
 		p9_errsave_put(s, len);

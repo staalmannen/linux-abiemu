@@ -7,8 +7,12 @@
  * way the Plan 9 kernel does it: RARG and 8(SP) hold a Ureg *, 16(SP)
  * the note string.  It leaves with noted(NCONT) or noted(NDFLT).
  */
+#ifdef CONFIG_X86_64
 #include <asm/trapnr.h>
 #include <asm/trap_pf.h>
+#else
+#include <asm/esr.h>
+#endif
 #include <linux/kernel.h>
 #include <linux/uaccess.h>
 #include <linux/signal.h>
@@ -20,6 +24,15 @@
 #include <asm/sigcontext.h>
 
 #include "plan9.h"
+
+/* what noted() copies of a Linux sigcontext: all of it on x86, which
+ * keeps the FPU state elsewhere; the registers before arm64's records */
+#ifdef ABI_ARCH_ARM64
+#define P9_SC_REGS	offsetof(struct sigcontext, __reserved)
+#else
+#define P9_SC_REGS	sizeof(struct sigcontext)
+#endif
+#define P9_SC_COPY	min_t(size_t, sizeof(sc), P9_SC_REGS)
 
 /* the signals a note handler receives */
 static const int p9_note_sigs[] = {
@@ -130,6 +143,23 @@ static const char *p9_trap_name(int lsig, char *buf, unsigned long addr,
 {
 	const char *what = "page fault";
 
+#ifdef ABI_ARCH_ARM64
+	/* 9front's arm64 trap.c: faults by address, the rest by kind */
+	switch (lsig) {
+	case SIGSEGV:
+	case SIGBUS:
+		snprintf(buf, P9_ERRMAX, "sys: trap: fault %s addr=%#lx pc=%#lx",
+			 current->thread.fault_code & ESR_ELx_WNR ?
+			 "write" : "read", addr, pc);
+		return buf;
+	case SIGFPE:
+		snprintf(buf, P9_ERRMAX, "sys: fp: trap pc=%#lx", pc);
+		return buf;
+	case SIGILL:
+		what = "unknown";	/* an undefined instruction */
+		break;
+	}
+#else
 	switch (current->thread.trap_nr) {
 	case X86_TRAP_PF:
 		snprintf(buf, P9_ERRMAX, "sys: trap: fault %s addr=%#lx pc=%#lx",
@@ -154,6 +184,7 @@ static const char *p9_trap_name(int lsig, char *buf, unsigned long addr,
 		else if (lsig == SIGILL)
 			what = "invalid opcode";
 	}
+#endif
 	snprintf(buf, P9_ERRMAX, "sys: trap: %s pc=%#lx", what, pc);
 	return buf;
 }
@@ -231,6 +262,7 @@ long p9_sys_notify(struct abi_ctx *ctx)
  * the ucontext's sigcontext is at puc + 20).  The handler gets
  * (0, Ureg *, note) on the stack, as 9front's pc/trap.c notify() does.
  */
+#ifdef ABI_ARCH_X86_64
 enum { U386_DI, U386_SI, U386_BP, U386_NSP, U386_BX, U386_DX, U386_CX,
        U386_AX, U386_GS, U386_FS, U386_ES, U386_DS, U386_TRAP, U386_ECODE,
        U386_PC, U386_CS, U386_FLAGS, U386_SP, U386_SS, U386_N };
@@ -284,6 +316,7 @@ static int p9_sig_deliver386(struct abi_ctx *ctx, int lsig,
 	regs->ip = handler;
 	return 0;
 }
+#endif
 
 int p9_sig_deliver(struct abi_ctx *ctx, int lsig, unsigned long handler,
 		   unsigned long lframe)
@@ -302,8 +335,10 @@ int p9_sig_deliver(struct abi_ctx *ctx, int lsig, unsigned long handler,
 	if (lsig == SIGTRAP && !abi_user32(regs) &&
 	    p9_dbg_trap(ctx, handler, lframe, &ret))
 		return ret;
+#ifdef ABI_ARCH_X86_64
 	if (abi_user32(regs))
 		return p9_sig_deliver386(ctx, lsig, handler, lframe);
+#endif
 	if (!t)
 		return -ENOMEM;
 	lf = kmalloc(sizeof(*lf), GFP_KERNEL);
@@ -313,6 +348,15 @@ int p9_sig_deliver(struct abi_ctx *ctx, int lsig, unsigned long handler,
 		goto out;
 	sc = (struct sigcontext *)&lf->uc.uc_mcontext;
 
+#ifdef ABI_ARCH_ARM64
+	memcpy(u.r, sc->regs, sizeof(u.r));
+	u.sp = sc->sp;
+	u.pc = sc->pc;
+	u.psr = sc->pstate;
+	u.type = current->thread.fault_code;	/* the ESR */
+	strscpy(note, p9_note_name(lsig, buf, (unsigned long)lf->info.si_addr,
+				   sc->pc), sizeof(note));
+#else
 	u.ax = sc->ax; u.bx = sc->bx; u.cx = sc->cx; u.dx = sc->dx;
 	u.si = sc->si; u.di = sc->di; u.bp = sc->bp; u.r8 = sc->r8;
 	u.r9 = sc->r9; u.r10 = sc->r10; u.r11 = sc->r11; u.r12 = sc->r12;
@@ -321,6 +365,7 @@ int p9_sig_deliver(struct abi_ctx *ctx, int lsig, unsigned long handler,
 	u.flags = sc->flags; u.sp = sc->sp; u.ss = sc->ss;
 	strscpy(note, p9_note_name(lsig, buf, (unsigned long)lf->info.si_addr,
 				   sc->ip), sizeof(note));
+#endif
 
 	/* the same layout the Plan 9 kernel builds in notify() */
 	sp = lframe - 256 - sizeof(u);
@@ -341,8 +386,14 @@ int p9_sig_deliver(struct abi_ctx *ctx, int lsig, unsigned long handler,
 	t->note_ureg = nureg;
 	t->notified = true;
 	regs->sp = sp;
+#ifdef ABI_ARCH_ARM64
+	regs->pc = handler;
+	regs->regs[0] = nureg;		/* first argument in R0 */
+	regs->regs[30] = 0;		/* as notify() sets the link */
+#else
 	regs->ip = handler;
 	regs->bp = nureg;		/* first argument in RARG */
+#endif
 	err = 0;
 out:
 	kfree(lf);
@@ -362,6 +413,7 @@ out:
  * others may come and go, so each Ureg has the one before it in the word
  * below, as in the kernel, and here its Linux frame in the word above.
  */
+#ifdef ABI_ARCH_X86_64
 /* noted() of a 386 program: as below, with its Ureg and ia32 frame */
 static long p9_noted386(struct abi_ctx *ctx, struct p9_task *t,
 			unsigned long arg)
@@ -411,12 +463,19 @@ static long p9_noted386(struct abi_ctx *ctx, struct p9_task *t,
 	t->notified = false;
 	return abi_sigreturn(ctx, lframe);
 }
+#endif
 
 long p9_sys_noted(struct abi_ctx *ctx)
 {
 	struct p9_task *t = p9_task();
 	struct ucontext __user *luc;
+#ifdef ABI_ARCH_ARM64
+	struct {			/* struct sigcontext up to __reserved */
+		u64 fault_address, regs[31], sp, pc, pstate;
+	} sc;
+#else
 	struct sigcontext sc;
+#endif
 	struct p9_ureg u;
 	char note[P9_ERRMAX];
 	unsigned long lframe, nureg, prev, arg = (u32)ctx->args[0];
@@ -424,8 +483,10 @@ long p9_sys_noted(struct abi_ctx *ctx)
 
 	if (!t || (!t->notified && arg != P9_NRSTR))
 		return p9_error(ctx, "bad arg in system call");
+#ifdef ABI_ARCH_X86_64
 	if (abi_user32(ctx->regs))
 		return p9_noted386(ctx, t, arg);
+#endif
 	nureg = t->note_ureg;
 	if (!nureg || copy_from_user(&u, (void __user *)nureg, sizeof(u)) ||
 	    get_user(lframe, (unsigned long __user *)(nureg + sizeof(u))) ||
@@ -446,7 +507,19 @@ long p9_sys_noted(struct abi_ctx *ctx)
 		return abi_native1(ctx, __NR_exit_group, 1);
 	}
 
-	if (copy_from_user(&sc, &luc->uc_mcontext, sizeof(sc)))
+#ifdef ABI_ARCH_ARM64
+	/* the registers only: the FP/SIMD records after them stay */
+	if (copy_from_user(&sc, &luc->uc_mcontext, P9_SC_COPY))
+		return -EFAULT;
+	memcpy(sc.regs, u.r, sizeof(u.r));
+	sc.sp = u.sp;
+	sc.pc = u.pc;
+	sc.pstate = (sc.pstate & ~P9_PSR_USER) | (u.psr & P9_PSR_USER);
+	if (arg == P9_NSAVE) {
+		sc.sp = nureg - 4 * 8 - P9_ERRMAX;
+		sc.regs[0] = nureg;	/* first argument in R0 */
+#else
+	if (copy_from_user(&sc, &luc->uc_mcontext, P9_SC_COPY))
 		return -EFAULT;
 	sc.ax = u.ax; sc.bx = u.bx; sc.cx = u.cx; sc.dx = u.dx;
 	sc.si = u.si; sc.di = u.di; sc.bp = u.bp; sc.r8 = u.r8;
@@ -456,6 +529,7 @@ long p9_sys_noted(struct abi_ctx *ctx)
 	if (arg == P9_NSAVE) {
 		sc.sp = nureg - 4 * 8 - P9_ERRMAX;
 		sc.bp = nureg;		/* first argument in RARG */
+#endif
 		args[0] = 0;
 		args[1] = nureg;
 		if (copy_to_user((void __user *)sc.sp, args, sizeof(args)))
@@ -463,7 +537,7 @@ long p9_sys_noted(struct abi_ctx *ctx)
 	} else {
 		t->note_ureg = prev;
 	}
-	if (copy_to_user(&luc->uc_mcontext, &sc, sizeof(sc)))
+	if (copy_to_user(&luc->uc_mcontext, &sc, P9_SC_COPY))
 		return -EFAULT;
 	t->notified = false;
 	return abi_sigreturn(ctx, lframe);

@@ -133,14 +133,18 @@ if [ "$OS" = plan9 ]; then
 	fi
 	p9setenv sysname "${P9SYSNAME:-$(hostname 2>/dev/null || echo plan9)}"
 	# as Plan 9's boot does (/lib/namespace binds /$cputype/bin)
-	p9setenv cputype 'amd64'
-	p9setenv objtype 'amd64'
+	case $(uname -m) in
+	aarch64) cpu=arm64 ;;
+	*) cpu=amd64 ;;
+	esac
+	p9setenv cputype "$cpu"
+	p9setenv objtype "$cpu"
 	# as Plan 9's boot does: the local time zone for date(1) and ctime(2)
 	[ -e "$ROOT/env/timezone" ] || [ ! -e "$ROOT/adm/timezone/local" ] ||
 		cp "$ROOT/adm/timezone/local" "$ROOT/env/timezone"
 	if [ -z "$NONS" ] && [ -f "$ROOT/lib/namespace" ] &&
-	   [ -x "$ROOT/amd64/bin/auth/newns" ]; then
-		set -- /amd64/bin/auth/newns "$@"
+	   [ -x "$ROOT/$cpu/bin/auth/newns" ]; then
+		set -- /$cpu/bin/auth/newns "$@"
 	else
 		[ $# -gt 0 ] || set -- /bin/rc
 	fi
