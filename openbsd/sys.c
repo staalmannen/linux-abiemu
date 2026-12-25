@@ -221,18 +221,46 @@ static long openbsd_sys_mkfifo(struct abi_ctx *ctx)
 }
 
 /*
+ * The first free range of @len bytes at or above @addr, below the
+ * task's address space limit, or 0.
+ */
+static unsigned long openbsd_free_above(unsigned long addr,
+					unsigned long len)
+{
+	struct mm_struct *mm = current->mm;
+	struct vm_area_struct *vma;
+	unsigned long limit = TASK_SIZE, found = 0;
+
+	mmap_read_lock(mm);
+	while (addr && addr <= limit - len) {
+		vma = find_vma(mm, addr);
+		if (!vma || addr + len <= vma->vm_start) {
+			found = addr;
+			break;
+		}
+		addr = vma->vm_end;
+	}
+	mmap_read_unlock(mm);
+	return found;
+}
+
+/*
  * mquery(addr, len, prot, flags, fd, off): where a mapping of @len
- * bytes could go, @addr if it is free; with MAP_FIXED only @addr.  ld.so
- * asks before it maps each library.  Found by mapping and unmapping a
- * placeholder.
+ * bytes could go: @addr if it is free, else the first free range above
+ * it, as OpenBSD's uvm does (with MAP_FIXED only @addr).  ld.so asks
+ * before it maps each library and, if the library does not fit there
+ * after all, asks again with the same hint: an answer below the hint,
+ * which Linux's top-down search can give, would loop for ever.  Each
+ * answer is checked by mapping and unmapping a placeholder.
  */
 static long openbsd_sys_mquery(struct abi_ctx *ctx)
 {
 	unsigned long addr = ctx->args[0] & PAGE_MASK;
 	unsigned long len = PAGE_ALIGN(ctx->args[1]);
 	unsigned long r;
+	int tries;
 
-	if (!len)
+	if (!len || len > TASK_SIZE)
 		return -EINVAL;
 	if (addr) {
 		r = abi_map_anon(addr, len, PROT_NONE, MAP_FIXED_NOREPLACE);
@@ -242,6 +270,19 @@ static long openbsd_sys_mquery(struct abi_ctx *ctx)
 		}
 		if (ctx->args[3] & MAP_FIXED)
 			return -ENOMEM;
+		/* (another thread may map in between: look again) */
+		for (tries = 0; tries < 8; tries++) {
+			unsigned long a = openbsd_free_above(addr, len);
+
+			if (!a)
+				break;
+			r = abi_map_anon(a, len, PROT_NONE,
+					 MAP_FIXED_NOREPLACE);
+			if (!IS_ERR_VALUE(r)) {
+				vm_munmap(r, len);
+				return r;
+			}
+		}
 	}
 	r = abi_map_anon(addr, len, PROT_NONE, 0);
 	if (IS_ERR_VALUE(r))
