@@ -122,6 +122,27 @@ struct il_door_return_desc {
 	u32	pad;
 };
 
+/*
+ * The 32-bit forms (door_desc_t and door_info_t are the same in both):
+ * door_arg_t and door_return_desc_t with 32-bit pointers and sizes, and
+ * struct door_results32, whose first five words are the server
+ * procedure's arguments (libc's i386 __door_return calls it there).
+ */
+struct il_door_arg32 {
+	u32	data_ptr, data_size, desc_ptr, desc_num, rbuf, rsize;
+};
+
+struct il_door_results32 {
+	u32	cookie, data_ptr, data_size, desc_ptr, desc_num, pc;
+	s32	nservers;
+	u32	door_info;
+};
+
+struct il_door_return_desc32 {
+	u32	desc_ptr, desc_num;
+};
+
+static_assert(sizeof(struct il_door_results32) == 32);
 static_assert(sizeof(struct il_door_desc) == 24);
 static_assert(sizeof(struct il_door_info) == 48);
 static_assert(sizeof(struct il_door_results) == 64);
@@ -785,6 +806,15 @@ static long call_results(struct il_dcall *c, struct il_door_arg *a,
 		if (err)
 			return err;
 	}
+	if (abi_user32(current_pt_regs())) {
+		struct il_door_arg32 a32 = {
+			.data_ptr = a->data_ptr, .data_size = a->data_size,
+			.desc_ptr = a->desc_ptr, .desc_num = a->desc_num,
+			.rbuf = a->rbuf, .rsize = a->rsize,
+		};
+
+		return copy_to_user(uarg, &a32, sizeof(a32)) ? -EFAULT : 0;
+	}
 	return copy_to_user(uarg, a, sizeof(*a)) ? -EFAULT : 0;
 }
 
@@ -800,7 +830,17 @@ static long door_call(struct abi_ctx *ctx)
 	d = door_get(ctx->args[0]);
 	if (!d)
 		return -EBADF;
-	if (uarg && copy_from_user(&a, uarg, sizeof(a))) {
+	if (uarg && abi_user32(ctx->regs)) {
+		struct il_door_arg32 a32;
+
+		if (copy_from_user(&a32, uarg, sizeof(a32))) {
+			door_put(d);
+			return -EFAULT;
+		}
+		a.data_ptr = a32.data_ptr; a.data_size = a32.data_size;
+		a.desc_ptr = a32.desc_ptr; a.desc_num = a32.desc_num;
+		a.rbuf = a32.rbuf; a.rsize = a32.rsize;
+	} else if (uarg && copy_from_user(&a, uarg, sizeof(a))) {
 		door_put(d);
 		return -EFAULT;
 	}
@@ -924,9 +964,18 @@ static void return_results(struct il_dcall *c, struct abi_ctx *ctx)
 	if (!err && ctx->args[2]) {
 		struct il_door_return_desc rd;
 
-		if (copy_from_user(&rd, (void __user *)ctx->args[2], sizeof(rd)))
+		if (abi_user32(ctx->regs)) {
+			struct il_door_return_desc32 r32;
+
+			if (copy_from_user(&r32, (void __user *)ctx->args[2],
+					   sizeof(r32)))
+				err = -EFAULT;
+			rd.desc_ptr = r32.desc_ptr;
+			rd.desc_num = r32.desc_num;
+		} else if (copy_from_user(&rd, (void __user *)ctx->args[2],
+					  sizeof(rd)))
 			err = -EFAULT;
-		else
+		if (!err)
 			err = desc_take(rd.desc_ptr, rd.desc_num, &rfiles);
 		if (!err)
 			n = rd.desc_num;
@@ -957,13 +1006,15 @@ static long dispatch(struct abi_ctx *ctx, struct il_dcall *c, int nservers,
 	struct il_door_results dr = {};
 	struct il_door_desc *dd = NULL;
 	size_t dsz = c->nfiles * sizeof(*dd);
+	bool is32 = abi_user32(ctx->regs);
 	long err;
 
 	descp = ALIGN_DOWN(base - dsz, 16);
 	datap = ALIGN_DOWN(descp - c->size, 16);
 	infop = info_needed ? ALIGN_DOWN(datap - sizeof(struct il_door_info), 16)
 			    : datap;
-	resp = ALIGN_DOWN(infop - sizeof(dr), 16);
+	resp = ALIGN_DOWN(infop - (is32 ? sizeof(struct il_door_results32)
+					: sizeof(dr)), 16);
 	if (resp > base || (ssize && base - resp > ssize))
 		return -E2BIG;
 
@@ -997,7 +1048,17 @@ static long dispatch(struct abi_ctx *ctx, struct il_dcall *c, int nservers,
 	dr.cookie = c->door->cookie;
 	dr.pc = c->door->pc;
 	dr.nservers = nservers;
-	if (copy_to_user((void __user *)resp, &dr, sizeof(dr)))
+	if (is32) {
+		struct il_door_results32 r32 = {
+			.cookie = dr.cookie, .data_ptr = dr.data_ptr,
+			.data_size = dr.data_size, .desc_ptr = dr.desc_ptr,
+			.desc_num = dr.desc_num, .pc = dr.pc,
+			.nservers = dr.nservers, .door_info = dr.door_info,
+		};
+
+		if (copy_to_user((void __user *)resp, &r32, sizeof(r32)))
+			return -E2BIG;
+	} else if (copy_to_user((void __user *)resp, &dr, sizeof(dr)))
 		return -E2BIG;
 	ctx->regs->sp = resp;
 	ctx->regs->bp = 0;	/* the stack ends here */
@@ -1136,6 +1197,9 @@ static long door_getparam(struct abi_ctx *ctx)
 		return -EINVAL;
 	}
 	door_put(d);
+	if (abi_user32(ctx->regs))		/* size32_t: capped */
+		return put_user((u32)min_t(size_t, v, U32_MAX),
+				(u32 __user *)ctx->args[2]);
 	return put_user(v, (size_t __user *)ctx->args[2]);
 }
 

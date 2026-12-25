@@ -572,6 +572,12 @@ in a 32-bit process's executable mappings the `as` file and
 original `int $0x91` (and turn one written back), which is also what
 `mdb` disassembles.
 
+Doors in a 32-bit process use the same machinery: `door_desc_t` and
+`door_info_t` have one layout in both models, and `door_arg_t`,
+`door_return_desc_t` and the server's `struct door_results32` are
+converted. libc's i386 `__door_return` calls the server procedure with
+`%esp` at `door_results32`, whose first five words are its arguments.
+
 illumos' 32-bit `msghdr`, `iovec` and control messages (a 12-byte
 header, data aligned to 4) have the shape of Linux's compat ones, so a
 32-bit `sendmsg`/`recvmsg` goes to the i386 call with only the address,

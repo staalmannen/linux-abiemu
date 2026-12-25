@@ -13,7 +13,7 @@ OM = $(ROOTS)/omnios
 PROGS = $(if $(wildcard $(FB)/lib/libthr.so.3),pthreads-freebsd kqueue-freebsd pshared-freebsd robust-freebsd) \
 	$(if $(wildcard $(NB)/usr/lib/libpthread.so.1),pthreads-netbsd pshared-netbsd) \
 	$(if $(wildcard $(IL)/lib/amd64/libc.so.1),pthreads-illumos sockets-illumos doors-illumos procfs-illumos procctl-illumos) \
-	$(if $(wildcard $(OM)/lib/libc.so.1),pthreads32-omnios sockets32-omnios)
+	$(if $(wildcard $(OM)/lib/libc.so.1),pthreads32-omnios sockets32-omnios doors32-omnios)
 
 all: $(PROGS)
 
@@ -90,6 +90,13 @@ sockets-illumos: sockets.c
 	   --hash-style=sysv -rpath-link=$(IL)/lib/amd64 --allow-shlib-undefined $(IL)/usr/lib/amd64/crt1.o \
 	   $(IL)/usr/lib/amd64/crti.o $@.o $(IL)/lib/amd64/libsocket.so.1 \
 	   $(IL)/lib/amd64/libc.so.1 $(IL)/usr/lib/amd64/crtn.o
+	printf '\006' | dd of=$@ bs=1 seek=7 conv=notrunc status=none
+
+doors32-omnios: doors.c start-illumos32.S
+	$(CC) -m32 $(CFLAGS) -c doors.c -o $@.o
+	$(CC) -m32 -c start-illumos32.S -o start-illumos32.o
+	ld -m elf_i386 -o $@ -no-pie --dynamic-linker=/usr/lib/ld.so.1 \
+	   --hash-style=sysv start-illumos32.o $@.o $(OM)/lib/libc.so.1
 	printf '\006' | dd of=$@ bs=1 seek=7 conv=notrunc status=none
 
 doors-illumos: doors.c

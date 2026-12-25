@@ -227,6 +227,9 @@ static int client(void)
 int main(void)
 {
 	char rbuf[64];
+	/* st_mode: after st_dev and st_ino (amd64), or st_dev, st_pad1[3]
+	 * and st_ino (i386) */
+	enum { ST_MODE = sizeof(long) == 8 ? 16 : 20 };
 	char st[256];
 	door_arg_t a;
 	door_info_t di;
@@ -241,7 +244,7 @@ int main(void)
 		goto out;
 	ok("door_info: local, cookie, us",
 	   door_info(d, &di) == 0 && (di.di_attributes & DOOR_LOCAL) &&
-	   di.di_data == (door_ptr_t)cookie && di.di_target == getpid());
+	   di.di_data == (door_ptr_t)(unsigned long)cookie && di.di_target == getpid());
 
 	ok("door_call in process",
 	   call(d, "up hello doors", rbuf, sizeof(rbuf), &a) == 0 &&
@@ -260,7 +263,7 @@ int main(void)
 	fd = open(PATH, O_RDWR | O_CREAT, 0644);
 	close(fd);
 	ok("fattach", fattach(d, PATH) == 0);
-	mode = stat(PATH, st) == 0 ? *(unsigned int *)(st + 16) : 0;
+	mode = stat(PATH, st) == 0 ? *(unsigned int *)(st + ST_MODE) : 0;
 	ok("stat: S_IFDOOR", (mode & 0xf000) == 0xd000);
 
 	pid = fork();
@@ -309,7 +312,7 @@ int main(void)
 	door_setparam(d, DOOR_PARAM_DATA_MAX, ~0UL);
 
 	ok("fdetach", fdetach(PATH) == 0);
-	mode = stat(PATH, st) == 0 ? *(unsigned int *)(st + 16) : 0;
+	mode = stat(PATH, st) == 0 ? *(unsigned int *)(st + ST_MODE) : 0;
 	ok("path is a plain file again", (mode & 0xf000) == 0x8000);
 	unlink(PATH);
 

@@ -4,6 +4,7 @@ pthreads-netbsd
 pthreads-illumos
 pthreads32-omnios
 sockets32-omnios
+doors32-omnios
 sockets-illumos
 kqueue-freebsd
 pshared-freebsd
