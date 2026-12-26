@@ -649,6 +649,23 @@ long netbsd_sys_setcontext(struct abi_ctx *ctx)
 		ret = netbsd_sigreturn_frame(ctx, ctx->args[0]);
 	return ret == -EINVAL ? -ENOSYS : ret;
 }
+#elif defined(ABI_ARCH_SPARC)
+/* sparc64: no signal frames yet */
+int netbsd_sig_deliver(struct abi_ctx *ctx, int lsig, unsigned long handler,
+		       unsigned long lframe)
+{
+	return -ENOSYS;
+}
+
+long netbsd_sig_return(struct abi_ctx *ctx)
+{
+	return -ENOSYS;
+}
+
+long netbsd_sys_setcontext(struct abi_ctx *ctx)
+{
+	return -ENOSYS;
+}
 #else
 
 enum {

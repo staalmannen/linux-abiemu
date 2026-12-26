@@ -39,7 +39,9 @@
 #include <asm/gsseg.h>
 #endif
 #include <asm/unistd.h>
+#ifndef CONFIG_SPARC64
 #include <asm/ucontext.h>
+#endif
 #include <asm/sigcontext.h>
 
 #include <abiemu/abiemu.h>
@@ -79,6 +81,33 @@ static const u32 abi_tramp_code[] = {
 	0x0000000c,		/* +48 */
 	0x0000000d,
 };
+#elif defined(ABI_ARCH_SPARC)
+#define SPARC_TA_LINUX64	0x91d0206d	/* ta 0x6d */
+#define SPARC_TA_LINUX32	0x91d02010	/* ta 0x10 */
+static const u32 abi_tramp_code[] = {
+	SPARC_TA_LINUX64,	/* +0: signal entry */
+	0x00000000,		/*     illtrap */
+	SPARC_TA_LINUX64,	/* +8: signal return */
+	0x00000000,
+	SPARC_TA_LINUX64,	/* +16: personality's tramp_call */
+	0x00000000,
+	0x00000000, 0x00000000,
+	/* 32-bit tasks, at +32 of their page (ABI_TRAMP_ADDR32) */
+	SPARC_TA_LINUX32,	/* +32 */
+	0x00000000,
+	SPARC_TA_LINUX32,	/* +40 */
+	0x00000000,
+	SPARC_TA_LINUX32,	/* +48 */
+	0x00000000,
+	0x00000000, 0x00000000,
+	/* the relays of foreign system call traps, see sparc.c */
+	SPARC_TA_LINUX64,	/* +64 (ABI_TRAMP_RELAY) */
+	0x00000000,
+	0x00000000, 0x00000000, 0x00000000, 0x00000000,
+	0x00000000, 0x00000000,
+	SPARC_TA_LINUX32,	/* +96 (ABI_TRAMP_RELAY32) */
+	0x00000000,
+};
 #else
 static const u8 abi_tramp_code[] = {
 	0x0f, 0x05,		/* +0: syscall	(signal entry) */
@@ -114,7 +143,15 @@ struct abi_ksigaction {
 };
 #define SA_RESTORER	0
 #else
-/* what the kernel's rt_sigaction() takes on x86_64 (and arm64) */
+#ifdef ABI_ARCH_SPARC
+/*
+ * sparc: no SA_RESTORER flag; rt_sigaction() takes the restorer as an
+ * argument, and a handler returns to it + 8 (in %o7)
+ */
+#define SA_RESTORER	0
+#define ABI_SPARC_RESTORER	(ABI_TRAMP_RETURN - 8)
+#endif
+/* what the kernel's rt_sigaction() takes on x86_64 (and arm64, sparc) */
 struct abi_ksigaction {
 	u64	handler;
 	u64	flags;
@@ -147,7 +184,7 @@ static bool abi_is_entry(unsigned long h)
 
 static struct file *abi_tramp_file;
 
-static int abi_tramp_map(void)
+int abi_tramp_map(void)
 {
 	unsigned long addr;
 
@@ -244,8 +281,14 @@ long abi_sigaction(struct abi_ctx *ctx, int lsig,
 	if (want_old)
 		goact = abi_gap(ctx, sizeof(*goact));
 	ctx->priv[3] = (unsigned long)goact;
+#ifdef ABI_ARCH_SPARC
+	return abi_native5(ctx, __NR_rt_sigaction, lsig, (unsigned long)gact,
+			   (unsigned long)goact, ABI_SPARC_RESTORER,
+			   sizeof(sigset_t));
+#else
 	return abi_native4(ctx, __NR_rt_sigaction, lsig, (unsigned long)gact,
 			   (unsigned long)goact, sizeof(sigset_t));
+#endif
 }
 EXPORT_SYMBOL_GPL(abi_sigaction);
 
@@ -365,7 +408,9 @@ void abi_trap_setup(const struct abi_personality *p)
 		if (ka->sa.sa_handler == SIG_DFL) {
 			ka->sa.sa_handler = (__sighandler_t)ABI_TRAMP_ENTRY;
 			ka->sa.sa_flags = SA_SIGINFO | SA_RESTORER | SA_ONSTACK;
-#ifndef ABI_ARCH_MIPS
+#if defined(ABI_ARCH_SPARC)
+			ka->ka_restorer = (void __user *)ABI_SPARC_RESTORER;
+#elif !defined(ABI_ARCH_MIPS)
 			ka->sa.sa_restorer = (__sigrestore_t)ABI_TRAMP_RETURN;
 #endif
 			sigemptyset(&ka->sa.sa_mask);

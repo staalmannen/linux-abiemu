@@ -13,6 +13,9 @@ extern const struct abi_sysent netbsd_sysent[];
 extern const unsigned int netbsd_nsysent;
 
 long netbsd_sys_sysctl(struct abi_ctx *ctx);
+#ifdef ABI_ARCH_SPARC
+unsigned long netbsd_low_area(unsigned long len, unsigned long align);
+#endif
 
 /* thread.c */
 long netbsd_sys_lwp_create(struct abi_ctx *ctx);

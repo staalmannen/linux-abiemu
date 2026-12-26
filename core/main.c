@@ -40,10 +40,15 @@ module_param_named(trace, abi_trace, int, 0644);
 MODULE_PARM_DESC(trace, "1: log unimplemented calls, 2: log every foreign call");
 EXPORT_SYMBOL_GPL(abi_trace);
 
-static bool abi_eager;
+/*
+ * sparc64's system call return checks the trace flags read on entry:
+ * the exec that switched interception on would return unseen there.
+ */
+static bool abi_eager = IS_ENABLED(CONFIG_SPARC64);
 module_param_named(eager, abi_eager, bool, 0444);
 MODULE_PARM_DESC(eager,
-	"intercept system calls right away instead of at the first foreign exec");
+	"intercept system calls right away instead of at the first foreign exec"
+	" (the default on sparc64)");
 
 const struct abi_personality __rcu *abi_pers[ABI_PER_MAX + 1];
 static DEFINE_MUTEX(abi_pers_mutex);
@@ -281,7 +286,7 @@ static int __init abiemu_init(void)
 	err = abi_tramp_init();
 	if (err)
 		return err;
-	err = abi_mips_entry_init();
+	err = abi_arch_entry_init();
 	if (err)
 		goto err_tramp;
 	err = tracepoint_probe_register(tp_free, abi_tp_free, NULL);
@@ -304,7 +309,7 @@ err_free:
 	tracepoint_probe_unregister(tp_free, abi_tp_free, NULL);
 	tracepoint_synchronize_unregister();
 err_mips:
-	abi_mips_entry_exit();
+	abi_arch_entry_exit();
 err_tramp:
 	abi_tramp_exit();
 	return err;
@@ -323,7 +328,7 @@ static void __exit abiemu_exit(void)
 	tracepoint_synchronize_unregister();
 	rcu_barrier();
 	abi_tasks_destroy();
-	abi_mips_entry_exit();
+	abi_arch_entry_exit();
 	abi_tramp_exit();
 }
 

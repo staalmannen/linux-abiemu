@@ -435,6 +435,11 @@ long abi_bsd_set_tls(struct abi_ctx *ctx, unsigned long base)
 #elif defined(ABI_ARCH_MIPS)
 	/* UserLocal (rdhwr $29), as Linux's own set_thread_area */
 	return abi_native1(ctx, __NR_set_thread_area, base);
+#elif defined(ABI_ARCH_SPARC)
+	/* the thread pointer is %g7, which the core does not restore */
+	ctx->regs->u_regs[UREG_G7] = abi_user32(ctx->regs) ? (u32)base : base;
+	ctx->sv_x[UREG_G7] = ctx->regs->u_regs[UREG_G7];
+	return 0;
 #else
 	if (abi_user32(ctx->regs)) {
 		abi32_set_gs((u32)base);
@@ -453,6 +458,8 @@ long abi_bsd_get_tls(struct abi_ctx *ctx, unsigned long *base)
 					read_sysreg(tpidr_el0);
 #elif defined(ABI_ARCH_MIPS)
 	*base = current_thread_info()->tp_value;
+#elif defined(ABI_ARCH_SPARC)
+	*base = ctx->regs->u_regs[UREG_G7];
 #else
 	*base = current->thread.gsbase;
 #endif

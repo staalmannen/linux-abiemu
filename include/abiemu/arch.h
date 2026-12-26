@@ -208,8 +208,99 @@ static inline unsigned long abi_regs_arg0(struct pt_regs *r)	{ return r->regs[4]
 #define __NR_vfork		(ABI_NR_LEGACY + 5)
 #define __NR_select		__NR__newselect
 
+#elif defined(CONFIG_SPARC64)
+
+#include <linux/sched/task_stack.h>
+#include <asm/pstate.h>
+
+#define ABI_ARCH_SPARC		1
+#define ABI_ARCH_NAME		"sparc64"
+/*
+ * The foreign systems trap with other numbers than Linux's ("t 0" on
+ * the BSDs): those traps end in bad_trap(), where core/sparc.c catches
+ * them and sends the task through a Linux system call trap in the
+ * trampoline page (see there).  At sys_enter tpc is that trap and tnpc
+ * where the foreign program goes on, which the core calls the pc:
+ * "pc - 4" is then the foreign trap, as on mips.
+ */
+#define ABI_SC_INSN_LEN		4
+#define ABI_REDZONE		0
+
+#define abi_arch_user32(r)	test_thread_flag(TIF_32BIT)
+
+static inline unsigned int abi_sc_insn_len(struct pt_regs *r)	{ return ABI_SC_INSN_LEN; }
+static inline unsigned long abi_regs_nr(struct pt_regs *r)	{ return r->u_regs[UREG_G1]; }
+/*
+ * Skip the call: after the tracepoint the entry reloads %g1 from the
+ * frame and fails a number out of range with -ENOSYS; the core puts its
+ * own result back at sys_exit (sv_fix).  TSTATE_SYSCALL keeps the
+ * kernel's restart logic in do_signal() away.
+ */
+static inline void abi_regs_skip(struct pt_regs *r)
+{
+	r->u_regs[UREG_G1] = ~0UL;
+	r->tstate &= ~TSTATE_SYSCALL;
+}
+/* the real stack pointer: %o6 is biased by 2047 in 64-bit code */
+static inline unsigned long abi_regs_sp(struct pt_regs *r)
+{
+	if (abi_arch_user32(r))
+		return (u32)r->u_regs[UREG_FP];
+	return r->u_regs[UREG_FP] + STACK_BIAS;
+}
+static inline void abi_regs_set_sp(struct pt_regs *r, unsigned long v)
+{
+	r->u_regs[UREG_FP] = abi_arch_user32(r) ? v : v - STACK_BIAS;
+}
+/*
+ * The pc: where the task goes on.  A system call returns to tnpc (as
+ * pc, with tnpc + 4 after it), and the entry reads tnpc before
+ * sys_exit: a pc set there is applied by core/sparc.c later.
+ */
+static inline unsigned long abi_regs_pc(struct pt_regs *r)	{ return r->tnpc; }
+static inline void abi_regs_set_pc(struct pt_regs *r, unsigned long v)
+{
+	r->tpc = v - 4;
+	r->tnpc = v;
+}
+/* (a Linux result: %o0, positive with the carry set for an error) */
+#define ABI_TSTATE_CARRY	(TSTATE_ICARRY | TSTATE_XCARRY)
+static inline unsigned long abi_regs_ret(struct pt_regs *r)
+{
+	if (r->tstate & ABI_TSTATE_CARRY)
+		return -r->u_regs[UREG_I0];
+	return r->u_regs[UREG_I0];
+}
+static inline void abi_regs_set_ret(struct pt_regs *r, unsigned long v)
+{
+	if (IS_ERR_VALUE(v)) {
+		r->u_regs[UREG_I0] = -v;
+		r->tstate |= ABI_TSTATE_CARRY;
+	} else {
+		r->u_regs[UREG_I0] = v;
+		r->tstate &= ~ABI_TSTATE_CARRY;
+	}
+}
+static inline unsigned long abi_regs_arg0(struct pt_regs *r)	{ return r->u_regs[UREG_I0]; }
+
+/*
+ * sv_x: the 16 registers of pt_regs (%g0-%g7, %o0-%o7) and the
+ * condition codes as they were at the trap.  sv_res: %o0, %o1 and the
+ * carry of a call emulated at sys_enter, put back at sys_exit (sv_fix).
+ * sv_tpc/sv_tnpc: the foreign trap and its tnpc (core/sparc.c).
+ * sv_gret: where the call returns on success, if not to the pc (the
+ * BSDs' SYSCALL_G2RFLAG), set by the personality's decode.
+ */
+#define ABI_ARCH_SAVED_REGS \
+	unsigned long sv_nr, sv_x[16], sv_tstate, sv_res[3]; \
+	bool sv_fix; \
+	unsigned long sv_tpc, sv_tnpc, sv_gret; \
+	struct callback_head sv_cb; \
+	unsigned long sv_newtpc, sv_newtnpc; \
+	bool sv_cbq;
+
 #else
-#error "abiemu supports x86_64, arm64 and mips64"
+#error "abiemu supports x86_64, arm64, mips64 and sparc64"
 #endif
 
 #endif /* _ABIEMU_ARCH_H */

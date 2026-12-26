@@ -593,6 +593,23 @@ long openbsd_sys_sigreturn(struct abi_ctx *ctx)
 {
 	return openbsd_sigreturn_frame(ctx, ctx->args[0]);
 }
+#elif defined(ABI_ARCH_SPARC)
+/* sparc64: no signal frames yet */
+int openbsd_sig_deliver(struct abi_ctx *ctx, int lsig, unsigned long handler,
+			unsigned long lframe)
+{
+	return -ENOSYS;
+}
+
+long openbsd_sig_return(struct abi_ctx *ctx)
+{
+	return -ENOSYS;
+}
+
+long openbsd_sys_sigreturn(struct abi_ctx *ctx)
+{
+	return -ENOSYS;
+}
 #else
 struct openbsd_sigcontext {
 	u64	sc_rdi, sc_rsi, sc_rdx, sc_rcx, sc_r8, sc_r9, sc_r10, sc_r11,

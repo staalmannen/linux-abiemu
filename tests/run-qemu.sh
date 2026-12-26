@@ -17,8 +17,8 @@
 #   KMODS      kernel modules of $KVER to add, loaded in order before the
 #              script runs (e.g. "netfs 9pnet 9pnet_fd 9p")
 #   APPEND     extra kernel command line, e.g. "vga=0x318" for a frame buffer
-#   ARCH       x86_64 (default), arm64, mips64el or mips64 (big-endian):
-#              the guest's architecture
+#   ARCH       x86_64 (default), arm64, mips64el, mips64 (big-endian) or
+#              sparc64: the guest's architecture
 #   MODTOP     where the abiemu modules were built (default: the source
 #              tree; for arm64, the cross build's tree)
 #   KMODDIR    the modules of $KVER (default /lib/modules/$KVER)
@@ -96,6 +96,11 @@ arm64|aarch64)
 mips64el|mips64)
 	# Malta (KERNEL a vmlinux), one CPU; at most 2 GB below its I/O hole
 	QEMU="qemu-system-$ARCH -M malta -cpu MIPS64R2-generic"
+	SMP=1
+	CONSOLE=ttyS0 ;;
+sparc64)
+	# sun4u (KERNEL a vmlinux, which OpenBIOS loads), one CPU
+	QEMU="qemu-system-sparc64 -M sun4u"
 	SMP=1
 	CONSOLE=ttyS0 ;;
 *)

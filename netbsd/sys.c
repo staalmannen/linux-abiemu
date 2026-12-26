@@ -418,6 +418,45 @@ static long netbsd_sys_pathconf(struct abi_ctx *ctx)
 #define NETBSD_MAP_STACK	0x2000
 #define NETBSD_MAP_ALIGN_SHIFT	24
 
+#ifdef ABI_ARCH_SPARC
+/*
+ * sparc64: NetBSD's ld.elf_so writes each PLT entry for the distance
+ * and address of its target (sparc_write_branch()), and its sequence
+ * for targets within 2GB above 4GB has the call's displacement wrong:
+ * NetBSD's own address space never needs it.  So code goes below 4GB
+ * here, as there, rather than at Linux's 0xfffff801...: ld.elf_so
+ * (main.c) and the objects it maps, whose first mapping is executable.
+ */
+#define NETBSD_LOW_START	0x10000000UL
+#define NETBSD_LOW_END		0x100000000UL
+
+/* a free range of len bytes below 4GB, or 0 */
+unsigned long netbsd_low_area(unsigned long len, unsigned long align)
+{
+	struct mm_struct *mm = current->mm;
+	struct vm_area_struct *vma;
+	unsigned long a = NETBSD_LOW_START;
+
+	len = PAGE_ALIGN(len);
+	if (align < PAGE_SIZE)
+		align = PAGE_SIZE;
+	mmap_read_lock(mm);
+	for (;;) {
+		a = ALIGN(a, align);
+		if (a + len > NETBSD_LOW_END || a + len < a) {
+			a = 0;
+			break;
+		}
+		vma = find_vma(mm, a);
+		if (!vma || a + len <= vma->vm_start)
+			break;
+		a = vma->vm_end;
+	}
+	mmap_read_unlock(mm);
+	return a;
+}
+#endif
+
 /* mmap(addr, len, prot, flags, fd, PAD, pos): pos is on the stack */
 static long netbsd_sys_mmap(struct abi_ctx *ctx)
 {
@@ -436,6 +475,21 @@ static long netbsd_sys_mmap(struct abi_ctx *ctx)
 		pos = abi_bsd_stackarg(ctx, 6);	/* only read when needed */
 	if (shift >= PAGE_SHIFT && shift < 40)
 		align = 1UL << shift;
+#ifdef ABI_ARCH_SPARC
+	if (!ctx->args[0] && !(lflags & (MAP_FIXED | MAP_ANONYMOUS)) &&
+	    (prot & PROT_EXEC) && !offset_in_page(pos) && !abi_user32(ctx->regs)) {
+		unsigned long a = netbsd_low_area(ctx->args[1], align);
+		long ret;
+
+		if (a) {
+			ret = abi_bsd_mmap(a, ctx->args[1], prot,
+					   lflags | MAP_FIXED_NOREPLACE,
+					   ctx->args[4], pos, 0);
+			if (ret != -EEXIST)
+				return ret;
+		}
+	}
+#endif
 	return abi_bsd_mmap(ctx->args[0], ctx->args[1], prot, lflags,
 			    ctx->args[4], pos, align);
 }

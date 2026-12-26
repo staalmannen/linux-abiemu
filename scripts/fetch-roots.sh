@@ -41,6 +41,8 @@
 #          OpenBSD (loongson), for a mips64el kernel.  By name only.
 # bsdmips64: the big-endian ones (NetBSD evbmips-mips64eb, OpenBSD
 #          octeon), for a big-endian mips64 kernel.  By name only.
+# bsdsparc64: NetBSD and OpenBSD sparc64, for a sparc64 kernel.  By
+#          name only.
 set -e
 TOP=$(cd "$(dirname "$0")/.." && pwd)
 DEST=${1:-$TOP/tests/roots}
@@ -273,7 +275,8 @@ bsdset() {
 	done
 	rm -rf "$TMP" "$T/usr/libexec/cc1"* "$T/usr/libexec/lto"*
 	find "$T/usr/lib" "$T/usr/libexec" -type f -size +3M \
-	    ! -name 'libc.so*' ! -name 'libcrypto.so*' -exec rm -f {} +
+	    ! -name 'libc.so*' ! -name 'libcrypto.so*' ! -name 'ld.so' \
+	    -exec rm -f {} +
 	# NetBSD's programs name /usr/libexec/ld.elf_so, a link to
 	# /libexec/ld.elf_so; made relative in case tar would not make
 	# a link that leaves the tree
@@ -315,6 +318,11 @@ if want bsdmips64; then
 	bsdset bsdmips64 netbsd https://cdn.netbsd.org/pub/NetBSD/NetBSD-10.2/evbmips-mips64eb/binary/sets/base.tgz
 	bsdset bsdmips64 openbsd https://cdn.openbsd.org/pub/OpenBSD/7.9/octeon/base79.tgz
 	chmod a+x "$DEST/bsdmips64/openbsd/usr/libexec/ld.so" 2>/dev/null || true
+fi
+if want bsdsparc64; then
+	bsdset bsdsparc64 netbsd https://cdn.netbsd.org/pub/NetBSD/NetBSD-10.2/sparc64/binary/sets/base.tar.xz
+	bsdset bsdsparc64 openbsd https://cdn.openbsd.org/pub/OpenBSD/7.9/sparc64/base79.tgz
+	chmod a+x "$DEST/bsdsparc64/openbsd/usr/libexec/ld.so" 2>/dev/null || true
 fi
 if want omnios && [ ! -x "$DEST/omnios/usr/bin/ksh93" ]; then
 	echo "== omnios (IPS packages)"

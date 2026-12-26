@@ -62,6 +62,30 @@ int abi_bsd_decode(struct abi_ctx *ctx)
 		ctx->args[7] = 0;
 	}
 	return 0;
+#elif defined(ABI_ARCH_SPARC)
+	/*
+	 * %g1 the number, %o0-%o5 and the stack; 0 and 198 take it from
+	 * %o0.  Flags in the number ask for a return, on success, to the
+	 * address in %g2 (0x400), %g7 (0x800) or %g5 (both); the libc stubs
+	 * put the caller's return address there and the error path after
+	 * the trap.
+	 */
+	unsigned int rflag;
+
+	abi_decode_sparc(ctx);
+	if (abi_user32(ctx->regs))
+		return abi_bsd_decode32(ctx);
+	rflag = ctx->nr & 0xc00;
+	ctx->nr &= ~0xc00UL;
+	if (rflag)
+		ctx->sv_gret = ctx->sv_x[rflag == 0x400 ? UREG_G2 :
+					 rflag == 0x800 ? UREG_G7 : UREG_G5];
+	if (ctx->nr == 0 || ctx->nr == 198) {
+		ctx->nr = ctx->args[0];
+		memmove(&ctx->args[0], &ctx->args[1], 7 * sizeof(long));
+		ctx->args[7] = abi_bsd_stackarg(ctx, 8);
+	}
+	return 0;
 #else
 	if (abi_user32(ctx->regs))
 		return abi_bsd_decode32(ctx);
@@ -122,6 +146,27 @@ void abi_bsd_set_result(struct abi_ctx *ctx, long ret)
 			regs->regs[2] = (s32)regs->regs[2];
 		regs->regs[3] = (s32)regs->regs[3];
 	}
+#elif defined(ABI_ARCH_SPARC)
+	/* %o0, with the carry set for an error (and %o1 a second value) */
+	if (abi_is_error(ret)) {
+		int err = abi_errno(ctx->pers, ret);
+
+		if (err == -ret && err >= 35)
+			err = EIO;
+		regs->u_regs[UREG_I0] = err;
+		regs->tstate |= ABI_TSTATE_CARRY;
+	} else {
+		regs->u_regs[UREG_I0] = ret;
+		regs->tstate &= ~ABI_TSTATE_CARRY;
+	}
+	if (abi_user32(regs)) {
+		if ((ctx->flags & BSD_F_RET64) && !abi_is_error(ret)) {
+			/* a 64-bit value: the high word in %o0 */
+			regs->u_regs[UREG_I1] = (u32)ret;
+			regs->u_regs[UREG_I0] = (u32)((u64)ret >> 32);
+		}
+		regs->u_regs[UREG_I0] = (u32)regs->u_regs[UREG_I0];
+	}
 #else
 	if (abi_is_error(ret)) {
 		int err = abi_errno(ctx->pers, ret);
@@ -179,6 +224,18 @@ void abi_bsd_fork_child(struct abi_ctx *parent, struct pt_regs *child)
 		child->regs[3] = 0;
 		if (parent->flags & BSD_F_RA)
 			child->regs[31] = parent->priv[5];
+	}
+#elif defined(ABI_ARCH_SPARC)
+	/* %o0 0 and %o1 1; a new thread starts with its argument in %o0 */
+	child->u_regs[UREG_I0] = 0;
+	child->u_regs[UREG_I1] = 1;
+	child->tstate &= ~ABI_TSTATE_CARRY;
+	if (parent->flags & BSD_F_THREAD) {
+		abi_regs_set_pc(child, parent->priv[3]);
+		child->u_regs[UREG_I0] = parent->priv[4];
+		child->u_regs[UREG_I1] = 0;
+		if (parent->flags & BSD_F_RA)
+			child->u_regs[UREG_I7] = parent->priv[5];
 	}
 #else
 	child->ax = 0;

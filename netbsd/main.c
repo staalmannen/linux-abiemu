@@ -13,6 +13,8 @@
 #include <linux/mm.h>
 #include <linux/mman.h>
 #include <linux/errno.h>
+#include <linux/file.h>
+#include <linux/sizes.h>
 
 #include "netbsd.h"
 
@@ -114,6 +116,134 @@ static void netbsd_auxv(struct abi_auxv *av, unsigned long uaddr, void *arg)
 	}
 }
 
+/*
+ * NetBSD's Aux64Info is { Elf64_Half (32 bits) a_type; long a_v; }: on
+ * a big-endian machine the type is the upper half of Linux's.
+ */
+static void __maybe_unused netbsd_auxv_be(struct abi_auxv *av,
+					  unsigned long uaddr, void *arg)
+{
+	av->type <<= 32;
+}
+
+#ifdef ABI_ARCH_SPARC
+/*
+ * Move the interpreter, which has not run yet, below 4GB (see
+ * netbsd_low_area()).  Its read-only mappings are mapped again from
+ * the file; the writable ones are copied (the ELF loader has zeroed
+ * the tail of the data); its bss is fresh zeroes anyway.  It finds its
+ * own address from its pc: only AT_BASE and the entry move with it.
+ */
+#define NETBSD_MAXSEG	8
+
+struct netbsd_seg {
+	unsigned long start, end, pgoff;
+	vm_flags_t flags;
+	struct file *file;
+};
+
+static unsigned long netbsd_move_interp(struct pt_regs *regs,
+					unsigned long base)
+{
+	struct mm_struct *mm = current->mm;
+	struct netbsd_seg seg[NETBSD_MAXSEG];
+	struct vm_area_struct *vma;
+	struct file *f = NULL;
+	unsigned long end = base, delta, a, nb, i, n = 0;
+	void *buf = NULL;
+
+	mmap_read_lock(mm);
+	vma = find_vma(mm, base);
+	if (vma && vma->vm_start == base && vma->vm_file)
+		f = vma->vm_file;
+	/*
+	 * its mappings, and the anonymous bss right after one of them;
+	 * the vdso can be in the hole between its text and data
+	 */
+	for (; f && vma && vma->vm_start < base + SZ_64M && n < NETBSD_MAXSEG;
+	     vma = find_vma(mm, vma->vm_end)) {
+		if (vma->vm_file != f &&
+		    (!vma_is_anonymous(vma) || vma->vm_start != end || !n))
+			continue;
+		seg[n].start = vma->vm_start;
+		seg[n].end = vma->vm_end;
+		seg[n].pgoff = vma->vm_pgoff;
+		seg[n].flags = vma->vm_flags;
+		seg[n].file = vma->vm_file ? get_file(vma->vm_file) : NULL;
+		end = vma->vm_end;
+		n++;
+	}
+	mmap_read_unlock(mm);
+	if (!n)
+		return base;
+
+	nb = netbsd_low_area(end - base, PAGE_SIZE);
+	buf = (void *)__get_free_page(GFP_KERNEL);
+	if (!nb || !buf)
+		goto out;
+	delta = nb - base;
+	for (i = 0; i < n; i++) {
+		unsigned long len = seg[i].end - seg[i].start;
+		unsigned long prot = (seg[i].flags & VM_READ ? PROT_READ : 0) |
+				     (seg[i].flags & VM_WRITE ? PROT_WRITE : 0) |
+				     (seg[i].flags & VM_EXEC ? PROT_EXEC : 0);
+
+		a = vm_mmap(seg[i].file, seg[i].start + delta, len,
+			    prot | PROT_WRITE, MAP_PRIVATE | MAP_FIXED |
+			    (seg[i].file ? 0 : MAP_ANONYMOUS),
+			    seg[i].file ? seg[i].pgoff << PAGE_SHIFT : 0);
+		if (IS_ERR_VALUE(a))
+			goto undo;
+		if (seg[i].file && (seg[i].flags & VM_WRITE)) {
+			for (a = seg[i].start; a < seg[i].end; a += PAGE_SIZE)
+				if (copy_from_user(buf, (void __user *)a,
+						   PAGE_SIZE) ||
+				    copy_to_user((void __user *)(a + delta),
+						 buf, PAGE_SIZE))
+					goto undo;
+		}
+		if (!(prot & PROT_WRITE)) {
+			/* read-only again: from the file, or an mprotect */
+			a = vm_mmap(seg[i].file, seg[i].start + delta, len,
+				    prot, MAP_PRIVATE | MAP_FIXED |
+				    (seg[i].file ? 0 : MAP_ANONYMOUS),
+				    seg[i].file ? seg[i].pgoff << PAGE_SHIFT : 0);
+			if (IS_ERR_VALUE(a))
+				goto undo;
+		}
+	}
+	for (i = 0; i < n; i++)
+		vm_munmap(seg[i].start, seg[i].end - seg[i].start);
+	if (regs->tnpc >= base && regs->tnpc < end) {
+		regs->tpc += delta;
+		regs->tnpc += delta;
+	}
+	base = nb;
+	goto out;
+undo:
+	vm_munmap(nb, end - base);
+out:
+	for (i = 0; i < n; i++)
+		if (seg[i].file)
+			fput(seg[i].file);
+	free_page((unsigned long)buf);
+	return base;
+}
+
+static void netbsd_auxv_base(struct abi_auxv *av, unsigned long uaddr,
+			     void *arg)
+{
+	unsigned long *base = arg;
+
+	if (av->type == AT_BASE) {
+		if (base[1])
+			av->val = base[1];
+		else
+			base[0] = av->val;
+	}
+}
+#endif
+
 struct netbsd_ps_strings {
 	u64	ps_argvstr;
 	s32	ps_nargvstr;
@@ -125,7 +255,7 @@ static void netbsd_exec_setup(struct pt_regs *regs)
 {
 	struct netbsd_ps_strings ps = { 0 };
 	struct vm_area_struct *vma;
-	unsigned long sp = abi_regs_sp(regs), page, stackbase = 0, v;
+	unsigned long sp = abi_exec_sp(regs), page, stackbase = 0, v;
 	unsigned long __user *p;
 	long argc;
 
@@ -135,6 +265,22 @@ static void netbsd_exec_setup(struct pt_regs *regs)
 		stackbase = vma->vm_end;
 	mmap_read_unlock(current->mm);
 	abi_auxv_rewrite(sp, netbsd_auxv, &stackbase);
+#ifdef ABI_ARCH_SPARC
+	if (!abi_user32(regs)) {
+		unsigned long base[2] = { 0, 0 };
+
+		abi_auxv_rewrite(sp, netbsd_auxv_base, base);
+		if (base[0]) {
+			base[1] = netbsd_move_interp(regs, base[0]);
+			if (base[1] != base[0])
+				abi_auxv_rewrite(sp, netbsd_auxv_base, base);
+		}
+	}
+#endif
+#if defined(CONFIG_64BIT) && defined(CONFIG_CPU_BIG_ENDIAN)
+	if (!abi_user32(regs))
+		abi_auxv_rewrite(sp, netbsd_auxv_be, NULL);
+#endif
 
 	if (abi_user32(regs)) {
 		/* the 32-bit struct ps_strings: four words */
@@ -163,6 +309,8 @@ static void netbsd_exec_setup(struct pt_regs *regs)
 		regs->regs[6] = 0;
 		regs->regs[7] = page;
 		regs->regs[25] = regs->cp0_epc;
+#elif defined(ABI_ARCH_SPARC)
+		regs->u_regs[UREG_G1] = page;
 #else
 		regs->regs[0] = page;	/* arm: as NetBSD's setregs() */
 #endif
@@ -193,6 +341,12 @@ static void netbsd_exec_setup(struct pt_regs *regs)
 	regs->regs[6] = 0;
 	regs->regs[7] = page;
 	regs->regs[25] = regs->cp0_epc;
+#elif defined(ABI_ARCH_SPARC)
+	/* as setregs(): ps_strings in %g1, %o0-%o2 0 */
+	regs->u_regs[UREG_G1] = page;
+	regs->u_regs[UREG_I0] = 0;
+	regs->u_regs[UREG_I1] = 0;
+	regs->u_regs[UREG_I2] = 0;
 #else
 	regs->bx = page;
 	regs->dx = 0;		/* no cleanup function */

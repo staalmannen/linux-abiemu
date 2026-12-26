@@ -257,6 +257,9 @@ static inline void abi_bsd_retval2(struct abi_ctx *ctx, unsigned long v)
 #elif defined(ABI_ARCH_MIPS)
 	ctx->sv_x[3] = v;		/* v1 */
 	ctx->regs->regs[3] = v;
+#elif defined(ABI_ARCH_SPARC)
+	ctx->sv_x[UREG_I1] = v;		/* %o1 */
+	ctx->regs->u_regs[UREG_I1] = v;
 #else
 	ctx->sv_dx = v;
 	ctx->regs->dx = v;
@@ -276,6 +279,13 @@ static inline unsigned long abi_bsd_stackarg(struct abi_ctx *ctx, int n)
 		return ctx->args[n];
 	if (get_user(v, (unsigned long __user *)(abi_regs_sp(ctx->regs) +
 						 8 * (n - 8))))
+		v = 0;
+#elif defined(ABI_ARCH_SPARC)
+	/* six in registers, the rest in the caller's argument area */
+	if (n < ABI_MAXARGS)
+		return ctx->args[n];
+	if (get_user(v, (unsigned long __user *)(abi_regs_sp(ctx->regs) +
+						 176 + 8 * (n - 6))))
 		v = 0;
 #else
 	if (get_user(v, (unsigned long __user *)(ctx->regs->sp + 8 * (n - 5))))

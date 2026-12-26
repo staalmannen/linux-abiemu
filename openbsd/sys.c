@@ -3,6 +3,7 @@
  * abi_openbsd - system call table and OpenBSD specific calls
  */
 #include <linux/kernel.h>
+#include <linux/termios.h>	/* (sparc's ioctl numbers) */
 #include <linux/random.h>
 #include <linux/uaccess.h>
 #include <linux/fs.h>
