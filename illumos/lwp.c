@@ -30,8 +30,13 @@
 /* ucontext_t: gregs start at offset 64, the signal mask at 16 */
 #define UC_SIGMASK_OFF	16
 #define UC_GREGS_OFF	64
+#ifdef ABI_ARCH_SPARC
+/* sparc: %ccr pc npc %y %g1-%g7 %o0-%o7 %asi %fprs; %g7 is curthread */
+enum { G_PC = 1, G_G7 = 10, G_O0 = 11, G_O6 = 17, G_O7 = 18, G_NREGS = 21 };
+#else
 enum { G_RDI = 8, G_RBP = 10, G_RIP = 17, G_RSP = 20, G_FSBASE = 26,
        G_NREGS = 28 };
+#endif
 
 static pid_t il_vtid(u32 id)
 {
@@ -77,10 +82,18 @@ long il_lwp_create(struct abi_ctx *ctx)
 	ctx->priv[0] = illumos_sigset_to_linux(mask);
 	ctx->priv[1] = ctx->args[2];
 	ctx->priv[2] = ctx->args[1];
-	ctx->priv[5] = g[G_RBP];
 	ctx->post = il_lwp_create_post;
+#ifdef ABI_ARCH_SPARC
+	/* libc's _lwp_start as the return address, the stack biased */
+	ctx->flags |= BSD_F_RA;
+	ctx->priv[5] = g[G_O7];
+	return abi_bsd_clone_thread(ctx, g[G_PC], g[G_O0], g[G_O6],
+				    g[G_G7], 0, 0, false);
+#else
+	ctx->priv[5] = g[G_RBP];
 	return abi_bsd_clone_thread(ctx, g[G_RIP], g[G_RDI], g[G_RSP],
 				    g[G_FSBASE], 0, 0, false);
+#endif
 }
 
 /*
@@ -90,6 +103,7 @@ long il_lwp_create(struct abi_ctx *ctx)
  * atomically"; the new thread gets its own TLS descriptor for it in
  * illumos_lwp_fork_task(), before it first runs.
  */
+#ifdef CONFIG_X86_64
 long il32_lwp_create(struct abi_ctx *ctx)
 {
 	enum { EBP = 6, ESP = 7, EIP = 14, UESP = 17 };
@@ -110,11 +124,15 @@ long il32_lwp_create(struct abi_ctx *ctx)
 				    false);
 }
 
+#endif
+
 /* fork hooks: the new LWP's registers, signal mask and hold */
 void illumos_lwp_fork_child(struct abi_ctx *parent, struct pt_regs *child)
 {
+#ifdef CONFIG_X86_64
 	child->bp = parent->priv[5];
 	child->ax = 0;
+#endif
 }
 
 void illumos_lwp_fork_task(struct abi_ctx *parent, struct task_struct *child)
@@ -129,8 +147,10 @@ void illumos_lwp_fork_task(struct abi_ctx *parent, struct task_struct *child)
 	set.sig[0] = parent->priv[0];
 	sigdelsetmask(&set, sigmask(SIGKILL) | sigmask(SIGSTOP));
 	child->blocked = set;		/* not running yet */
+#ifdef CONFIG_X86_64
 	if (abi_user32(parent->regs))
 		abi32_set_task_gs(child, parent->priv[4]);
+#endif
 	if (parent->priv[2] & LWP_SUSPENDED)
 		xa_store(&il_held, task_pid_nr(child), xa_mk_value(1),
 			 GFP_ATOMIC);

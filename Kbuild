@@ -16,3 +16,4 @@ obj-m += freebsd/
 endif
 # (x86 only so far: its register files and frames are amd64/i386 ones)
 obj-$(CONFIG_X86_64) += illumos/
+obj-$(CONFIG_SPARC64) += illumos/

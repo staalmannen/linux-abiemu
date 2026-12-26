@@ -18,10 +18,12 @@
 #include <linux/mm.h>
 #include <linux/mman.h>
 #include <linux/slab.h>
+#ifdef CONFIG_X86_64
 #include <asm/processor-flags.h>
 #include <asm/sigcontext.h>
 #include <asm/msr.h>
 #include <asm/segment.h>
+#endif
 #include <linux/timekeeping.h>
 #include <linux/sched.h>
 
@@ -56,6 +58,7 @@ static const unsigned short illumos_errno[] = {
 	[ENOTSUPP] = 48, [EUCLEAN] = 5, [ENOTNAM] = 22, [EREMOTEIO] = 5,
 };
 
+#ifdef CONFIG_X86_64	/* (sparc: sparc.c) */
 /*
  * A 32-bit call: the number in %eax, the arguments on the user stack
  * above the return address of the libc stub; 0 is syscall(nr, ...).
@@ -192,6 +195,7 @@ static int illumos_probe_elf(struct linux_binprm *bprm, const struct elfhdr *eh)
 	return !strcmp(interp, "/usr/lib/amd64/ld.so.1") ||
 	       !strcmp(interp, "/lib/amd64/ld.so.1");
 }
+#endif /* CONFIG_X86_64 */
 
 /*
  * The auxiliary vector: AT_SUN_* entries replace the Linux specific
@@ -246,6 +250,7 @@ void illumos_auxv(struct abi_auxv *av, unsigned long uaddr, void *arg)
 	}
 }
 
+#ifdef CONFIG_X86_64
 /*
  * Point %fs at a zeroed page.  libc_init() reads the thread pointer from
  * %fs:0 before anything has set it; an illumos kernel starts processes
@@ -386,13 +391,16 @@ static int illumos_trap(struct abi_ctx *ctx, struct sigcontext *sc)
 	sc->ip += 2;
 	return 1;
 }
+#endif /* CONFIG_X86_64 */
 
 static struct abi_personality illumos_personality = {
 	.name		= "illumos",
 	.per		= PER_ABI_ILLUMOS,
 	.owner		= THIS_MODULE,
 	.sysent		= illumos_sysent,
+#ifdef CONFIG_X86_64
 	.sysent32	= illumos_sysent32,
+#endif
 	.errno_map	= illumos_errno,
 	.nerrno		= ARRAY_SIZE(illumos_errno),
 	.decode		= illumos_decode,
@@ -400,8 +408,16 @@ static struct abi_personality illumos_personality = {
 	.fork_child	= illumos_fork_child,
 	.fork_task	= illumos_lwp_fork_task,
 	.fork_return	= illumos_lwp_fork_return,
+#ifdef CONFIG_X86_64
 	.trap		= illumos_trap,
+#else
+	.sc_trap	= 0x40,
+	.sc_trap32	= 8,
+	.sparc_trap	= illumos_sparc_trap,
+#endif
+#ifdef CONFIG_X86_64
 	.tramp_call	= illumos_tramp_call,
+#endif
 	.probe_elf	= illumos_probe_elf,
 	.exec_setup	= illumos_exec_setup,
 	.sig_deliver	= illumos_sig_deliver,
@@ -413,7 +429,9 @@ static int __init abi_illumos_init(void)
 	int err;
 
 	illumos_personality.nsysent = illumos_nsysent;
+#ifdef CONFIG_X86_64
 	illumos_personality.nsysent32 = illumos_nsysent32;
+#endif
 	err = illumos_door_init();
 	if (err)
 		return err;
@@ -449,5 +467,5 @@ static void __exit abi_illumos_exit(void)
 module_init(abi_illumos_init);
 module_exit(abi_illumos_exit);
 
-MODULE_DESCRIPTION("abiemu: illumos/amd64 system call emulation");
+MODULE_DESCRIPTION("abiemu: illumos (amd64, i386, sparc) system call emulation");
 MODULE_LICENSE("GPL");

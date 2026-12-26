@@ -121,6 +121,14 @@ static int mmapobj_flat(struct file *file, struct il_mmapobj_result *mr,
  * The ELF header and program headers of @file, a 32-bit x86 image for a
  * 32-bit caller (@is32), else an x86-64 one; in the 64-bit form.
  */
+#ifdef ABI_ARCH_SPARC
+#define IL_EM64		EM_SPARCV9
+#define IL_EM32_OK(m)	((m) == EM_SPARC || (m) == EM_SPARC32PLUS)
+#else
+#define IL_EM64		EM_X86_64
+#define IL_EM32_OK(m)	((m) == EM_386)
+#endif
+
 static int read_elf(struct file *file, bool is32, struct elf64_hdr *eh,
 		    struct elf64_phdr **php)
 {
@@ -135,7 +143,7 @@ static int read_elf(struct file *file, bool is32, struct elf64_hdr *eh,
 		return -EOPNOTSUPP;
 	if (is32) {
 		if (u.h32.e_ident[EI_CLASS] != ELFCLASS32 ||
-		    u.h32.e_machine != EM_386 ||
+		    !IL_EM32_OK(u.h32.e_machine) ||
 		    u.h32.e_phentsize != sizeof(struct elf32_phdr))
 			return -EOPNOTSUPP;
 		memset(eh, 0, sizeof(*eh));
@@ -146,7 +154,7 @@ static int read_elf(struct file *file, bool is32, struct elf64_hdr *eh,
 	} else {
 		*eh = u.h64;
 		if (eh->e_ident[EI_CLASS] != ELFCLASS64 ||
-		    eh->e_machine != EM_X86_64 ||
+		    eh->e_machine != IL_EM64 ||
 		    eh->e_phentsize != sizeof(**php))
 			return -EOPNOTSUPP;
 	}
@@ -245,8 +253,10 @@ static int mmapobj_elf(struct file *file, struct il_mmapobj_result *mr,
 			      ph[i].p_offset, pf_prot(ph[i].p_flags));
 		if (ret)
 			goto unmap;
+#ifdef CONFIG_X86_64
 		if (is32 && (ph[i].p_flags & PF_X))	/* see compat32.c */
 			il32_patch(addr, ph[i].p_filesz);
+#endif
 		mr[cur].mr_addr = addr & PAGE_MASK;
 		mr[cur].mr_msize = ph[i].p_memsz + (addr & ~PAGE_MASK);
 		mr[cur].mr_fsize = ph[i].p_filesz;

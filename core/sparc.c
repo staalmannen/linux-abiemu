@@ -21,6 +21,9 @@
  * after that, on the way out (TWA_SIGNAL: before a signal frame is
  * built).  task_work_add() is not exported by every kernel; it is found
  * with a kprobe, as the Plan 9 module finds kallsyms_lookup_name().
+ *
+ * A personality's other software traps (illumos' fast traps for the
+ * clocks) are emulated right there, by its sparc_trap hook.
  */
 #define pr_fmt(fmt) "abiemu: " fmt
 
@@ -58,6 +61,17 @@ static int abi_sparc_die(struct notifier_block *nb, unsigned long val,
 	rcu_read_lock();
 	p = rcu_dereference(abi_pers[per]);
 	ours = p && lvl == (is32 ? p->sc_trap32 : p->sc_trap);
+	if (!ours && p && p->sparc_trap && p->sparc_trap(regs, lvl)) {
+		/* emulated: on to the next instruction */
+		rcu_read_unlock();
+		regs->tpc = regs->tnpc;
+		regs->tnpc += 4;
+		if (is32) {
+			regs->tpc &= 0xffffffffUL;
+			regs->tnpc &= 0xffffffffUL;
+		}
+		return NOTIFY_STOP;
+	}
 	rcu_read_unlock();
 	if (!ours)
 		return NOTIFY_DONE;

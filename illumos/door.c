@@ -1060,8 +1060,16 @@ static long dispatch(struct abi_ctx *ctx, struct il_dcall *c, int nservers,
 			return -E2BIG;
 	} else if (copy_to_user((void __user *)resp, &dr, sizeof(dr)))
 		return -E2BIG;
+#ifdef ABI_ARCH_SPARC
+	/* libc finds the results at %sp + BIAS + MINFRAME (176) */
+	if (ssize && base - resp + 176 > ssize)
+		return -E2BIG;
+	abi_regs_set_sp(ctx->regs, resp - 176);
+	ctx->regs->u_regs[UREG_I7] = 0;	/* the stack ends here */
+#else
 	ctx->regs->sp = resp;
 	ctx->regs->bp = 0;	/* the stack ends here */
+#endif
 	return 0;
 }
 

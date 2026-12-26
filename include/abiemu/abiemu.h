@@ -187,6 +187,13 @@ struct abi_personality {
 	 * call of a 64-bit and of a 32-bit program (core/sparc.c)
 	 */
 	unsigned short sc_trap, sc_trap32;
+	/*
+	 * sparc: another software trap @lvl of the personality's tasks
+	 * (illumos' fast traps): emulate it by changing @regs and return
+	 * 1, and the task resumes after the trap; or return 0 (SIGILL).
+	 * Called in atomic context.
+	 */
+	int  (*sparc_trap)(struct pt_regs *regs, unsigned int lvl);
 
 	struct list_head	list;
 };

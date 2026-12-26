@@ -605,6 +605,12 @@ Working (tested):
   parts of its libraries are mapped there, since its PLT code cannot
   reach code above. The workload, pthreads and the process-shared test
   pass (`make run-sparc64`).
+* illumos SPARC 64-bit (sparcv9) programs on a sparc64 kernel, from
+  Tribblix's packages (`fetch-roots.sh tests/roots illumossparc`):
+  `ld.so.1`, libc and the 64-bit commands (`ls`, `wc`, `cut`, `uniq`,
+  `cksum`, `uptime`, ...), with threads, doors and sockets
+  (`make run-sparc64`). Not yet: the 32-bit (V8+) programs, which
+  include the shell and most commands, and `/proc`.
 * OpenBSD's dynamic linker: `mquery` to find room for a library, maps
   with `__MAP_NOREPLACE`, the executable's base in `AT_BASE` for a
   static PIE, and binaries marked `ELFOSABI_OPENBSD`.
@@ -661,7 +667,7 @@ Not done yet (roughly in order of importance):
 Everything runs on x86-64, with 32-bit x86 programs of illumos, Plan 9
 and the BSDs on the same kernel. FreeBSD, NetBSD, OpenBSD and Plan 9
 also run on arm64, NetBSD, OpenBSD and Plan 9 on mips64 of either
-byte order, and NetBSD and OpenBSD on sparc64. The plan for other
+byte order, and NetBSD, OpenBSD and 64-bit illumos on sparc64. The plan for other
 architectures, in this order:
 
 1. **386** (32-bit x86 on an x86-64 kernel): illumos, Plan 9 and the
@@ -674,7 +680,7 @@ architectures, in this order:
    compiler, built for arm64 by 9front's amd64 compilers (kencc is a
    cross compiler) in an x86 guest, run in the arm64 one. Still to do:
    illumos (an unofficial arm64 port only); the `illumos` module is
-   only built on x86 for now.
+   built on x86 and sparc64 only.
 3. **arm** (32-bit): Plan 9 done on arm64, as AArch32 tasks: rc, the
    commands and `5c`/`5l`, cross-built by 9front's amd64 compilers, run
    there. The core turns a personality's Linux calls into the arm EABI
@@ -691,13 +697,14 @@ architectures, in this order:
    OpenBSD octeon, NetBSD mips64eb and Plan 9's `vc`/`vl` programs.
    Still to do: mips kernels themselves (a 32-bit host).
 5. **sparc64**: NetBSD and OpenBSD done (FreeBSD dropped sparc64 after
-   12). Plan 9 sparc programs (9front's `kc`/`kl`) are left out: they
-   cannot run correctly on a Linux sparc64 kernel (see "sparc64" in
-   `docs/DESIGN.md`). Still to do: illumos/OpenSolaris and, for older
-   programs, Solaris
-   itself, whose system calls and ELF files are close to illumos' (and
-   the 32-bit sparc programs of the same systems; Linux had a Solaris
-   layer for sparc until 2.6.25), for which no root is at hand. Other old
+   12). illumos: 64-bit programs done, on a Tribblix root. Plan 9 sparc
+   programs (9front's `kc`/`kl`) are left out: they cannot run
+   correctly on a Linux sparc64 kernel (see "sparc64" in
+   `docs/DESIGN.md`). Still to do: illumos' 32-bit (V8+) programs, the
+   shell and most commands among them, and its `/proc` on sparc; then,
+   for older programs, Solaris itself, whose system calls and ELF files
+   are close to illumos' (Linux had a Solaris layer for sparc until
+   2.6.25), for which no root is at hand. Other old
    Unix systems become possible where Linux still runs on their
    hardware: HP-UX on PA-RISC (Linux once had an HP-UX layer there, in
    `arch/parisc/hpux`, removed in 4.14) and AIX on POWER (XCOFF

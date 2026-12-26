@@ -20,8 +20,10 @@
 #include <linux/resource.h>
 #include <linux/sched/signal.h>
 #include <asm/unistd.h>
+#ifdef CONFIG_X86_64
 #include <asm/unistd_32_ia32.h>
 #include <asm/prctl.h>
+#endif
 #include <asm/ioctls.h>
 
 #include "illumos.h"
@@ -166,6 +168,7 @@ static long il_lwp_private_post(struct abi_ctx *ctx, long ret)
 
 static long il_lwp_private(struct abi_ctx *ctx)
 {
+#ifdef CONFIG_X86_64
 	bool gs = ctx->args[1] == 1;
 
 	if (ctx->args[0] == 0)
@@ -180,6 +183,8 @@ static long il_lwp_private(struct abi_ctx *ctx)
 				   gs ? ARCH_GET_GS : ARCH_GET_FS,
 				   (unsigned long)g);
 	}
+#endif
+	/* sparc: libc keeps the thread pointer in %g7 itself */
 	return -EINVAL;
 }
 
@@ -513,6 +518,7 @@ static int il_fill_statvfs(const struct path *path, struct illumos_statvfs *s)
 	return 0;
 }
 
+#ifdef CONFIG_X86_64	/* the 32-bit table (sparc: not yet) */
 /*
  * 32-bit: statvfs32_t (32-bit counts; EOVERFLOW past them, as illumos'
  * cstatvfs32) and statvfs64_32_t (64-bit counts at 4 byte alignment).
@@ -582,6 +588,7 @@ static long il32_put_statvfs(const struct path *path, void __user *u,
 		return copy_to_user(u, &n, sizeof(n)) ? -EFAULT : 0;
 	}
 }
+#endif
 
 static long il_put_statvfs(const struct path *path, void __user *u)
 {
@@ -593,6 +600,7 @@ static long il_put_statvfs(const struct path *path, void __user *u)
 	return copy_to_user(u, &sv, sizeof(sv)) ? -EFAULT : 0;
 }
 
+#ifdef CONFIG_X86_64
 static long il32_statvfs_common(struct abi_ctx *ctx, bool wide)
 {
 	struct path path;
@@ -620,6 +628,7 @@ static long il32_statvfs(struct abi_ctx *ctx) { return il32_statvfs_common(ctx, 
 static long il32_statvfs64(struct abi_ctx *ctx) { return il32_statvfs_common(ctx, true); }
 static long il32_fstatvfs(struct abi_ctx *ctx) { return il32_fstatvfs_common(ctx, false); }
 static long il32_fstatvfs64(struct abi_ctx *ctx) { return il32_fstatvfs_common(ctx, true); }
+#endif
 
 static long il_statvfs(struct abi_ctx *ctx)
 {
@@ -776,7 +785,11 @@ static long il_utimesys(struct abi_ctx *ctx)
 		if (copy_to_user(g, ts, sizeof(ts)))
 			return -EFAULT;
 	}
+#ifdef CONFIG_X86_64
 	nr = is32 ? ABI_NR_I386 + __NR_ia32_utimensat_time64 : __NR_utimensat;
+#else
+	nr = __NR_utimensat;
+#endif
 	return abi_native4(ctx, nr, dfd, path, (unsigned long)g, flag);
 }
 
@@ -1461,6 +1474,7 @@ const struct abi_sysent illumos_sysent[] = {
 
 const unsigned int illumos_nsysent = ARRAY_SIZE(illumos_sysent);
 
+#ifdef CONFIG_X86_64
 /*
  * 32-bit programs (see compat32.c).  The calls whose arguments mean the
  * same in both models share the handlers above; these are the ones that
@@ -1995,3 +2009,4 @@ const struct abi_sysent illumos_sysent32[] = {
 };
 
 const unsigned int illumos_nsysent32 = ARRAY_SIZE(illumos_sysent32);
+#endif /* CONFIG_X86_64 */

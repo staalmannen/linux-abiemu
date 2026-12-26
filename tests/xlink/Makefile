@@ -121,7 +121,21 @@ NBS64 = $(ROOTS)/bsdsparc64/netbsd
 PROGSS64 = $(if $(wildcard $(OBS64)/usr/lib/libpthread.so.*),sparc64/pthreads-openbsd) \
 	$(if $(wildcard $(NBS64)/usr/lib/libpthread.so.1),sparc64/pthreads-netbsd sparc64/pshared-netbsd)
 
+ILS64 = $(ROOTS)/illumossparc
+PROGSS64 += $(if $(wildcard $(ILS64)/lib/sparcv9/libc.so.1),$(foreach p,pthreads sockets doors,sparc64/$(p)-illumos))
 sparc64: $(PROGSS64)
+
+# illumos sparcv9 (fetch-roots.sh roots illumossparc): ld.so.1 as the
+# interpreter, OSABI Solaris
+sparc64/%-illumos: %.c start-illumos-sparcv9.S
+	@mkdir -p sparc64
+	$(CCS64) $(CFLAGSS64) -DOS_ILLUMOS -c $*.c -o $@.o
+	$(CCS64) -c start-illumos-sparcv9.S -o sparc64/start-illumos.o
+	$(LDS64) -o $@ -no-pie -e _start --dynamic-linker=/usr/lib/sparcv9/ld.so.1 \
+	   --hash-style=sysv -rpath-link=$(ILS64)/lib/sparcv9 --allow-shlib-undefined \
+	   sparc64/start-illumos.o $@.o $(ILS64)/lib/sparcv9/libsocket.so.1 \
+	   $(ILS64)/lib/sparcv9/libc.so.1
+	printf '\006' | dd of=$@ bs=1 seek=7 conv=notrunc status=none
 
 sparc64/%-netbsd: %.c start-netbsd-sparc64.S
 	@mkdir -p sparc64

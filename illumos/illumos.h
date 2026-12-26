@@ -8,6 +8,7 @@
 #include <linux/xarray.h>
 #include <linux/wait.h>
 #include <linux/mutex.h>
+#include <abiemu/bsd.h>
 #include "syscall_nr.h"
 
 #ifndef ELFOSABI_SOLARIS
@@ -282,8 +283,17 @@ static inline long illumos_dirfd(unsigned long fd)
 /* rval2 */
 static inline void illumos_retval2(struct abi_ctx *ctx, unsigned long v)
 {
-	ctx->sv_dx = v;
-	ctx->regs->dx = v;
+	abi_bsd_retval2(ctx, v);
 }
+
+#ifdef ABI_ARCH_SPARC		/* sparc.c */
+struct linux_binprm;
+int illumos_decode(struct abi_ctx *ctx);
+void illumos_set_result(struct abi_ctx *ctx, long ret);
+void illumos_fork_child(struct abi_ctx *parent, struct pt_regs *child);
+int illumos_probe_elf(struct linux_binprm *bprm, const struct elfhdr *eh);
+void illumos_exec_setup(struct pt_regs *regs);
+int illumos_sparc_trap(struct pt_regs *regs, unsigned int lvl);
+#endif
 
 #endif

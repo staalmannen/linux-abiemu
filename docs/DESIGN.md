@@ -915,6 +915,42 @@ The sparc64 port (`ABI_ARCH_SPARC`) has the most unusual entry path:
   pages: OpenBSD's own linker gives the PLT a segment of its own, so
   the test programs, linked by GNU ld, align their bss.
 
+### illumos on sparc64
+
+The `illumos` module also builds for sparc64 (`illumos/sparc.c`), for
+64-bit (sparcv9) programs:
+
+* A call is `ta 0x40` (`ta 8` for 32-bit programs), with the number
+  in `%g1` and the results in `%o0` and `%o1`, the carry set on an
+  error, so the personality sets `sc_trap`/`sc_trap32` and the core
+  relays it as it does the BSDs' `ta 0`. The fast traps for the clocks
+  (`ta 0x24` `gethrtime`, `0x25`, `0x27` `gethrestime`, `0x29`) are
+  emulated in the die notifier itself, through the personality's
+  `sparc_trap` hook, and the task resumes after the trap.
+* illumos' `auxv_t` is `{ int a_type; long a_val; }`: the type is the
+  first 4 bytes of the slot, which `ld.so.1` reads with a 32-bit load,
+  so on big-endian sparc each type is shifted into the upper half.
+  Without it `ld.so.1` sees an empty vector and has no base.
+* `%g7` is libc's `curthread`. As on amd64 (`%fs`), libc reads through
+  it before setting it, so at exec it points at a zeroed page, which
+  also holds `sun4u` for `AT_SUN_PLATFORM`.
+* `mmapobj()` takes `EM_SPARCV9` objects (and `EM_SPARC32PLUS`/`EM_SPARC`
+  for the 32-bit ones to come).
+* Signals: the illumos `ucontext_t` is the one NetBSD/sparc64 inherited
+  (the mcontext at 64, 736 bytes), so it is made and returned into as
+  NetBSD's is: libc's `sigacthandler` leaves through `setcontext()`,
+  which becomes Linux's `rt_sigreturn` into the signal's frame; a
+  context of the program's own gets a Linux frame made below the
+  stack. `%g7` is never taken from a context.
+* `lwp_create()`: libc's `setup_context()` gives the pc, `%o0`, a
+  biased `%o6`, `_lwp_start` in `%o7` and the thread in `%g7`, which
+  is the clone's TLS. Door servers find their `door_results` at
+  `%sp + 2047 + 176`.
+* Not yet: 32-bit programs (the shell and most commands of a Tribblix
+  root are V8+), whose table of calls is still the i386 one, and
+  `/proc`, whose `lwpstatus` and register files have the amd64 and
+  i386 layouts (`illumos/noproc.c` stands in for it on sparc).
+
 Plan 9 sparc programs (`kc`/`kl`) are not supported, as they cannot
 work under Linux's window handling. kencc's sparc code is flat: it never
 uses `save`/`restore`, keeps its stack in `R1` and uses `R14` (`%o6`)

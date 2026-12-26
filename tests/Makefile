@@ -147,7 +147,8 @@ run-mips64:
 	else echo "RESULT 9frontmips: SKIP (no mips in roots/9front386)"; fi
 
 # sparc64: the BSD workload and the threads tests on the sparc64 roots
-# (fetch-roots.sh roots bsdsparc64: NetBSD and OpenBSD sparc64) in
+# (fetch-roots.sh roots bsdsparc64: NetBSD and OpenBSD sparc64; illumossparc:
+# Tribblix's sparcv9 programs) in
 # qemu-system-sparc64 (sun4u), with a sparc64 kernel, a static sparc64
 # busybox and modules built with sparc64-linux-gnu-:
 #   make run-sparc64 KERNEL=vmlinux BUSYBOX=sparc/busybox MODTOP=build-sparc
@@ -162,6 +163,13 @@ run-sparc64:
 		ARCH=sparc64 ./run-qemu.sh $$ROOTS xlink/guest.sh $$(ls xlink/sparc64/*-*bsd 2>/dev/null) | \
 			grep -a -E '^(RESULT [a-z0-9]+-|counter|\[)'; \
 	fi
+	@if [ -n "$(MODTOP)" ] && [ -d roots/illumossparc/lib/sparcv9 ]; then \
+		ARCH=sparc64 ./run-qemu.sh -r illumossparc=roots/illumossparc illumossparc/guest.sh | \
+			grep -a -E '^(RESULT|not ok|# |\[)'; \
+		$(MAKE) -s -C xlink sparc64 >/dev/null; \
+		ARCH=sparc64 ./run-qemu.sh -r illumos=roots/illumossparc xlink/guest.sh \
+			$$(ls xlink/sparc64/*-illumos 2>/dev/null) | grep -a -E '^(RESULT [a-z0-9]+-|\[)'; \
+	else echo "RESULT illumossparc: SKIP (no MODTOP or roots/illumossparc)"; fi
 
 # BSD networking between the FreeBSD and NetBSD roots
 run-bsdnet:
