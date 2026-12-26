@@ -690,8 +690,10 @@ architectures, in this order:
    OpenBSD octeon, NetBSD mips64eb and Plan 9's `vc`/`vl` programs.
    Still to do: mips kernels themselves (a 32-bit host).
 5. **sparc64**: NetBSD and OpenBSD done (FreeBSD dropped sparc64 after
-   12). Still to do: Plan 9 sparc programs (9front's `kc`/`kl`, as
-   32-bit tasks); illumos/OpenSolaris and, for older programs, Solaris
+   12). Plan 9 sparc programs (9front's `kc`/`kl`) are left out: they
+   cannot run correctly on a Linux sparc64 kernel (see "sparc64" in
+   `docs/DESIGN.md`). Still to do: illumos/OpenSolaris and, for older
+   programs, Solaris
    itself, whose system calls and ELF files are close to illumos' (and
    the 32-bit sparc programs of the same systems; Linux had a Solaris
    layer for sparc until 2.6.25), for which no root is at hand. Other old

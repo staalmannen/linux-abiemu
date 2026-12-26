@@ -915,6 +915,22 @@ The sparc64 port (`ABI_ARCH_SPARC`) has the most unusual entry path:
   pages: OpenBSD's own linker gives the PLT a segment of its own, so
   the test programs, linked by GNU ld, align their bss.
 
+Plan 9 sparc programs (`kc`/`kl`) are not supported, as they cannot
+work under Linux's window handling. kencc's sparc code is flat: it never
+uses `save`/`restore`, keeps its stack in `R1` and uses `R14` (`%o6`)
+as `REGTMP`, the linker's scratch register for addresses and large
+constants (also in libc's `muldivrt.s`). On every trap or interrupt
+from user mode, Linux's `etrap` turns the user's register window into
+an "other" window, and once the kernel is a few calls deep it spills
+that window to the user's `%sp`, i.e. 64 bytes of `R16`-`R31` at
+whatever `R14` holds (`SPILL_2_GENERIC` in `asm/ttable.h`). That
+happens before the module can do anything, on timer interrupts too:
+it would overwrite the program's data at random, or kill it when `R14`
+is unmapped or misaligned. Plan 9's own sparc kernel saved all 32
+registers in its `Ureg` instead. Making it work would take either a
+kencc changed to leave `R14` alone (pointed by the module at a save
+area of each process's own), or a change to Linux's spill handlers.
+
 ## OpenBSD's dynamic linker
 
 OpenBSD's `ld.so` was first run here with the i386 base set. It needs:
