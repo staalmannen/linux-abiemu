@@ -949,7 +949,7 @@ const struct abi_sysent freebsd_sysent[] = {
 	/* memory */
 	S(mmap)		= ABI_EMUL("mmap", 6, freebsd_sys_mmap),
 	S(munmap)	= ABI_EMUL("munmap", 2, abi_bsd_sys_munmap),
-	S(mprotect)	= ABI_PASS("mprotect", 3, __NR_mprotect),
+	S(mprotect)	= ABI_EMUL("mprotect", 3, bsd_sys_mprotect),
 	S(madvise)	= ABI_EMUL("madvise", 3, bsd_sys_madvise),
 	S(msync)	= ABI_EMUL("msync", 3, freebsd_sys_msync),
 	S(minherit)	= ABI_EMUL("minherit", 3, bsd_sys_zero),

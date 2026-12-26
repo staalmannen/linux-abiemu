@@ -652,6 +652,20 @@ long bsd_sys_madvise(struct abi_ctx *ctx)
 }
 EXPORT_SYMBOL_GPL(bsd_sys_madvise);
 
+/*
+ * The BSDs take an address inside a page and protect from its start;
+ * Linux wants it page aligned (OpenBSD's static programs protect their
+ * RELRO data from where it starts, which need not be a page).
+ */
+long bsd_sys_mprotect(struct abi_ctx *ctx)
+{
+	unsigned long addr = ctx->args[0], off = offset_in_page(addr);
+
+	return abi_native3(ctx, __NR_mprotect, addr - off, ctx->args[1] + off,
+			   ctx->args[2]);
+}
+EXPORT_SYMBOL_GPL(bsd_sys_mprotect);
+
 long abi_bsd_mmap(unsigned long addr, unsigned long len, int prot,
 		  unsigned long lflags, int fd, loff_t off,
 		  unsigned long align)

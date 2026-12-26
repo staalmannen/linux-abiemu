@@ -945,7 +945,14 @@ void abi_sys_exit(void *data, struct pt_regs *regs, long ret)
 	ctx->regs = regs;
 	if (ctx->flags & ABI_F_NORESULT) {
 		/* sigreturn: the registers are those of the old context */
+#ifdef ABI_ARCH_SPARC
+		unsigned long g1 = regs->u_regs[UREG_G1];
+
 		abi_finish(ctx, 0, " (native)");
+		regs->u_regs[UREG_G1] = g1;	/* (not the call's) */
+#else
+		abi_finish(ctx, 0, " (native)");
+#endif
 		return;
 	}
 	abi_restore_regs(ctx, regs);

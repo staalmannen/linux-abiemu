@@ -17,7 +17,8 @@ for os in freebsd netbsd openbsd illumos omnios; do
 		fi
 		cp /t/$prog-$os $R/tmp/$prog; chmod +x $R/tmp/$prog
 		args=; [ $prog = procfs ] && args=arg1
-		timeout 60 chroot $R /tmp/$prog $args > /tmp/out 2>&1
+		# (/bin/chroot: busybox's timeout fails to search PATH on sparc64)
+		timeout 60 /bin/chroot $R /tmp/$prog $args > /tmp/out 2>&1
 		cat /tmp/out
 		grep -q "RESULT ${prog%32}: PASS" /tmp/out &&
 			echo "RESULT $prog-$os: PASS" || echo "RESULT $prog-$os: FAIL"

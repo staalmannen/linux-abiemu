@@ -391,6 +391,14 @@ long openbsd_sys_tfork(struct abi_ctx *ctx)
 	 * uses t0-t2 as scratch.  The argument is still in a3 here.
 	 */
 	ctx->sv_x[13] = ctx->sv_x[7];
+#elif defined(ABI_ARCH_SPARC)
+	/*
+	 * The stack is its top; OpenBSD's cpu_fork() makes the thread's
+	 * %sp of it as a biased pointer below a caller's frame (which
+	 * Linux's clone() takes as it is).
+	 */
+	if (p.stack)
+		p.stack -= 2047 + 176;
 #endif
 	/*
 	 * The child returns 0 from the call on the new stack; the tid is
@@ -760,7 +768,7 @@ const struct abi_sysent openbsd_sysent[] = {
 	S(mmap)		= ABI_EMUL("mmap", 6, openbsd_sys_mmap),
 	S(mquery)	= ABI_EMUL("mquery", 6, openbsd_sys_mquery),
 	S(munmap)	= ABI_EMUL("munmap", 2, abi_bsd_sys_munmap),
-	S(mprotect)	= ABI_PASS("mprotect", 3, __NR_mprotect),
+	S(mprotect)	= ABI_EMUL("mprotect", 3, bsd_sys_mprotect),
 	S(madvise)	= ABI_EMUL("madvise", 3, bsd_sys_madvise),
 	S(msync)	= ABI_EMUL("msync", 3, openbsd_sys_msync),
 	S(minherit)	= ABI_EMUL("minherit", 3, bsd_sys_zero),

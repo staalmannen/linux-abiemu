@@ -350,6 +350,7 @@ long bsd_sys_getcwd(struct abi_ctx *ctx);
 long bsd_sys_getlogin(struct abi_ctx *ctx);
 long bsd_sys_getdtablesize(struct abi_ctx *ctx);
 long bsd_sys_madvise(struct abi_ctx *ctx);
+long bsd_sys_mprotect(struct abi_ctx *ctx);
 long bsd_sys_sigprocmask_set(struct abi_ctx *ctx);
 long bsd_sys_sigaltstack(struct abi_ctx *ctx);
 long bsd_sys_getrlimit(struct abi_ctx *ctx);

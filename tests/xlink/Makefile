@@ -111,6 +111,34 @@ mips64/%-openbsd: %.c start-openbsd-mips64.S
 	   --hash-style=sysv mips64/start-openbsd.o $@.o \
 	   $(wildcard $(OBM64B)/usr/lib/libpthread.so.*) $(wildcard $(OBM64B)/usr/lib/libc.so.*)
 
+# sparc64 against the sparc64 roots (fetch-roots.sh bsdsparc64), into
+# sparc64/, for a sparc64 guest
+CCS64 ?= sparc64-linux-gnu-gcc
+LDS64 ?= sparc64-linux-gnu-ld
+CFLAGSS64 = -O1 -fno-stack-protector -fno-pie -fno-pic -fno-builtin -mcmodel=medlow
+OBS64 = $(ROOTS)/bsdsparc64/openbsd
+NBS64 = $(ROOTS)/bsdsparc64/netbsd
+PROGSS64 = $(if $(wildcard $(OBS64)/usr/lib/libpthread.so.*),sparc64/pthreads-openbsd) \
+	$(if $(wildcard $(NBS64)/usr/lib/libpthread.so.1),sparc64/pthreads-netbsd sparc64/pshared-netbsd)
+
+sparc64: $(PROGSS64)
+
+sparc64/%-netbsd: %.c start-netbsd-sparc64.S
+	@mkdir -p sparc64
+	$(CCS64) $(CFLAGSS64) -DOS_NETBSD -c $*.c -o $@.o
+	$(CCS64) -c start-netbsd-sparc64.S -o sparc64/start-netbsd.o
+	$(LDS64) -o $@ -no-pie -e _start --dynamic-linker=/usr/libexec/ld.elf_so \
+	   --hash-style=sysv sparc64/start-netbsd.o $@.o \
+	   $(NBS64)/usr/lib/libpthread.so.1 $(NBS64)/usr/lib/libc.so.12
+
+sparc64/%-openbsd: %.c start-openbsd-sparc64.S
+	@mkdir -p sparc64
+	$(CCS64) $(CFLAGSS64) -DOS_OPENBSD -c $*.c -o $@.o
+	$(CCS64) -c start-openbsd-sparc64.S -o sparc64/start-openbsd.o
+	$(LDS64) -o $@ -no-pie -e _start --dynamic-linker=/usr/libexec/ld.so \
+	   --hash-style=sysv sparc64/start-openbsd.o $@.o \
+	   $(wildcard $(OBS64)/usr/lib/libpthread.so.*) $(wildcard $(OBS64)/usr/lib/libc.so.*)
+
 # 32-bit arm builds against the armv7 roots (fetch-roots.sh bsdarmv7),
 # into armv7/, run as AArch32 tasks in an arm64 guest (make armv7)
 CC32A ?= arm-linux-gnueabihf-gcc

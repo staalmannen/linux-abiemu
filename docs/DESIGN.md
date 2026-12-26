@@ -854,6 +854,67 @@ arm64 in how a call reaches the tracepoint and how a skipped one ends:
   `abi_bsd_kts_nsec()`. The timeval layout already used `s32` fields.
   `hw.byteorder` and `machine_arch` follow the byte order.
 
+## sparc64
+
+The sparc64 port (`ABI_ARCH_SPARC`) has the most unusual entry path:
+
+* Linux takes system calls only on `ta 0x6d` (64-bit) and `ta 0x10`
+  (32-bit); the BSDs use `ta 0`, Solaris `ta 8`. Those reach
+  `bad_trap()`, which raises `DIE_TRAP`. A die notifier
+  (`core/sparc.c`) checks that the task is foreign and points `tpc` at
+  the trampoline page (+64: `ta 0x6d`, +96: `ta 0x10`), leaving `tnpc`
+  at the instruction after the foreign trap. The trampoline's trap is
+  then an ordinary Linux call, which the tracepoints see, and it
+  returns to `tnpc`.
+* `ret_sys_call` decides on tracing from the `TI_FLAGS` it read at the
+  call's entry, and loads `TNPC` before `syscall_trace_leave()`. So
+  interception is eager on sparc64 (the execve that turned the
+  tracepoints on would otherwise return unseen), and a pc set at
+  `sys_exit` is applied by task work on the way out
+  (`abi_sparc_resume_at()`; `task_work_add` is found through kallsyms).
+* Linux returns an error as a positive errno in `%o0` with the carry
+  set, and the exit tracepoint is passed that `%o0`; the core reads
+  the result back with `abi_regs_ret()`. The BSD stubs continue at
+  `%g2` (OpenBSD) or `%g5` (NetBSD) on success and fall through to
+  their error code on failure; `sv_gret` holds that address.
+* `ret_from_fork` takes a child whose `%o0` is 0 for a kernel thread
+  and calls `%g1`. A child that should see 0 gets 1 with a marker in
+  `%g1`, and its 0 at its first `sys_exit`.
+* Linux's `SIG_BLOCK`/`SIG_UNBLOCK`/`SIG_SETMASK` are 1, 2 and 4 on
+  sparc; `ABI_SIG_HOW()` maps the BSD 1, 2 and 3. `clone()` takes the
+  TLS before the child tid (`abi_native()` swaps them), and `CLONE_SETTLS`
+  sets `%g7`, which the core never restores over.
+* Signals: the Linux frame (`struct rt_signal_frame`: a 192-byte stack
+  frame, siginfo, `pt_regs`, the FPU and register window save pointers,
+  the altstack and the mask) is the one returned into, through Linux's
+  own `rt_sigreturn`, which flushes the register windows. NetBSD's
+  `sigframe_siginfo { siginfo; ucontext }` and OpenBSD's `sigframe {
+  signo; code; sip; sigcontext; siginfo }` go below it, 176 bytes
+  above the handler's `%sp + 2047`; the handler returns (`%o7 + 8`)
+  into the trampoline. NetBSD's `setcontext()` is also its `longjmp()`:
+  for a context that is not a signal's, a Linux frame is made below
+  the stack from the current registers and the context, and returned
+  into the same way.
+* Stacks are biased: `%sp + 2047` is the frame, with the 16-word
+  register window save area and six argument words (176 bytes) above.
+  At exec `argc` is 128 bytes above it (`abi_exec_sp()`). NetBSD's
+  `_lwp_create` context already holds a biased `%o6`; OpenBSD's
+  `__tfork` gets the stack's top, from which its `cpu_fork()` takes
+  `2047 + 176`, as is done here before Linux's `clone()`.
+* NetBSD's 64-bit `AuxInfo` has a 32-bit type, as OpenBSD's does
+  (`netbsd_auxv_be()`). Its `ld.elf_so` writes PLT branches to targets
+  more than 4 GB away with a sequence that gets the displacement wrong
+  above 4 GB, so at exec the not yet run `ld.elf_so` is moved below
+  4 GB (read-only segments remapped from the file, writable ones
+  copied, a fresh bss; `AT_BASE` and the pc adjusted), and executable
+  library maps without an address go to `0x10000000`-4 GB
+  (`netbsd_low_area()`).
+* The BSDs round an unaligned `mprotect` address down; Linux refuses
+  it, so `bsd_sys_mprotect()` rounds it. OpenBSD's `ld.so` makes the
+  PLT read-only and executable once bound, which takes whole 8 KB
+  pages: OpenBSD's own linker gives the PLT a segment of its own, so
+  the test programs, linked by GNU ld, align their bss.
+
 ## OpenBSD's dynamic linker
 
 OpenBSD's `ld.so` was first run here with the i386 base set. It needs:

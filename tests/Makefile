@@ -146,6 +146,23 @@ run-mips64:
 	elif [ -d roots/9front386/mips/include ]; then ARCH=mips64 sh 9frontcross/run.sh mips; \
 	else echo "RESULT 9frontmips: SKIP (no mips in roots/9front386)"; fi
 
+# sparc64: the BSD workload and the threads tests on the sparc64 roots
+# (fetch-roots.sh roots bsdsparc64: NetBSD and OpenBSD sparc64) in
+# qemu-system-sparc64 (sun4u), with a sparc64 kernel, a static sparc64
+# busybox and modules built with sparc64-linux-gnu-:
+#   make run-sparc64 KERNEL=vmlinux BUSYBOX=sparc/busybox MODTOP=build-sparc
+run-sparc64:
+	@if [ -z "$(MODTOP)" ]; then echo "RESULT sparc64: SKIP (no MODTOP)"; \
+	elif [ ! -d roots/bsdsparc64 ]; then echo "RESULT sparc64: SKIP (no roots/bsdsparc64)"; \
+	else \
+		ROOTS="$(foreach o,netbsd openbsd,$(if $(wildcard roots/bsdsparc64/$(o)/bin/sh),-r $(o)=roots/bsdsparc64/$(o)))"; \
+		ARCH=sparc64 ./run-qemu.sh $$ROOTS bsdsparc64/guest.sh workload.sh expected.txt \
+			../scripts/abiemu-chroot | grep -a -E '^(RESULT|MISSING|\[)'; \
+		$(MAKE) -s -C xlink sparc64 >/dev/null; \
+		ARCH=sparc64 ./run-qemu.sh $$ROOTS xlink/guest.sh $$(ls xlink/sparc64/*-*bsd 2>/dev/null) | \
+			grep -a -E '^(RESULT [a-z0-9]+-|counter|\[)'; \
+	fi
+
 # BSD networking between the FreeBSD and NetBSD roots
 run-bsdnet:
 	@if [ -d roots/freebsd/bin ] && [ -e roots/netbsd/usr/bin/nc ]; then \
@@ -168,4 +185,4 @@ run-threads:
 			grep -a -E '^(RESULT|counter|\[)'; \
 	else echo "RESULT threads: SKIP (needs roots/freebsd, netbsd or illumos)"; fi
 
-.PHONY: run-mips64el run-mips64 run run-rawsys run-plan9 run-9front run-9front386 run-bsdnet run-threads run-omnios
+.PHONY: run-mips64el run-mips64 run-sparc64 run run-rawsys run-plan9 run-9front run-9front386 run-bsdnet run-threads run-omnios

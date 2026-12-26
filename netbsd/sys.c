@@ -878,7 +878,7 @@ const struct abi_sysent netbsd_sysent[] = {
 	/* memory */
 	S(mmap)		= ABI_EMUL("mmap", 7, netbsd_sys_mmap),
 	S(munmap)	= ABI_EMUL("munmap", 2, abi_bsd_sys_munmap),
-	S(mprotect)	= ABI_PASS("mprotect", 3, __NR_mprotect),
+	S(mprotect)	= ABI_EMUL("mprotect", 3, bsd_sys_mprotect),
 	S(madvise)	= ABI_EMUL("madvise", 3, bsd_sys_madvise),
 	S(__msync13)	= ABI_EMUL("msync", 3, netbsd_sys_msync),
 	S(minherit)	= ABI_EMUL("minherit", 3, bsd_sys_zero),

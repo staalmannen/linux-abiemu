@@ -41,6 +41,9 @@ long netbsd_sys_sigaction(struct abi_ctx *ctx);
 long netbsd_sys_sigsuspend(struct abi_ctx *ctx);
 long netbsd_sys_sigpending(struct abi_ctx *ctx);
 long netbsd_sys_setcontext(struct abi_ctx *ctx);
+#ifdef ABI_ARCH_SPARC
+long netbsd_sparc_getcontext(struct abi_ctx *ctx);
+#endif
 int netbsd_sig_deliver(struct abi_ctx *ctx, int lsig, unsigned long handler,
 		       unsigned long lframe);
 long netbsd_sig_return(struct abi_ctx *ctx);

@@ -12,16 +12,16 @@ typedef unsigned int pthread_t;		/* illumos: an LWP-ish id */
 typedef void *pthread_t;
 #endif
 #if defined(OS_NETBSD) || defined(OS_ILLUMOS)
-/* NetBSD's and illumos' pthread types are structures */
-typedef struct { char b[64]; } pthread_mutex_t;
-typedef struct { char b[64]; } pthread_cond_t;
-typedef struct { char b[64]; } sem_t;
+/* NetBSD's and illumos' pthread types are structures (with pointers: sparc traps on misalignment) */
+typedef struct { char b[64]; } __attribute__((aligned(8))) pthread_mutex_t;
+typedef struct { char b[64]; } __attribute__((aligned(8))) pthread_cond_t;
+typedef struct { char b[64]; } __attribute__((aligned(8))) sem_t;
 #define MUTEX_INIT(m)	pthread_mutex_init(&(m), 0)
 #define COND_INIT(c)	pthread_cond_init(&(c), 0)
 #else
 typedef void *pthread_mutex_t;
 typedef void *pthread_cond_t;
-typedef struct { unsigned c, f, s[2]; } sem_t;
+typedef struct { unsigned c, f, s[2]; } __attribute__((aligned(8))) sem_t;
 #define MUTEX_INIT(m)	pthread_mutex_init(&(m), 0)
 #define COND_INIT(c)	pthread_cond_init(&(c), 0)
 #endif

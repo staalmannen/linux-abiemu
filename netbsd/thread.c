@@ -33,6 +33,11 @@
 #define NR_GREGS	35		/* x0-x30, sp, pc, spsr, tpidr */
 #define UC_SIZE		944
 enum { X0 = 0, X30 = 30, XSP, XPC, XSPSR, XTPIDR };
+#elif defined(ABI_ARCH_SPARC)
+#define UC_GREGS	64		/* the mcontext is 16 byte aligned */
+#define NR_GREGS	21		/* ccr pc npc y g1-g7 o0-o7 asi fprs */
+#define UC_SIZE		736
+enum { S_PC = 1, S_G7 = 10, S_O0 = 11, S_O6 = 17, S_O7 = 18 };
 #else
 #define UC_GREGS	56
 #define NR_GREGS	26
@@ -143,6 +148,18 @@ long netbsd_sys_lwp_create(struct abi_ctx *ctx)
 	ctx->post = lwp_create_post;
 	return abi_bsd_clone_thread(ctx, gregs[RIP], gregs[RDI], gregs[RSP],
 				    tls, ctx->args[2], 0, false);
+#elif defined(ABI_ARCH_SPARC)
+	/*
+	 * _lwp_makecontext() sets pc, %o0 the argument, %o6 the (biased)
+	 * stack, %o7 _lwp_exit - 8 and %g7 the TLS base.
+	 */
+	if (flags & NETBSD_UC_TLSBASE)
+		tls = gregs[S_G7];
+	ctx->flags |= BSD_F_RA;
+	ctx->priv[5] = gregs[S_O7];
+	ctx->post = lwp_create_post;
+	return abi_bsd_clone_thread(ctx, gregs[S_PC], gregs[S_O0],
+				    gregs[S_O6], tls, ctx->args[2], 0, false);
 #else
 	return -ENOSYS;		/* (mips: N32 programs need 32-bit tasks) */
 #endif
@@ -314,6 +331,9 @@ long netbsd_sys_getcontext(struct abi_ctx *ctx)
 	u64 *g;
 	long ret = 0;
 
+#ifdef ABI_ARCH_SPARC
+	return netbsd_sparc_getcontext(ctx);
+#endif
 	if (abi_user32(regs))
 		return netbsd_getcontext32(ctx);
 	uc = kzalloc(UC_SIZE, GFP_KERNEL);
