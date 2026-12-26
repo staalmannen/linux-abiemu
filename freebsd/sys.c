@@ -728,7 +728,7 @@ static long freebsd_sys_ppoll(struct abi_ctx *ctx)
 	if (ctx->args[3]) {
 		if (copy_from_user(set, (void __user *)ctx->args[3], sizeof(set)))
 			return -EFAULT;
-		gset = abi_gap(ctx, sizeof(u64));
+		gset = abi_gap_sigset(ctx);
 		if (put_user(abi_bsd_sigset_to_linux(set), gset))
 			return -EFAULT;
 	}
@@ -745,10 +745,10 @@ static long freebsd_sys_pselect(struct abi_ctx *ctx)
 	if (ctx->args[5]) {
 		if (copy_from_user(set, (void __user *)ctx->args[5], sizeof(set)))
 			return -EFAULT;
-		gset = abi_gap(ctx, sizeof(u64));
+		gset = abi_gap_sigset(ctx);
 		garg = abi_gap(ctx, sizeof(arg));
 		arg.set = (unsigned long)gset;
-		arg.size = 8;
+		arg.size = ABI_SIGSET_SIZE;
 		if (put_user(abi_bsd_sigset_to_linux(set), gset) ||
 		    copy_to_user(garg, &arg, sizeof(arg)))
 			return -EFAULT;

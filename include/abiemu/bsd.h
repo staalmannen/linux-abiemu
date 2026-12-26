@@ -228,9 +228,12 @@ void abi_bsd_fork_child(struct abi_ctx *parent, struct pt_regs *child);
 /* Return a second value in %rdx, x1 on arm64 (pipe(), fork(), ...). */
 static inline void abi_bsd_retval2(struct abi_ctx *ctx, unsigned long v)
 {
-#ifdef ABI_ARCH_ARM64
+#if defined(ABI_ARCH_ARM64)
 	ctx->sv_x[1] = v;
 	ctx->regs->regs[1] = v;
+#elif defined(ABI_ARCH_MIPS)
+	ctx->sv_x[3] = v;		/* v1 */
+	ctx->regs->regs[3] = v;
 #else
 	ctx->sv_dx = v;
 	ctx->regs->dx = v;
@@ -244,11 +247,12 @@ static inline unsigned long abi_bsd_stackarg(struct abi_ctx *ctx, int n)
 
 	if (abi_user32(ctx->regs))	/* all of them were on the stack */
 		return n < ABI_MAXARGS ? ctx->args[n] : 0;
-#ifdef ABI_ARCH_ARM64
+#if defined(ABI_ARCH_ARM64) || defined(ABI_ARCH_MIPS)
 	/* eight in registers, the rest from sp up */
 	if (n < 8)
 		return ctx->args[n];
-	if (get_user(v, (unsigned long __user *)(ctx->regs->sp + 8 * (n - 8))))
+	if (get_user(v, (unsigned long __user *)(abi_regs_sp(ctx->regs) +
+						 8 * (n - 8))))
 		v = 0;
 #else
 	if (get_user(v, (unsigned long __user *)(ctx->regs->sp + 8 * (n - 5))))

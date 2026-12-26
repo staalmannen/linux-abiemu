@@ -103,6 +103,7 @@ sudo scripts/abiemu-chroot illumos /srv/roots/omnios /usr/bin/ksh93
 scripts/fetch-roots.sh /srv/roots bsd386    # i386 FreeBSD, NetBSD and OpenBSD
 sudo scripts/abiemu-chroot openbsd /srv/roots/bsd386/openbsd
 scripts/fetch-roots.sh /srv/roots bsdarmv7  # armv7 FreeBSD, NetBSD and OpenBSD (on arm64)
+scripts/fetch-roots.sh /srv/roots bsdmips64el  # mips64el NetBSD and OpenBSD
 ```
 
 For BSD and illumos roots, `abiemu-chroot` also gives `/dev/fd` and
@@ -338,6 +339,21 @@ The arm64 headers package has arm64 helper programs, so copy
 `scripts/basic/fixdep`, `scripts/mod/modpost` and the other programs in
 `scripts/` from the same kernel's x86 headers over them first.
 
+`make -C tests run-mips64el` runs the workload and the pthreads test on
+the OpenBSD loongson root (`fetch-roots.sh tests/roots bsdmips64el`) in
+`qemu-system-mips64el -M malta`. No distribution has a mips64el kernel
+package that QEMU's Malta boots, so build one: `malta_defconfig` with
+`64BIT`, `CPU_MIPS64_R2`, `CPU_LITTLE_ENDIAN`, `MIPS32_O32`,
+`MIPS32_N32`, `MODULES` and `FTRACE_SYSCALLS`, made with
+`gcc-mips64el-linux-gnuabi64`; the modules are built against that tree,
+and busybox statically with the same compiler:
+
+```
+scripts/cross-build.sh build-mips /path/to/linux mips mips64el-linux-gnuabi64-
+make -C tests run-mips64el KERNEL=/path/to/linux/vmlinux \
+	BUSYBOX=/path/to/mips64el/busybox MODTOP=$PWD/build-mips
+```
+
 ## Status and limitations
 
 Working (tested):
@@ -526,6 +542,12 @@ Working (tested):
   (FreeBSD's `sysarch(ARM_SET_TP)`). Their shells, `ls`, `date`,
   signals, pipelines, kqueue, pthreads and FreeBSD's robust mutexes
   work (`make run-arm64`).
+* OpenBSD 7.9 loongson (64-bit little-endian mips, n64) programs on a
+  mips64el kernel: the number in `v0` and the error flag in `a3`, the
+  mips64 signal frame, `__tfork` threads and TLS in UserLocal. The
+  shared workload and pthreads pass (`make run-mips64el`). Not done
+  yet: NetBSD's mips64el userland, which is N32 (32-bit pointers), and
+  Plan 9 mips programs; both need 32-bit tasks there.
 * OpenBSD's dynamic linker: `mquery` to find room for a library, maps
   with `__MAP_NOREPLACE`, the executable's base in `AT_BASE` for a
   static PIE, and binaries marked `ELFOSABI_OPENBSD`.
@@ -581,7 +603,8 @@ Not done yet (roughly in order of importance):
 
 Everything runs on x86-64, with 32-bit x86 programs of illumos, Plan 9
 and the BSDs on the same kernel. FreeBSD, NetBSD, OpenBSD and Plan 9
-also run on arm64. The plan for other architectures, in this order:
+also run on arm64, and OpenBSD on mips64el. The plan for other
+architectures, in this order:
 
 1. **386** (32-bit x86 on an x86-64 kernel): illumos, Plan 9 and the
    BSDs done, each with its real i386 userland.
@@ -602,8 +625,15 @@ also run on arm64. The plan for other architectures, in this order:
    layout, signal frames and threads, and so does FreeBSD armv7 (from
    its pkgbase packages). Still to do: arm kernels themselves (a 32-bit
    host).
-4. **mips64**, then **mips** (9front has `vc`/`vl` for 32-bit mips, and
-   no mips64 compiler).
+4. **mips64**: OpenBSD loongson (n64, little-endian) done, on a 64-bit
+   Malta kernel; NetBSD and OpenBSD build without FreeBSD (no mips port
+   since 14), Plan 9 and illumos. Still to do: 32-bit tasks, for
+   NetBSD's N32 userland and for **mips**: Plan 9 (9front has `vc`/`vl`
+   for big-endian and `0c`/`0l` for little-endian 32-bit mips, and no
+   mips64 compiler). Linux's mips entry checks o32 and n32 numbers
+   before the tracepoint and sends the others to the n64 table, so a
+   32-bit task's native calls must be issued again as o32 or n32 ones
+   (see docs/DESIGN.md); then big-endian (OpenBSD octeon).
 5. **sparc64**: illumos/OpenSolaris and, for older programs, Solaris
    itself, whose system calls and ELF files are close to illumos' (and
    the 32-bit sparc programs of the same systems; Linux had a Solaris
@@ -645,7 +675,8 @@ What a port needs (arm64 shows how):
   `HDR_MAGIC` and a 64-bit entry after the header, as amd64 does).
 * Tests: `tests/run-qemu.sh` boots `qemu-system-x86_64`, or with
   `ARCH=arm64` `qemu-system-aarch64 -M virt`, using a distribution kernel
-  and the foreign roots of that architecture.
+  and the foreign roots of that architecture; with `ARCH=mips64el`,
+  `qemu-system-mips64el -M malta` with a kernel built for it.
 
 ## History and references
 

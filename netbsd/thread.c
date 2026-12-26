@@ -113,13 +113,15 @@ long netbsd_sys_lwp_create(struct abi_ctx *ctx)
 	ctx->post = lwp_create_post;
 	return abi_bsd_clone_thread(ctx, gregs[XPC], gregs[X0], gregs[XSP],
 				    tls, ctx->args[2], 0, false);
-#else
+#elif defined(ABI_ARCH_X86_64)
 	if ((flags & NETBSD_UC_TLSBASE) &&
 	    get_user(tls, (u64 __user *)(uc + UC_TLSBASE)))
 		return -EFAULT;
 	ctx->post = lwp_create_post;
 	return abi_bsd_clone_thread(ctx, gregs[RIP], gregs[RDI], gregs[RSP],
 				    tls, ctx->args[2], 0, false);
+#else
+	return -ENOSYS;		/* (mips: N32 programs need 32-bit tasks) */
 #endif
 }
 
@@ -241,6 +243,8 @@ static long netbsd_getcontext32(struct abi_ctx *ctx)
 		uc[96] = current->thread.uw.tp_value;
 		size = 400;
 	}
+#elif !defined(ABI_ARCH_X86_64)
+	return -ENOSYS;
 #else
 	{
 		/* gs fs es ds edi esi ebp esp ebx edx ecx eax trapno err eip cs efl uesp ss */
@@ -291,6 +295,8 @@ long netbsd_sys_getcontext(struct abi_ctx *ctx)
 		g[XSPSR] = regs->pstate & ~ABI_PSR_C;
 		g[XTPIDR] = current->thread.uw.tp_value;
 	}
+#elif !defined(ABI_ARCH_X86_64)
+	ret = -ENOSYS;
 #else
 	g[RDI] = ctx->sv_di; g[RSI] = ctx->sv_si; g[RDX] = ctx->sv_dx;
 	g[RCX] = regs->cx; g[R8] = ctx->sv_r8; g[R9] = ctx->sv_r9;
@@ -301,7 +307,7 @@ long netbsd_sys_getcontext(struct abi_ctx *ctx)
 	g[RSP] = regs->sp; g[SS] = regs->ss;
 	*(u64 *)(uc + UC_TLSBASE) = current->thread.fsbase;
 #endif
-	if (copy_to_user((void __user *)ctx->args[0], uc, UC_SIZE))
+	if (!ret && copy_to_user((void __user *)ctx->args[0], uc, UC_SIZE))
 		ret = -EFAULT;
 	kfree(uc);
 	return ret;

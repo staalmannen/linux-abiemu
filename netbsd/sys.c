@@ -642,7 +642,7 @@ static long netbsd_sys_pollts(struct abi_ctx *ctx)
 	if (ctx->args[3]) {
 		if (copy_from_user(set, (void __user *)ctx->args[3], sizeof(set)))
 			return -EFAULT;
-		gset = abi_gap(ctx, sizeof(u64));
+		gset = abi_gap_sigset(ctx);
 		if (put_user(abi_bsd_sigset_to_linux(set), gset))
 			return -EFAULT;
 	}

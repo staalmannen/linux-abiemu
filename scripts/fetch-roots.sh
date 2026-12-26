@@ -36,6 +36,8 @@
 #          bsdarmv7/openbsd), whose programs run on an arm64 kernel as
 #          AArch32 tasks; FreeBSD's from its pkgbase packages (it has
 #          no armv7 base set).  By name only.
+# bsdmips64el: little-endian 64-bit mips roots of NetBSD (evbmips) and
+#          OpenBSD (loongson), for a mips64el kernel.  By name only.
 set -e
 TOP=$(cd "$(dirname "$0")/.." && pwd)
 DEST=${1:-$TOP/tests/roots}
@@ -300,6 +302,11 @@ if want bsdarmv7; then
 	bsdset bsdarmv7 netbsd https://cdn.netbsd.org/pub/NetBSD/NetBSD-10.2/evbarm-earmv7hf/binary/sets/base.tgz
 	bsdset bsdarmv7 openbsd https://cdn.openbsd.org/pub/OpenBSD/7.9/armv7/base79.tgz
 	chmod a+x "$DEST/bsdarmv7/openbsd/usr/libexec/ld.so" 2>/dev/null || true
+fi
+if want bsdmips64el; then
+	bsdset bsdmips64el netbsd https://cdn.netbsd.org/pub/NetBSD/NetBSD-10.2/evbmips-mips64el/binary/sets/base.tgz
+	bsdset bsdmips64el openbsd https://cdn.openbsd.org/pub/OpenBSD/7.9/loongson/base79.tgz
+	chmod a+x "$DEST/bsdmips64el/openbsd/usr/libexec/ld.so" 2>/dev/null || true
 fi
 if want omnios && [ ! -x "$DEST/omnios/usr/bin/ksh93" ]; then
 	echo "== omnios (IPS packages)"

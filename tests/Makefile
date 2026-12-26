@@ -102,6 +102,25 @@ run-arm64:
 		sh 9frontcross/run.sh arm64; sh 9frontcross/run.sh arm; \
 	else echo "RESULT 9frontarm64: SKIP (no 7c, 5c in roots/9front386)"; fi
 
+# mips64el: the BSD workload and the threads test on the mips64el roots
+# (fetch-roots.sh roots bsdmips64el), in qemu-system-mips64el (Malta).
+# Not part of "run"; needs a 64-bit little-endian Malta kernel (KERNEL,
+# a vmlinux) with MIPS32_O32/N32, a static mips64el busybox and the
+# modules built with ../scripts/cross-build.sh OUT KDIR mips
+# mips64el-linux-gnuabi64-:
+#   make run-mips64el KERNEL=vmlinux BUSYBOX=mips/busybox MODTOP=build-mips
+run-mips64el:
+	@if [ -z "$(MODTOP)" ]; then echo "RESULT mips64el: SKIP (no MODTOP)"; \
+	elif [ ! -d roots/bsdmips64el ]; then echo "RESULT mips64el: SKIP (no roots/bsdmips64el)"; \
+	else \
+		ROOTS="$(foreach o,netbsd openbsd,$(if $(wildcard roots/bsdmips64el/$(o)/bin/sh),-r $(o)=roots/bsdmips64el/$(o)))"; \
+		ARCH=mips64el ./run-qemu.sh $$ROOTS bsdmips64el/guest.sh workload.sh expected.txt \
+			../scripts/abiemu-chroot | grep -a -E '^(RESULT|MISSING|\[)'; \
+		$(MAKE) -s -C xlink mips64el >/dev/null; \
+		ARCH=mips64el ./run-qemu.sh $$ROOTS xlink/guest.sh $$(ls xlink/mips64el/*-*bsd 2>/dev/null) | \
+			grep -a -E '^(RESULT [a-z0-9]+-|counter|\[)'; \
+	fi
+
 # BSD networking between the FreeBSD and NetBSD roots
 run-bsdnet:
 	@if [ -d roots/freebsd/bin ] && [ -e roots/netbsd/usr/bin/nc ]; then \
@@ -124,4 +143,4 @@ run-threads:
 			grep -a -E '^(RESULT|counter|\[)'; \
 	else echo "RESULT threads: SKIP (needs roots/freebsd, netbsd or illumos)"; fi
 
-.PHONY: run run-rawsys run-plan9 run-9front run-9front386 run-bsdnet run-threads run-omnios
+.PHONY: run-mips64el run run-rawsys run-plan9 run-9front run-9front386 run-bsdnet run-threads run-omnios

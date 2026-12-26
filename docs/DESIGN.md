@@ -744,6 +744,52 @@ another architecture, and `tests/run-qemu.sh` with `ARCH=arm64` boots
 `qemu-system-aarch64 -M virt -cpu max` with an arm64 distribution kernel
 (`make -C tests run-arm64`).
 
+## mips64
+
+The mips port (`ABI_ARCH_MIPS`, 64-bit kernels) differs from x86 and
+arm64 in how a call reaches the tracepoint and how a skipped one ends:
+
+* Every system call, whatever the task's ABI, enters through the o32
+  handler, which passes numbers outside its range on to n32 and then
+  n64. A foreign number thus ends up in the n64 path, whose
+  `syscall_trace_enter()` runs the tracepoint before its range check.
+  The number is in `v0` and in `thread_info->syscall`; the latter
+  decides whether the call runs (`-1` skips it). A native call sets
+  both and `a0`-`a5`, which the n64 entry reloads from the frame.
+* A skipped call is given `-ENOSYS` by `syscall_trace_enter()` after the
+  tracepoint. The core keeps `v0`, `v1` and `a3` as the personality left
+  them (`sv_res`) and puts them back at `sys_exit`, which the skipped
+  call still passes.
+* The entry code saves only part of the registers: `t0`-`t3` (`$12`-`$15`),
+  `a6`/`a7` and `t8` are not in the frame, and the entry uses `t0`-`t2`
+  as scratch. Linux programs treat the temporaries as clobbered by a
+  system call; the BSD kernels preserve them. OpenBSD's
+  `__tfork_thread` keeps the thread's argument in `t1` across `__tfork`:
+  the child gets it from `a3`, where it still is at the call.
+* Linux mips has 128 signals: `sigset_t` is 16 bytes, and
+  `rt_sigprocmask` and friends refuse 8 (`ABI_SIGSET_SIZE`,
+  `abi_gap_sigset()`); `SIG_BLOCK` is 1, not 0 (`ABI_SIG_HOW()`); the
+  signal numbers differ (`SIGBUS` 10, `SIGUSR1` 16, ...), and there is
+  a `SIGEMT` (`ABI_SIGEMT`). `rt_sigaction` takes no restorer: handlers
+  return through the vdso, so the trampoline's return entry is reached
+  only from the foreign frame (the foreign handler returns into it).
+* `clone` takes its TLS argument before the child tid, as on arm64;
+  n64 has no `vfork` (`core/legacy.c` makes a `clone`) and calls
+  `select` `_newselect`.
+* OpenBSD (n64): the number in `v0` (0 and 198 take it from `a0`), the
+  arguments in `a0`-`a7`, the result in `v0` (and `v1`) with `a3` set
+  for an error. At exec `t9` is the entry, which PIC code needs. Its
+  signal frame is `{ signum; sip; scp; handler; sigcontext; siginfo }`
+  with the handler entered with `a0`-`a3` and `t9` set and `ra` at the
+  trampoline; the FP state stays in the Linux frame (`sc_fpused` 0).
+  TLS goes to UserLocal through Linux's `set_thread_area`, which
+  `rdhwr $29` reads.
+* 32-bit tasks (o32, n32) are not done. Their native calls would have
+  to reach the o32 or n32 tables, which the n64 path cannot: the plan
+  is to issue the call again from the user's syscall instruction with
+  an o32/n32 number (the tracepoint letting it through), with any
+  stack arguments of an o32 call put below a moved `sp`.
+
 ## OpenBSD's dynamic linker
 
 OpenBSD's `ld.so` was first run here with the i386 base set. It needs:

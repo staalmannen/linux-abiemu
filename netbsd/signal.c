@@ -86,14 +86,15 @@ long netbsd_sys_sigaction(struct abi_ctx *ctx)
 
 long netbsd_sys_sigsuspend(struct abi_ctx *ctx)
 {
-	u64 __user *gset = abi_gap(ctx, sizeof(u64));
+	u64 __user *gset = abi_gap_sigset(ctx);
 	u32 set[4];
 
 	if (copy_from_user(set, (void __user *)ctx->args[0], sizeof(set)))
 		return -EFAULT;
 	if (put_user(abi_bsd_sigset_to_linux(set), gset))
 		return -EFAULT;
-	return abi_native2(ctx, __NR_rt_sigsuspend, (unsigned long)gset, 8);
+	return abi_native2(ctx, __NR_rt_sigsuspend, (unsigned long)gset,
+			   ABI_SIGSET_SIZE);
 }
 
 static long netbsd_sigpending_post(struct abi_ctx *ctx, long ret)
@@ -112,11 +113,12 @@ static long netbsd_sigpending_post(struct abi_ctx *ctx, long ret)
 
 long netbsd_sys_sigpending(struct abi_ctx *ctx)
 {
-	void __user *gset = abi_gap(ctx, sizeof(u64));
+	void __user *gset = abi_gap_sigset(ctx);
 
 	ctx->priv[0] = (unsigned long)gset;
 	ctx->post = netbsd_sigpending_post;
-	return abi_native2(ctx, __NR_rt_sigpending, (unsigned long)gset, 8);
+	return abi_native2(ctx, __NR_rt_sigpending, (unsigned long)gset,
+			   ABI_SIGSET_SIZE);
 }
 
 /*
@@ -455,6 +457,26 @@ long netbsd_sys_setcontext(struct abi_ctx *ctx)
 		ret = netbsd_sigreturn_frame(ctx, ctx->args[0]);
 
 	return ret == -EINVAL ? -ENOSYS : ret;
+}
+#elif defined(ABI_ARCH_MIPS)
+/*
+ * mips: NetBSD's mips64el userland is N32, which needs 32-bit tasks;
+ * no signal frames until then.
+ */
+int netbsd_sig_deliver(struct abi_ctx *ctx, int lsig, unsigned long handler,
+		       unsigned long lframe)
+{
+	return -ENOSYS;
+}
+
+long netbsd_sig_return(struct abi_ctx *ctx)
+{
+	return -ENOSYS;
+}
+
+long netbsd_sys_setcontext(struct abi_ctx *ctx)
+{
+	return -ENOSYS;
 }
 #else
 enum {

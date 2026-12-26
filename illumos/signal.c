@@ -20,7 +20,7 @@
 
 static const unsigned char il_to_linux[42] = {
 	[1] = SIGHUP, [2] = SIGINT, [3] = SIGQUIT, [4] = SIGILL,
-	[5] = SIGTRAP, [6] = SIGABRT, [7] = SIGSTKFLT /* SIGEMT */,
+	[5] = SIGTRAP, [6] = SIGABRT, [7] = ABI_SIGEMT,
 	[8] = SIGFPE, [9] = SIGKILL, [10] = SIGBUS, [11] = SIGSEGV,
 	[12] = SIGSYS, [13] = SIGPIPE, [14] = SIGALRM, [15] = SIGTERM,
 	[16] = SIGUSR1, [17] = SIGUSR2, [18] = SIGCHLD, [19] = SIGPWR,

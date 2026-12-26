@@ -55,6 +55,24 @@ arm64/%-openbsd: %.c start-openbsd-arm64.S
 	   --hash-style=sysv arm64/start-openbsd.o $@.o \
 	   $(wildcard $(OB64)/usr/lib/libpthread.so.*) $(wildcard $(OB64)/usr/lib/libc.so.*)
 
+# little-endian 64-bit mips (n64) against the mips64el roots
+# (fetch-roots.sh bsdmips64el), into mips64el/, for a mips64el guest
+CCM64 ?= mips64el-linux-gnuabi64-gcc
+LDM64 ?= mips64el-linux-gnuabi64-ld
+CFLAGSM64 = -O1 -fno-stack-protector -fno-builtin -mabicalls -fpic -mno-shared
+OBM64 = $(ROOTS)/bsdmips64el/openbsd
+PROGSM64 = $(if $(wildcard $(OBM64)/usr/lib/libpthread.so.*),mips64el/pthreads-openbsd)
+
+mips64el: $(PROGSM64)
+
+mips64el/%-openbsd: %.c start-openbsd-mips64.S
+	@mkdir -p mips64el
+	$(CCM64) $(CFLAGSM64) -DOS_OPENBSD -c $*.c -o $@.o
+	$(CCM64) -c start-openbsd-mips64.S -o mips64el/start-openbsd.o
+	$(LDM64) -o $@ -no-pie -e _start --dynamic-linker=/usr/libexec/ld.so \
+	   --hash-style=sysv mips64el/start-openbsd.o $@.o \
+	   $(wildcard $(OBM64)/usr/lib/libpthread.so.*) $(wildcard $(OBM64)/usr/lib/libc.so.*)
+
 # 32-bit arm builds against the armv7 roots (fetch-roots.sh bsdarmv7),
 # into armv7/, run as AArch32 tasks in an arm64 guest (make armv7)
 CC32A ?= arm-linux-gnueabihf-gcc

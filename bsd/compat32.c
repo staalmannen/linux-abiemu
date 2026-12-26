@@ -73,7 +73,7 @@ int abi_bsd_decode32(struct abi_ctx *ctx)
 #if defined(ABI_ARCH_ARM64) && defined(CONFIG_COMPAT)
 	ctx->nr = bsd_arm32_words(ctx, word);
 #else
-	unsigned long sp = (u32)ctx->regs->sp + 4;
+	unsigned long sp = (u32)abi_regs_sp(ctx->regs) + 4;
 
 	/* as many words as are readable: the stack may end close above */
 	for (i = 0; i < NWORDS; i++)
@@ -399,6 +399,9 @@ long abi_bsd_set_tls(struct abi_ctx *ctx, unsigned long base)
 	write_sysreg(base, tpidr_el0);
 	preempt_enable();
 	return 0;
+#elif defined(ABI_ARCH_MIPS)
+	/* UserLocal (rdhwr $29), as Linux's own set_thread_area */
+	return abi_native1(ctx, __NR_set_thread_area, base);
 #else
 	if (abi_user32(ctx->regs)) {
 		abi32_set_gs((u32)base);
@@ -415,6 +418,8 @@ long abi_bsd_get_tls(struct abi_ctx *ctx, unsigned long *base)
 #ifdef ABI_ARCH_ARM64
 	*base = abi_user32(ctx->regs) ? current->thread.uw.tp_value :
 					read_sysreg(tpidr_el0);
+#elif defined(ABI_ARCH_MIPS)
+	*base = current_thread_info()->tp_value;
 #else
 	*base = current->thread.gsbase;
 #endif
@@ -480,7 +485,8 @@ long abi_bsd_ppoll(struct abi_ctx *ctx, void __user *gset)
 
 	if (!abi_user32(ctx->regs))
 		return abi_native5(ctx, __NR_ppoll, ctx->args[0], ctx->args[1],
-				   ctx->args[2], (unsigned long)gset, 8);
+				   ctx->args[2], (unsigned long)gset,
+				   ABI_SIGSET_SIZE);
 	/* a copy: the BSD timeout is const, Linux writes the rest back */
 	g = abi_bsd_ts_in(ctx, ctx->args[2]);
 	if (IS_ERR(g))

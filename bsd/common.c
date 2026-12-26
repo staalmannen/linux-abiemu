@@ -51,6 +51,15 @@ int abi_bsd_decode(struct abi_ctx *ctx)
 		break;
 	}
 	return 0;
+#elif defined(ABI_ARCH_MIPS)
+	/* n64: v0 the number, a0-a7; 0 and 198 take it from a0 */
+	abi_decode_mips(ctx);
+	if (ctx->nr == 0 || ctx->nr == 198) {
+		ctx->nr = ctx->args[0];
+		memmove(&ctx->args[0], &ctx->args[1], 7 * sizeof(long));
+		ctx->args[7] = 0;
+	}
+	return 0;
 #else
 	if (abi_user32(ctx->regs))
 		return abi_bsd_decode32(ctx);
@@ -91,6 +100,19 @@ void abi_bsd_set_result(struct abi_ctx *ctx, long ret)
 		if ((ctx->flags & BSD_F_RET64) && !abi_is_error(ret))
 			regs->regs[1] = (u32)((u64)ret >> 32);
 		regs->regs[0] = (u32)regs->regs[0];
+	}
+#elif defined(ABI_ARCH_MIPS)
+	/* v0, with a3 set for an error (and v1 a second value) */
+	if (abi_is_error(ret)) {
+		int err = abi_errno(ctx->pers, ret);
+
+		if (err == -ret && err >= 35)
+			err = EIO;
+		regs->regs[2] = err;
+		regs->regs[7] = 1;
+	} else {
+		regs->regs[2] = ret;
+		regs->regs[7] = 0;
 	}
 #else
 	if (abi_is_error(ret)) {
@@ -137,6 +159,17 @@ void abi_bsd_fork_child(struct abi_ctx *parent, struct pt_regs *child)
 			child->pc &= ~1UL;
 		}
 	}
+#elif defined(ABI_ARCH_MIPS)
+	/* v0 0 and v1 1; a new thread starts with its argument in a0 */
+	child->regs[2] = 0;
+	child->regs[3] = 1;
+	child->regs[7] = 0;
+	if (parent->flags & BSD_F_THREAD) {
+		child->cp0_epc = parent->priv[3];
+		child->regs[25] = parent->priv[3];	/* t9: PIC entry */
+		child->regs[4] = parent->priv[4];
+		child->regs[3] = 0;
+	}
 #else
 	child->ax = 0;
 	child->dx = 1;
@@ -167,7 +200,7 @@ EXPORT_SYMBOL_GPL(abi_bsd_fork_task);
  */
 static const unsigned char bsd_to_linux_sig[BSD_NSIG + 1] = {
 	[1] = SIGHUP, [2] = SIGINT, [3] = SIGQUIT, [4] = SIGILL,
-	[5] = SIGTRAP, [6] = SIGABRT, [7] = SIGSTKFLT /* SIGEMT */,
+	[5] = SIGTRAP, [6] = SIGABRT, [7] = ABI_SIGEMT,
 	[8] = SIGFPE, [9] = SIGKILL, [10] = SIGBUS, [11] = SIGSEGV,
 	[12] = SIGSYS, [13] = SIGPIPE, [14] = SIGALRM, [15] = SIGTERM,
 	[16] = SIGURG, [17] = SIGSTOP, [18] = SIGTSTP, [19] = SIGCONT,
@@ -384,17 +417,18 @@ long bsd_sys_sigprocmask_set(struct abi_ctx *ctx)
 			return -EINVAL;
 		if (copy_from_user(set, (void __user *)ctx->args[1], sizeof(set)))
 			return -EFAULT;
-		gset = abi_gap(ctx, sizeof(u64));
+		gset = abi_gap_sigset(ctx);
 		if (put_user(abi_bsd_sigset_to_linux(set), gset))
 			return -EFAULT;
 	}
 	if (ctx->args[2])
-		goset = abi_gap(ctx, sizeof(u64));
+		goset = abi_gap_sigset(ctx);
 	ctx->priv[0] = (unsigned long)goset;
 	ctx->post = bsd_sigprocmask_post;
 	/* SIG_BLOCK/SIG_UNBLOCK/SIG_SETMASK are 1/2/3 here, 0/1/2 on Linux */
-	return abi_native4(ctx, __NR_rt_sigprocmask, how - 1,
-			   (unsigned long)gset, (unsigned long)goset, 8);
+	return abi_native4(ctx, __NR_rt_sigprocmask, ABI_SIG_HOW(how),
+			   (unsigned long)gset, (unsigned long)goset,
+			   ABI_SIGSET_SIZE);
 }
 EXPORT_SYMBOL_GPL(bsd_sys_sigprocmask_set);
 

@@ -117,8 +117,79 @@ static inline unsigned long abi_regs_arg0(struct pt_regs *r)	{ return r->regs[0]
 #define __NR_unlink		(ABI_NR_LEGACY + 15)
 #define __NR_utimes		(ABI_NR_LEGACY + 16)
 
+#elif defined(CONFIG_MIPS) && defined(CONFIG_64BIT)
+
+#include <linux/sched/task_stack.h>
+#include <asm/syscall.h>
+
+#define ABI_ARCH_MIPS		1
+#ifdef CONFIG_CPU_LITTLE_ENDIAN
+#define ABI_ARCH_NAME		"mips64el"
 #else
-#error "abiemu supports x86_64 and arm64"
+#define ABI_ARCH_NAME		"mips64"
+#endif
+#define ABI_SC_INSN_LEN		4	/* syscall */
+#define ABI_REDZONE		0
+
+/*
+ * Every system call, from any ABI, enters through the o32 handler,
+ * which hands the numbers outside its range on to n32 and n64: a
+ * foreign number ends up in the n64 path, whose sys_enter tracepoint
+ * comes before its range check.  The number is in v0 ($2) and in
+ * thread_info->syscall, which decides whether the call is skipped.
+ * 32-bit (o32/n32) tasks are not supported yet.
+ */
+#define abi_arch_user32(r)	false
+
+static inline unsigned int abi_sc_insn_len(struct pt_regs *r)	{ return ABI_SC_INSN_LEN; }
+static inline unsigned long abi_regs_nr(struct pt_regs *r)	{ return r->regs[2]; }
+/*
+ * Skip the call (at sys_enter), and keep the kernel's restart logic
+ * out of it ($0 holds the number to restart a failed call with).
+ * A skipped call gets -ENOSYS from syscall_trace_enter() after the
+ * tracepoint: the core puts its own result back at sys_exit.
+ */
+static inline void abi_regs_skip(struct pt_regs *r)
+{
+	r->regs[0] = 0;
+	if (r == current_pt_regs())
+		current_thread_info()->syscall = -1;
+}
+static inline unsigned long abi_regs_sp(struct pt_regs *r)	{ return r->regs[29]; }
+static inline void abi_regs_set_sp(struct pt_regs *r, unsigned long v) { r->regs[29] = v; }
+static inline unsigned long abi_regs_pc(struct pt_regs *r)	{ return r->cp0_epc; }
+static inline void abi_regs_set_pc(struct pt_regs *r, unsigned long v) { r->cp0_epc = v; }
+/* (a Linux result: v0, with a3 the error flag; see abi_mips_ret()) */
+static inline unsigned long abi_regs_ret(struct pt_regs *r)	{ return r->regs[2]; }
+static inline void abi_regs_set_ret(struct pt_regs *r, unsigned long v)
+{
+	if (IS_ERR_VALUE(v)) {
+		r->regs[2] = -v;
+		r->regs[7] = 1;
+	} else {
+		r->regs[2] = v;
+		r->regs[7] = 0;
+	}
+}
+static inline unsigned long abi_regs_arg0(struct pt_regs *r)	{ return r->regs[4]; }
+
+/*
+ * All 32 registers as they were at the syscall, indexed by number;
+ * sv_res: v0, v1 and a3 as a call emulated at sys_enter left them,
+ * put back at sys_exit (sv_fix set).
+ */
+#define ABI_ARCH_SAVED_REGS \
+	unsigned long sv_nr, sv_x[32], sv_res[3]; \
+	bool sv_fix;
+
+/* the one call n64 has only in a newer form (core/legacy.c) */
+#include <asm/unistd.h>
+#define ABI_NR_LEGACY		0x20000
+#define __NR_vfork		(ABI_NR_LEGACY + 5)
+#define __NR_select		__NR__newselect
+
+#else
+#error "abiemu supports x86_64, arm64 and mips64"
 #endif
 
 #endif /* _ABIEMU_ARCH_H */

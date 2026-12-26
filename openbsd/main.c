@@ -122,8 +122,10 @@ static void openbsd_exec_setup(struct pt_regs *regs)
 	unsigned long phdr = 0;
 
 	abi_auxv_rewrite(abi_regs_sp(regs), openbsd_auxv, &phdr);
-#ifdef ABI_ARCH_ARM64
+#if defined(ABI_ARCH_ARM64)
 	regs->regs[2] = 0;	/* no cleanup function */
+#elif defined(ABI_ARCH_MIPS)
+	regs->regs[25] = regs->cp0_epc;	/* t9, as setregs(): abicalls */
 #else
 	regs->dx = 0;		/* no cleanup function */
 #endif

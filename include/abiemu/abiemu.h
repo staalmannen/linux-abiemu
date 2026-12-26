@@ -216,6 +216,13 @@ void *abi_task_priv(size_t size);
 long abi_native_legacy(struct abi_ctx *ctx, int *nr, unsigned long *a);
 #endif
 
+/* the foreign SIGEMT: Linux has one on mips, elsewhere it takes SIGSTKFLT */
+#ifdef SIGEMT
+#define ABI_SIGEMT	SIGEMT
+#else
+#define ABI_SIGEMT	SIGSTKFLT
+#endif
+
 /* Run a native Linux system call in place of the foreign one. */
 long abi_native(struct abi_ctx *ctx, int nr, unsigned long a0,
 		unsigned long a1, unsigned long a2, unsigned long a3,
@@ -247,6 +254,14 @@ void __user *abi_gap(struct abi_ctx *ctx, size_t size);
 
 /* Copy a kernel string into the stack gap; returns NULL on fault. */
 char __user *abi_gap_str(struct abi_ctx *ctx, const char *s);
+/*
+ * A Linux sigset_t in the gap, zeroed: 8 bytes, 16 on mips (128
+ * signals).  The personalities only use the first 64 (the first u64).
+ */
+#define ABI_SIGSET_SIZE		sizeof(sigset_t)
+u64 __user *abi_gap_sigset(struct abi_ctx *ctx);
+/* rt_sigprocmask's how from SIG_BLOCK/SIG_UNBLOCK/SIG_SETMASK = 1/2/3 */
+#define ABI_SIG_HOW(how)	((how) - 1 + SIG_BLOCK)
 
 /* Generic helpers */
 int abi_errno(const struct abi_personality *p, long err);
@@ -291,6 +306,17 @@ int abi_elf_interp(struct linux_binprm *bprm, const struct elfhdr *eh,
 #define ABI_TRAMP_RETURN32	(ABI_TRAMP_ADDR + 20)
 #define ABI_TRAMP_CALL32	(ABI_TRAMP_ADDR + 24)
 #define ABI_TRAMP_END		28	/* bytes of calls from ABI_TRAMP_ADDR */
+#elif defined(ABI_ARCH_MIPS)
+/* mips: a syscall and a break each, ctx->nr is 0, 8, 16; as on arm64 */
+#define ABI_TRAMP_ADDR		((64UL << 30) - 0x40000)
+#define ABI_TRAMP_ENTRY		(ABI_TRAMP_ADDR + 0)
+#define ABI_TRAMP_RETURN	(ABI_TRAMP_ADDR + 8)
+#define ABI_TRAMP_CALL		(ABI_TRAMP_ADDR + 16)
+#define ABI_TRAMP_ADDR32	0x7ffe0000UL
+#define ABI_TRAMP_ENTRY32	(ABI_TRAMP_ADDR32 + 32)
+#define ABI_TRAMP_RETURN32	(ABI_TRAMP_ADDR32 + 40)
+#define ABI_TRAMP_CALL32	(ABI_TRAMP_ADDR32 + 48)
+#define ABI_TRAMP_END		56
 #else
 /*
  * arm64: an svc and a udf each; ctx->nr is 0, 8, 16.  Not at 1 MB as on
@@ -319,7 +345,7 @@ int abi_elf_interp(struct linux_binprm *bprm, const struct elfhdr *eh,
 /* the trampoline page of a task (and its data page after it) */
 static inline unsigned long abi_tramp_base(struct pt_regs *regs)
 {
-#ifdef ABI_ARCH_ARM64
+#ifndef ABI_ARCH_X86_64
 	if (abi_user32(regs))
 		return ABI_TRAMP_ADDR32;
 #endif
@@ -338,6 +364,17 @@ struct abi_linux_sigframe {
 	u64			pretcode;
 	struct ucontext		uc;
 	struct siginfo		info;
+};
+#elif defined(ABI_ARCH_MIPS)
+/*
+ * mips (struct rt_sigframe): the handler is entered with sp at the
+ * frame, a0 = sig, a1 = &info, a2 = &uc, ra at the vdso's sigreturn.
+ */
+struct abi_linux_sigframe {
+	u32			rs_ass[4];
+	u32			rs_pad[2];
+	struct siginfo		info;
+	struct ucontext		uc;
 };
 #else
 /*
@@ -418,6 +455,16 @@ static inline void abi_decode_arm64(struct abi_ctx *ctx, int nrreg)
 	ctx->nr = ctx->sv_x[nrreg];
 	for (i = 0; i < 8 && i < ABI_MAXARGS; i++)
 		ctx->args[i] = ctx->sv_x[i];
+}
+#elif defined(ABI_ARCH_MIPS)
+/* mips n64: the arguments in a0-a7 ($4-$11), the number in v0 ($2) */
+static inline void abi_decode_mips(struct abi_ctx *ctx)
+{
+	int i;
+
+	ctx->nr = ctx->sv_x[2];
+	for (i = 0; i < 8 && i < ABI_MAXARGS; i++)
+		ctx->args[i] = ctx->sv_x[4 + i];
 }
 #else
 /* x86_64 SysV style calling convention shared by the BSDs and illumos */

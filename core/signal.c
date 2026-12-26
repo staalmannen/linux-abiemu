@@ -62,6 +62,15 @@ static const u32 abi_tramp_code[] = {
 	0xef000000,		/* +48 */
 	0xe7f000f0,
 };
+#elif defined(ABI_ARCH_MIPS)
+static const u32 abi_tramp_code[] = {
+	0x0000000c,		/* +0: syscall	(signal entry) */
+	0x0000000d,		/*     break */
+	0x0000000c,		/* +8: syscall	(signal return) */
+	0x0000000d,
+	0x0000000c,		/* +16: syscall	(personality's tramp_call) */
+	0x0000000d,
+};
 #else
 static const u8 abi_tramp_code[] = {
 	0x0f, 0x05,		/* +0: syscall	(signal entry) */
@@ -86,6 +95,17 @@ struct abi_tramp_data {
 	u64	flags[_NSIG + 1];	/* SA_* as requested by the program */
 };
 
+#ifdef ABI_ARCH_MIPS
+/* mips: no restorer (handlers return through the vdso), 128 signals */
+struct abi_ksigaction {
+	u32	flags;
+	u32	pad;
+	u64	handler;
+	u64	mask;
+	u64	mask_hi;
+};
+#define SA_RESTORER	0
+#else
 /* what the kernel's rt_sigaction() takes on x86_64 (and arm64) */
 struct abi_ksigaction {
 	u64	handler;
@@ -93,6 +113,7 @@ struct abi_ksigaction {
 	u64	restorer;
 	u64	mask;
 };
+#endif
 
 /* ... and the i386 one */
 struct abi_ksigaction32 {
@@ -162,7 +183,9 @@ long abi_sigaction(struct abi_ctx *ctx, int lsig,
 		struct abi_ksigaction ka = {
 			.handler = act->handler,
 			.flags = act->flags | SA_RESTORER,
+#ifndef ABI_ARCH_MIPS
 			.restorer = ABI_TRAMP_RETURN,
+#endif
 			.mask = act->mask,
 		};
 
@@ -203,7 +226,7 @@ long abi_sigaction(struct abi_ctx *ctx, int lsig,
 		goact = abi_gap(ctx, sizeof(*goact));
 	ctx->priv[3] = (unsigned long)goact;
 	return abi_native4(ctx, __NR_rt_sigaction, lsig, (unsigned long)gact,
-			   (unsigned long)goact, sizeof(u64));
+			   (unsigned long)goact, sizeof(sigset_t));
 }
 EXPORT_SYMBOL_GPL(abi_sigaction);
 
@@ -290,7 +313,7 @@ long abi_sigreturn(struct abi_ctx *ctx, unsigned long lframe)
 	/* rt_sigreturn expects the stack as it is after the handler's ret */
 	ctx->regs->sp = lframe + (abi_user32(ctx->regs) ? 4 : sizeof(u64));
 #else
-	/* ... on arm64, at the frame */
+	/* ... on arm64 and mips, at the frame */
 	abi_regs_set_sp(ctx->regs, lframe);
 #endif
 	ctx->flags |= ABI_F_NORESULT;
@@ -323,7 +346,9 @@ void abi_trap_setup(const struct abi_personality *p)
 		if (ka->sa.sa_handler == SIG_DFL) {
 			ka->sa.sa_handler = (__sighandler_t)ABI_TRAMP_ENTRY;
 			ka->sa.sa_flags = SA_SIGINFO | SA_RESTORER | SA_ONSTACK;
+#ifndef ABI_ARCH_MIPS
 			ka->sa.sa_restorer = (__sigrestore_t)ABI_TRAMP_RETURN;
+#endif
 			sigemptyset(&ka->sa.sa_mask);
 		}
 		spin_unlock_irq(&current->sighand->siglock);

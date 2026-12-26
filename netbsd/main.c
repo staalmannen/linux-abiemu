@@ -179,6 +179,13 @@ static void netbsd_exec_setup(struct pt_regs *regs)
 	regs->regs[0] = 0;
 	regs->regs[1] = 0;
 	regs->regs[2] = page;
+#elif defined(ABI_ARCH_MIPS)
+	/* _start(stack, obj, cleanup, ps_strings), t9 the entry (abicalls) */
+	regs->regs[4] = abi_regs_sp(regs);
+	regs->regs[5] = 0;
+	regs->regs[6] = 0;
+	regs->regs[7] = page;
+	regs->regs[25] = regs->cp0_epc;
 #else
 	regs->bx = page;
 	regs->dx = 0;		/* no cleanup function */

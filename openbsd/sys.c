@@ -383,6 +383,14 @@ long openbsd_sys_tfork(struct abi_ctx *ctx)
 		return -EINVAL;
 	if (copy_from_user(&p, (void __user *)ctx->args[0], sizeof(p)))
 		return -EFAULT;
+#ifdef ABI_ARCH_MIPS
+	/*
+	 * libc's __tfork_thread keeps the thread's argument in t1 across
+	 * the call, which OpenBSD's kernel preserves; Linux's entry code
+	 * uses t0-t2 as scratch.  The argument is still in a3 here.
+	 */
+	ctx->sv_x[13] = ctx->sv_x[7];
+#endif
 	/*
 	 * The child returns 0 from the call on the new stack; the tid is
 	 * stored for both and cleared with a futex wakeup at exit, which
@@ -550,7 +558,7 @@ static long openbsd_sys_ppoll(struct abi_ctx *ctx)
 	if (ctx->args[3]) {
 		if (get_user(mask, (u32 __user *)ctx->args[3]))
 			return -EFAULT;
-		gset = abi_gap(ctx, sizeof(u64));
+		gset = abi_gap_sigset(ctx);
 		if (put_user(openbsd_sigset_to_linux(mask), gset))
 			return -EFAULT;
 	}
@@ -581,7 +589,9 @@ static int openbsd_sysctl_value(const int *mib, unsigned int len, void *buf,
 	case 1 << 16 | 10:	return abi_sysctl_str(buf, utsname()->nodename);
 	case 1 << 16 | 18:	return abi_sysctl_int(buf, NGROUPS_MAX);
 	case 1 << 16 | 22:	return abi_sysctl_str(buf, utsname()->domainname);
-	case 6 << 16 | 1:	return abi_sysctl_str(buf, abi_bsd_machine("armv7"));
+	case 6 << 16 | 1:	/* hw.machine: the platform on mips */
+		return abi_sysctl_str(buf, IS_ENABLED(CONFIG_MIPS) ? "loongson" :
+				      abi_bsd_machine("armv7"));
 	case 6 << 16 | 2:	return abi_sysctl_str(buf, "Linux abiemu virtual CPU");
 	case 6 << 16 | 3:
 	case 6 << 16 | 25:	return abi_sysctl_int(buf, num_online_cpus());
