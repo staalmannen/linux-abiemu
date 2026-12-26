@@ -1,16 +1,12 @@
 # Runs inside a mips64el QEMU guest (run-qemu.sh with ARCH=mips64el): the
 # shared BSD workload on the little-endian 64-bit mips roots of NetBSD
 # and OpenBSD (fetch-roots.sh bsdmips64el), started through abiemu-chroot.
-# NetBSD's userland there is N32, which needs 32-bit tasks: skipped.
+# NetBSD's userland there is N32: 32-bit tasks.
 export MODDIR=/mod
 for os in netbsd openbsd; do
 	R=/roots/$os
 	if [ ! -x $R/bin/sh ]; then
 		echo "RESULT $os-mips64el: SKIP (no roots/bsdmips64el/$os)"
-		continue
-	fi
-	if [ $os = netbsd ]; then
-		echo "RESULT $os-mips64el: SKIP (N32 programs: no 32-bit tasks on mips yet)"
 		continue
 	fi
 	cp /t/workload.sh $R/root/	# abiemu-chroot mounts a tmpfs on /tmp

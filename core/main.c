@@ -281,9 +281,12 @@ static int __init abiemu_init(void)
 	err = abi_tramp_init();
 	if (err)
 		return err;
-	err = tracepoint_probe_register(tp_free, abi_tp_free, NULL);
+	err = abi_mips_entry_init();
 	if (err)
 		goto err_tramp;
+	err = tracepoint_probe_register(tp_free, abi_tp_free, NULL);
+	if (err)
+		goto err_mips;
 	err = tracepoint_probe_register(tp_fork, abi_tp_fork, NULL);
 	if (err)
 		goto err_free;
@@ -300,6 +303,8 @@ err_fork:
 err_free:
 	tracepoint_probe_unregister(tp_free, abi_tp_free, NULL);
 	tracepoint_synchronize_unregister();
+err_mips:
+	abi_mips_entry_exit();
 err_tramp:
 	abi_tramp_exit();
 	return err;
@@ -318,6 +323,7 @@ static void __exit abiemu_exit(void)
 	tracepoint_synchronize_unregister();
 	rcu_barrier();
 	abi_tasks_destroy();
+	abi_mips_entry_exit();
 	abi_tramp_exit();
 }
 

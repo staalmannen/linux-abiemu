@@ -70,7 +70,40 @@ int abi_bsd_decode32(struct abi_ctx *ctx)
 	unsigned int i, k = 0, mask = 0;
 	bool arm = !IS_ENABLED(CONFIG_X86_64);
 
-#if defined(ABI_ARCH_ARM64) && defined(CONFIG_COMPAT)
+#if defined(ABI_ARCH_MIPS)
+	/*
+	 * n32: v0 the number, eight arguments in a0-a7 and the rest in
+	 * 64-bit slots from sp; a 64-bit argument in one of them.  0 and
+	 * 198 take the number from a0.
+	 */
+	u64 slot[ABI_MAXARGS + 1];
+	unsigned long sp = (u32)abi_regs_sp(ctx->regs);
+
+	for (i = 0; i < ABI_MAXARGS + 1; i++)
+		if (i < 8)
+			slot[i] = ctx->sv_x[4 + i];
+		else if (get_user(slot[i], (u64 __user *)(sp + 8 * (i - 8))))
+			slot[i] = 0;
+	ctx->nr = (u32)ctx->sv_x[2];
+	ctx->flags &= ~BSD_F_RET64;
+	if (ctx->nr == 0 || ctx->nr == 198) {
+		ctx->nr = (u32)slot[0];
+		k = 1;
+		if (ctx->nr == 198)
+			ctx->flags |= BSD_F_RET64;
+	}
+	for (w = ops->wide32; w && w->nr; w++) {
+		if (w->nr == ctx->nr) {
+			mask = w->args;
+			if (w->ret)
+				ctx->flags |= BSD_F_RET64;
+			break;
+		}
+	}
+	for (i = 0; i < ABI_MAXARGS; i++, k++)
+		ctx->args[i] = mask & (1 << i) ? slot[k] : (u32)slot[k];
+	return 0;
+#elif defined(ABI_ARCH_ARM64) && defined(CONFIG_COMPAT)
 	ctx->nr = bsd_arm32_words(ctx, word);
 #else
 	unsigned long sp = (u32)abi_regs_sp(ctx->regs) + 4;

@@ -339,8 +339,9 @@ The arm64 headers package has arm64 helper programs, so copy
 `scripts/basic/fixdep`, `scripts/mod/modpost` and the other programs in
 `scripts/` from the same kernel's x86 headers over them first.
 
-`make -C tests run-mips64el` runs the workload and the pthreads test on
-the OpenBSD loongson root (`fetch-roots.sh tests/roots bsdmips64el`) in
+`make -C tests run-mips64el` runs the workload and the threads tests on
+the NetBSD evbmips (N32) and OpenBSD loongson roots
+(`fetch-roots.sh tests/roots bsdmips64el`) in
 `qemu-system-mips64el -M malta`. No distribution has a mips64el kernel
 package that QEMU's Malta boots, so build one: `malta_defconfig` with
 `64BIT`, `CPU_MIPS64_R2`, `CPU_LITTLE_ENDIAN`, `MIPS32_O32`,
@@ -545,9 +546,13 @@ Working (tested):
 * OpenBSD 7.9 loongson (64-bit little-endian mips, n64) programs on a
   mips64el kernel: the number in `v0` and the error flag in `a3`, the
   mips64 signal frame, `__tfork` threads and TLS in UserLocal. The
-  shared workload and pthreads pass (`make run-mips64el`). Not done
-  yet: NetBSD's mips64el userland, which is N32 (32-bit pointers), and
-  Plan 9 mips programs; both need 32-bit tasks there.
+  shared workload and pthreads pass (`make run-mips64el`).
+* NetBSD 10.1 evbmips-mips64el programs, which are N32 (32-bit
+  pointers, 64-bit registers), as 32-bit tasks on the same kernel:
+  their native calls issued again as n32 ones, the N32 signal frame
+  and `ucontext`, `_lwp_create` threads and TLS. The shared workload,
+  pthreads and process-shared objects pass. Not done yet: Plan 9 mips
+  (o32) programs.
 * OpenBSD's dynamic linker: `mquery` to find room for a library, maps
   with `__MAP_NOREPLACE`, the executable's base in `AT_BASE` for a
   static PIE, and binaries marked `ELFOSABI_OPENBSD`.
@@ -625,15 +630,14 @@ architectures, in this order:
    layout, signal frames and threads, and so does FreeBSD armv7 (from
    its pkgbase packages). Still to do: arm kernels themselves (a 32-bit
    host).
-4. **mips64**: OpenBSD loongson (n64, little-endian) done, on a 64-bit
-   Malta kernel; NetBSD and OpenBSD build without FreeBSD (no mips port
-   since 14), Plan 9 and illumos. Still to do: 32-bit tasks, for
-   NetBSD's N32 userland and for **mips**: Plan 9 (9front has `vc`/`vl`
-   for big-endian and `0c`/`0l` for little-endian 32-bit mips, and no
-   mips64 compiler). Linux's mips entry checks o32 and n32 numbers
-   before the tracepoint and sends the others to the n64 table, so a
-   32-bit task's native calls must be issued again as o32 or n32 ones
-   (see docs/DESIGN.md); then big-endian (OpenBSD octeon).
+4. **mips64**: OpenBSD loongson (n64, little-endian) and NetBSD
+   evbmips (N32, as 32-bit tasks) done, on a 64-bit Malta kernel;
+   NetBSD and OpenBSD build without FreeBSD (no mips port since 14),
+   Plan 9 and illumos. Still to do: **mips** o32 tasks for Plan 9
+   (9front has `vc`/`vl` for big-endian and `0c`/`0l` for
+   little-endian 32-bit mips, and no mips64 compiler), whose native
+   calls take 64-bit arguments in register pairs and arguments 5-8 on
+   the stack; then big-endian (OpenBSD octeon).
 5. **sparc64**: illumos/OpenSolaris and, for older programs, Solaris
    itself, whose system calls and ELF files are close to illumos' (and
    the 32-bit sparc programs of the same systems; Linux had a Solaris

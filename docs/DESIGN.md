@@ -761,11 +761,21 @@ arm64 in how a call reaches the tracepoint and how a skipped one ends:
   them (`sv_res`) and puts them back at `sys_exit`, which the skipped
   call still passes.
 * The entry code saves only part of the registers: `t0`-`t3` (`$12`-`$15`),
-  `a6`/`a7` and `t8` are not in the frame, and the entry uses `t0`-`t2`
-  as scratch. Linux programs treat the temporaries as clobbered by a
-  system call; the BSD kernels preserve them. OpenBSD's
-  `__tfork_thread` keeps the thread's argument in `t1` across `__tfork`:
-  the child gets it from `a3`, where it still is at the call.
+  `a6`/`a7` and `t8` are not in the frame, and a traced call's exit
+  reloads them from there. Linux programs treat the temporaries as
+  clobbered by a system call; the BSD kernels preserve them, and
+  NetBSD's N32 stubs keep the caller's `gp` in `t3` across the
+  `syscall` instruction. So `core/mips.c` puts a few instructions in
+  front of `handle_sys` in the exception handler table that store
+  those seven registers in the frame first. The table and `kernelsp[]`
+  are not exported: their addresses are read from the general
+  exception vector at `ebase + 0x180` and from `handle_sys`' own first
+  instructions, which the stub repeats to find the kernel stack. The
+  stub runs with `EXL` set, so it is in `kmalloc()`ed (unmapped)
+  memory. If the kernel's code is not as expected, the core says so
+  and goes on without it. (OpenBSD's `__tfork_thread` keeps the
+  thread's argument in `t1`; the child gets it from `a3`, where it
+  still is at the call.)
 * Linux mips has 128 signals: `sigset_t` is 16 bytes, and
   `rt_sigprocmask` and friends refuse 8 (`ABI_SIGSET_SIZE`,
   `abi_gap_sigset()`); `SIG_BLOCK` is 1, not 0 (`ABI_SIG_HOW()`); the
@@ -784,11 +794,31 @@ arm64 in how a call reaches the tracepoint and how a skipped one ends:
   trampoline; the FP state stays in the Linux frame (`sc_fpused` 0).
   TLS goes to UserLocal through Linux's `set_thread_area`, which
   `rdhwr $29` reads.
-* 32-bit tasks (o32, n32) are not done. Their native calls would have
-  to reach the o32 or n32 tables, which the n64 path cannot: the plan
-  is to issue the call again from the user's syscall instruction with
-  an o32/n32 number (the tracepoint letting it through), with any
-  stack arguments of an o32 call put below a moved `sp`.
+* 32-bit tasks (n32 so far; `TIF_32BIT_ADDR`) are run like the
+  others, but their native calls cannot be made from the n64 path. So
+  the foreign call is skipped, and at its `sys_exit` the core sets
+  `v0` to the n32 number (`core/nrmips.h`, made from Linux's tables by
+  `scripts/gen-nrmips.py`) and `a0`-`a5` to the arguments, moves `epc`
+  back to the `syscall` instruction and blocks all signals; the task
+  then makes the native call itself. At that call's `sys_enter` the
+  signal mask is put back (it is recognised by its number and `epc`),
+  and at its `sys_exit` the call completes as usual: registers
+  restored, a restart or a `post` handled. n32 takes a 64-bit argument
+  in one register and has no `_llseek`.
+* NetBSD N32: the number in `v0` (0 and 198 take it from `a0`), eight
+  register arguments and then 64-bit stack slots; a 64-bit argument in
+  one register, results sign-extended unless 64 bits wide, `a3` the
+  error flag. At exec `a0` is `sp`, `a3` the `ps_strings` and `t9` the
+  entry. Its signal frame is `{ siginfo; ucontext }` (the `ucontext`
+  664 bytes, the registers as 37 64-bit words at 40 and the TLS base
+  at 600), entered with `a0`-`a2` and `t9` set and `ra` at the
+  trampoline. `_lwp_create` starts the thread at `epc` with `t9` and
+  `ra` from the `ucontext`. TLS is UserLocal, but this libc is built
+  for pre-R2 CPUs and asks `_lwp_getprivate` each time. `rasctl` is
+  refused, so `libpthread` uses its ll/sc locks.
+* o32 tasks (Plan 9) are not done: their native calls take 64-bit
+  arguments in register pairs and arguments 5-8 on the stack, which
+  would have to go below a moved `sp`.
 
 ## OpenBSD's dynamic linker
 

@@ -490,6 +490,16 @@ static long netbsd_sys_setegid(struct abi_ctx *ctx)
 	return abi_native3(ctx, __NR_setresgid, -1, ctx->args[0], -1);
 }
 
+/*
+ * rasctl: restartable atomic sequences, which a kernel restarts when
+ * it preempts a thread inside one.  Not offered: libpthread then uses
+ * its ll/sc locks.
+ */
+static long netbsd_sys_rasctl(struct abi_ctx *ctx)
+{
+	return -EOPNOTSUPP;
+}
+
 static long netbsd_sys_lwp_self(struct abi_ctx *ctx)
 {
 	return task_pid_vnr(current);
@@ -689,6 +699,7 @@ const struct abi_sysent netbsd_sysent[] = {
 	S(sysarch)	= ABI_EMUL("sysarch", 2, netbsd_sys_sysarch),
 	S(__sysctl)	= ABI_EMUL("__sysctl", 6, netbsd_sys_sysctl),
 	S(_lwp_self)	= ABI_EMUL("_lwp_self", 0, netbsd_sys_lwp_self),
+	S(rasctl)	= ABI_EMUL("rasctl", 3, netbsd_sys_rasctl),
 	S(_lwp_setprivate) = ABI_EMUL("_lwp_setprivate", 1, netbsd_sys_lwp_setprivate),
 	S(_lwp_getprivate) = ABI_EMUL("_lwp_getprivate", 0, netbsd_sys_lwp_getprivate),
 	S(_lwp_kill)	= ABI_EMUL("_lwp_kill", 2, netbsd_sys_lwp_kill),

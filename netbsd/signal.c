@@ -141,7 +141,7 @@ struct netbsd_siginfo {
 #define NETBSD_SI_QUEUE		(-1)
 #define NETBSD_SS_ONSTACK	1
 
-static void netbsd_fill_siginfo(struct netbsd_siginfo *si, int lsig,
+static void __maybe_unused netbsd_fill_siginfo(struct netbsd_siginfo *si, int lsig,
 				const kernel_siginfo_t *info, int trapno)
 {
 	si->nsi_signo = abi_bsd_sig_from_linux(lsig);
@@ -460,25 +460,197 @@ long netbsd_sys_setcontext(struct abi_ctx *ctx)
 }
 #elif defined(ABI_ARCH_MIPS)
 /*
- * mips: NetBSD's mips64el userland is N32, which needs 32-bit tasks;
- * no signal frames until then.
+ * mips: N32 programs (NetBSD's mips64el userland; no n64 frames yet).
+ * NetBSD's struct sigframe_siginfo { siginfo; ucontext }: the siginfo
+ * as on 32-bit arm (its union at 16), the ucontext's mcontext at 40:
+ * r0-r31, mdlo, mdhi, cause, epc and sr as 64-bit words, then the FP
+ * registers (which stay in the Linux frame: no _UC_FPU) and the TLS
+ * base, which is UserLocal.  The handler gets a0 the signal, a1 the
+ * siginfo, a2 the ucontext, t9 its own address, sp the frame and ra
+ * our trampoline.
  */
+#define NB_NGREG	37
+#define NB_MDLO		32
+#define NB_MDHI		33
+#define NB_EPC		35
+#define NETBSD_UC_SETSTACK	0x10000
+#define NETBSD_UC_CLRSTACK	0x20000
+#define NETBSD_UC_TLSBASE	0x40000
+
+struct netbsd_siginfo_n32 {
+	s32	signo, code, errno_, pad;
+	union {
+		struct { s32 pid; u32 uid; u32 value; } rt;
+		struct { s32 pid; u32 uid; s32 status; } child;
+		struct { u32 addr; s32 trap; } fault;
+		u8 _pad[112];
+	};
+};
+
+struct netbsd_ucontext_n32 {
+	u32	uc_flags, uc_link;
+	u32	uc_sigmask[4];
+	u32	ss_sp, ss_size;
+	s32	ss_flags;
+	u32	pad0;
+	u64	gregs[NB_NGREG];
+	u64	fpregs[33];		/* f0-f31, fcsr */
+	u64	tlsbase;
+	u32	uc_pad[14];		/* _UC_MACHINE_PAD */
+};
+
+struct netbsd_sigframe_n32 {
+	struct netbsd_siginfo_n32	si;
+	struct netbsd_ucontext_n32	uc;
+	u32				magic, lframe;
+};
+
+#define NETBSD_FRAME_MAGIC_N32	0x6162696e	/* "abin" */
+
 int netbsd_sig_deliver(struct abi_ctx *ctx, int lsig, unsigned long handler,
 		       unsigned long lframe)
 {
-	return -ENOSYS;
+	struct pt_regs *regs = ctx->regs;
+	struct abi_linux_sigframe_n32 *lf;
+	struct netbsd_sigframe_n32 *f;
+	struct sigcontext *sc;
+	unsigned long sp;
+	bool onstack;
+	s32 *l;
+	int i, err = -EFAULT;
+
+	BUILD_BUG_ON(sizeof(struct netbsd_ucontext_n32) != 664 ||
+		     offsetof(struct netbsd_ucontext_n32, gregs) != 40 ||
+		     sizeof(struct netbsd_siginfo_n32) != 128 ||
+		     offsetof(struct abi_linux_ucontext_n32, uc_mcontext) != 24);
+	if (!abi_user32(regs))
+		return -ENOSYS;
+	lf = kmalloc(sizeof(*lf), GFP_KERNEL);
+	f = kzalloc(sizeof(*f), GFP_KERNEL);
+	if (!lf || !f) {
+		err = -ENOMEM;
+		goto out;
+	}
+	if (copy_from_user(lf, (void __user *)lframe, sizeof(*lf)))
+		goto out;
+	sc = &lf->uc.uc_mcontext;
+	l = lf->info;		/* signo, code, errno (mips order), ... */
+	onstack = lf->uc.ss_flags & SS_ONSTACK;
+	f->magic = NETBSD_FRAME_MAGIC_N32;
+	f->lframe = lframe;
+	f->uc.uc_flags = NETBSD_UC_SIGMASK | NETBSD_UC_CPU |
+			 NETBSD_UC_TLSBASE |
+			 (onstack ? NETBSD_UC_SETSTACK : NETBSD_UC_CLRSTACK);
+	abi_bsd_sigset_from_linux((u64)lf->uc.uc_sigmask[1] << 32 |
+				  lf->uc.uc_sigmask[0], f->uc.uc_sigmask);
+	f->uc.ss_sp = lf->uc.ss_sp;
+	f->uc.ss_size = lf->uc.ss_size;
+	f->uc.ss_flags = onstack ? NETBSD_SS_ONSTACK : 0;
+	for (i = 0; i < 32; i++)
+		f->uc.gregs[i] = sc->sc_regs[i];
+	f->uc.gregs[NB_MDLO] = sc->sc_mdlo;
+	f->uc.gregs[NB_MDHI] = sc->sc_mdhi;
+	f->uc.gregs[NB_EPC] = sc->sc_pc;
+	f->uc.tlsbase = current_thread_info()->tp_value;
+
+	f->si.signo = abi_bsd_sig_from_linux(lsig);
+	f->si.errno_ = l[2];
+	f->si.code = l[1] == SI_QUEUE ? NETBSD_SI_QUEUE :
+		     l[1] <= 0 ? NETBSD_SI_USER : l[1];
+	switch (lsig) {
+	case SIGSEGV: case SIGBUS: case SIGILL: case SIGFPE: case SIGTRAP:
+		f->si.fault.addr = l[3];
+		break;
+	case SIGCHLD:
+		f->si.child.pid = l[3];
+		f->si.child.uid = l[4];
+		f->si.child.status = l[1] == CLD_EXITED ? l[5] :
+				     abi_bsd_sig_from_linux(l[5]);
+		break;
+	default:
+		f->si.rt.pid = l[3];
+		f->si.rt.uid = l[4];
+		f->si.rt.value = l[5];
+	}
+
+	sp = (lframe - sizeof(*f)) & ~15UL;
+	if (copy_to_user((void __user *)sp, f, sizeof(*f)))
+		goto out;
+	regs->regs[4] = f->si.signo;
+	regs->regs[5] = sp + offsetof(struct netbsd_sigframe_n32, si);
+	regs->regs[6] = sp + offsetof(struct netbsd_sigframe_n32, uc);
+	regs->regs[25] = handler;
+	regs->regs[29] = sp;
+	regs->regs[31] = ABI_TRAMP_RETURN32;
+	regs->cp0_epc = handler;
+	err = 0;
+out:
+	kfree(lf);
+	kfree(f);
+	return err;
 }
 
+static long netbsd_sigreturn_frame(struct abi_ctx *ctx, unsigned long uc)
+{
+	unsigned long base = uc - offsetof(struct netbsd_sigframe_n32, uc);
+	struct abi_linux_ucontext_n32 __user *luc;
+	struct netbsd_sigframe_n32 *f;
+	struct sigcontext *sc;
+	u64 lmask;
+	long ret = -ENOMEM;
+	int i;
+
+	f = kmalloc(sizeof(*f), GFP_KERNEL);
+	sc = kmalloc(sizeof(*sc), GFP_KERNEL);
+	if (!f || !sc)
+		goto out;
+	ret = -EFAULT;
+	if (copy_from_user(f, (void __user *)base, sizeof(*f)))
+		goto out;
+	ret = -EINVAL;
+	if (f->magic != NETBSD_FRAME_MAGIC_N32)
+		goto out;
+	luc = (void __user *)((unsigned long)f->lframe +
+			      offsetof(struct abi_linux_sigframe_n32, uc));
+	ret = -EFAULT;
+	if (copy_from_user(sc, &luc->uc_mcontext, sizeof(*sc)))
+		goto out;
+	for (i = 1; i < 32; i++)
+		sc->sc_regs[i] = f->uc.gregs[i];
+	sc->sc_mdlo = f->uc.gregs[NB_MDLO];
+	sc->sc_mdhi = f->uc.gregs[NB_MDHI];
+	sc->sc_pc = f->uc.gregs[NB_EPC];
+	lmask = abi_bsd_sigset_to_linux(f->uc.uc_sigmask);
+	if (copy_to_user(&luc->uc_mcontext, sc, sizeof(*sc)) ||
+	    put_user((u32)lmask, &luc->uc_sigmask[0]) ||
+	    put_user((u32)(lmask >> 32), &luc->uc_sigmask[1]))
+		goto out;
+	ret = abi_sigreturn(ctx, f->lframe);
+out:
+	kfree(f);
+	kfree(sc);
+	return ret;
+}
+
+/* The handler returned into the trampoline: sp is at the frame again. */
 long netbsd_sig_return(struct abi_ctx *ctx)
 {
-	return -ENOSYS;
+	if (!abi_user32(ctx->regs))
+		return -ENOSYS;
+	return netbsd_sigreturn_frame(ctx, (u32)ctx->regs->regs[29] +
+				offsetof(struct netbsd_sigframe_n32, uc));
 }
 
 long netbsd_sys_setcontext(struct abi_ctx *ctx)
 {
-	return -ENOSYS;
+	long ret = -ENOSYS;
+
+	if (abi_user32(ctx->regs))
+		ret = netbsd_sigreturn_frame(ctx, ctx->args[0]);
+	return ret == -EINVAL ? -ENOSYS : ret;
 }
 #else
+
 enum {
 	NR_RDI, NR_RSI, NR_RDX, NR_RCX, NR_R8, NR_R9, NR_R10, NR_R11, NR_R12,
 	NR_R13, NR_R14, NR_R15, NR_RBP, NR_RBX, NR_RAX, NR_GS, NR_FS, NR_ES,

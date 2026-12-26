@@ -54,6 +54,8 @@ int abi_bsd_decode(struct abi_ctx *ctx)
 #elif defined(ABI_ARCH_MIPS)
 	/* n64: v0 the number, a0-a7; 0 and 198 take it from a0 */
 	abi_decode_mips(ctx);
+	if (abi_user32(ctx->regs))
+		return abi_bsd_decode32(ctx);
 	if (ctx->nr == 0 || ctx->nr == 198) {
 		ctx->nr = ctx->args[0];
 		memmove(&ctx->args[0], &ctx->args[1], 7 * sizeof(long));
@@ -114,6 +116,12 @@ void abi_bsd_set_result(struct abi_ctx *ctx, long ret)
 		regs->regs[2] = ret;
 		regs->regs[7] = 0;
 	}
+	if (abi_user32(regs)) {
+		/* n32: 32-bit values sign-extended, a 64-bit one in v0 */
+		if (!(ctx->flags & BSD_F_RET64) || abi_is_error(ret))
+			regs->regs[2] = (s32)regs->regs[2];
+		regs->regs[3] = (s32)regs->regs[3];
+	}
 #else
 	if (abi_is_error(ret)) {
 		int err = abi_errno(ctx->pers, ret);
@@ -169,6 +177,8 @@ void abi_bsd_fork_child(struct abi_ctx *parent, struct pt_regs *child)
 		child->regs[25] = parent->priv[3];	/* t9: PIC entry */
 		child->regs[4] = parent->priv[4];
 		child->regs[3] = 0;
+		if (parent->flags & BSD_F_RA)
+			child->regs[31] = parent->priv[5];
 	}
 #else
 	child->ax = 0;

@@ -61,9 +61,20 @@ CCM64 ?= mips64el-linux-gnuabi64-gcc
 LDM64 ?= mips64el-linux-gnuabi64-ld
 CFLAGSM64 = -O1 -fno-stack-protector -fno-builtin -mabicalls -fpic -mno-shared
 OBM64 = $(ROOTS)/bsdmips64el/openbsd
-PROGSM64 = $(if $(wildcard $(OBM64)/usr/lib/libpthread.so.*),mips64el/pthreads-openbsd)
+NBM64 = $(ROOTS)/bsdmips64el/netbsd
+PROGSM64 = $(if $(wildcard $(OBM64)/usr/lib/libpthread.so.*),mips64el/pthreads-openbsd) \
+	$(if $(wildcard $(NBM64)/usr/lib/libpthread.so.1),mips64el/pthreads-netbsd mips64el/pshared-netbsd)
 
 mips64el: $(PROGSM64)
+
+# NetBSD's mips64el userland is N32
+mips64el/%-netbsd: %.c start-netbsd-n32.S
+	@mkdir -p mips64el
+	$(CCM64) -mabi=n32 $(subst -mno-shared,-mno-plt,$(CFLAGSM64)) -DOS_NETBSD -c $*.c -o $@.o
+	$(CCM64) -mabi=n32 -c start-netbsd-n32.S -o mips64el/start-netbsd.o
+	$(LDM64) -m elf32ltsmipn32 -o $@ -no-pie -e _start --dynamic-linker=/usr/libexec/ld.elf_so \
+	   --hash-style=sysv mips64el/start-netbsd.o $@.o \
+	   $(NBM64)/usr/lib/libpthread.so.1 $(NBM64)/usr/lib/libc.so.12
 
 mips64el/%-openbsd: %.c start-openbsd-mips64.S
 	@mkdir -p mips64el

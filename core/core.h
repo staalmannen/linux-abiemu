@@ -32,6 +32,15 @@ void abi_trap_setup(const struct abi_personality *p);
 int abi_tramp_init(void);
 void abi_tramp_exit(void);
 
+/* mips.c */
+#ifdef CONFIG_MIPS
+int abi_mips_entry_init(void);
+void abi_mips_entry_exit(void);
+#else
+static inline int abi_mips_entry_init(void) { return 0; }
+static inline void abi_mips_entry_exit(void) { }
+#endif
+
 /* exec.c */
 void abi_tp_exec(void *data, struct task_struct *p, pid_t old_pid,
 		 struct linux_binprm *bprm);

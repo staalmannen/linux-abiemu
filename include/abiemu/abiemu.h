@@ -312,7 +312,12 @@ int abi_elf_interp(struct linux_binprm *bprm, const struct elfhdr *eh,
 #define ABI_TRAMP_ENTRY		(ABI_TRAMP_ADDR + 0)
 #define ABI_TRAMP_RETURN	(ABI_TRAMP_ADDR + 8)
 #define ABI_TRAMP_CALL		(ABI_TRAMP_ADDR + 16)
-#define ABI_TRAMP_ADDR32	0x7ffe0000UL
+/*
+ * n32 and o32 tasks: the same code at +32.  Not just under 2 GB: their
+ * stack's top is 0x7fff8000 less at most 8 MB at random.  Here it is
+ * in the gap the kernel keeps between the stack and the mmap area.
+ */
+#define ABI_TRAMP_ADDR32	0x7e000000UL
 #define ABI_TRAMP_ENTRY32	(ABI_TRAMP_ADDR32 + 32)
 #define ABI_TRAMP_RETURN32	(ABI_TRAMP_ADDR32 + 40)
 #define ABI_TRAMP_CALL32	(ABI_TRAMP_ADDR32 + 48)
@@ -375,6 +380,28 @@ struct abi_linux_sigframe {
 	u32			rs_pad[2];
 	struct siginfo		info;
 	struct ucontext		uc;
+};
+
+/*
+ * ... and an n32 task's (struct rt_sigframe_n32): the same, with the
+ * compat siginfo (128 bytes) and a ucontext of 32-bit words around the
+ * same 64-bit sigcontext.
+ */
+struct abi_linux_ucontext_n32 {
+	u32			uc_flags;
+	s32			uc_link;
+	s32			ss_sp;
+	u32			ss_size;
+	s32			ss_flags;
+	struct sigcontext	uc_mcontext;	/* (8-aligned: at 24) */
+	u32			uc_sigmask[4];
+};
+
+struct abi_linux_sigframe_n32 {
+	u32			rs_ass[4];
+	u32			rs_pad[2];
+	s32			info[32];	/* compat siginfo */
+	struct abi_linux_ucontext_n32 uc;
 };
 #else
 /*

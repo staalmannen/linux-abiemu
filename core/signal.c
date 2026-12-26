@@ -70,6 +70,14 @@ static const u32 abi_tramp_code[] = {
 	0x0000000d,
 	0x0000000c,		/* +16: syscall	(personality's tramp_call) */
 	0x0000000d,
+	0x00000000, 0x00000000,
+	/* n32 and o32 tasks, at +32 of their page (ABI_TRAMP_ADDR32) */
+	0x0000000c,		/* +32 */
+	0x0000000d,
+	0x0000000c,		/* +40 */
+	0x0000000d,
+	0x0000000c,		/* +48 */
+	0x0000000d,
 };
 #else
 static const u8 abi_tramp_code[] = {
@@ -115,6 +123,14 @@ struct abi_ksigaction {
 };
 #endif
 
+#ifdef ABI_ARCH_MIPS
+/* ... and the n32/o32 one (compat_sigaction) */
+struct abi_ksigaction32 {
+	u32	flags;
+	u32	handler;
+	u32	mask[4];
+};
+#else
 /* ... and the i386 one */
 struct abi_ksigaction32 {
 	u32	handler;
@@ -122,6 +138,7 @@ struct abi_ksigaction32 {
 	u32	restorer;
 	u32	mask[2];
 };
+#endif
 
 static bool abi_is_entry(unsigned long h)
 {
@@ -209,7 +226,9 @@ long abi_sigaction(struct abi_ctx *ctx, int lsig,
 				.handler = ka.handler == ABI_TRAMP_ENTRY ?
 					   ABI_TRAMP_ENTRY32 : ka.handler,
 				.flags = ka.flags,
+#ifndef ABI_ARCH_MIPS
 				.restorer = ABI_TRAMP_RETURN32,
+#endif
 				.mask = { ka.mask, ka.mask >> 32 },
 			};
 

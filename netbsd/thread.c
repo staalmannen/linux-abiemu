@@ -60,7 +60,7 @@ static long lwp_create_post(struct abi_ctx *ctx, long ret)
 /* _lwp_create(const ucontext_t *uc, u_long flags, lwpid_t *new_lwp) */
 long netbsd_sys_lwp_create(struct abi_ctx *ctx)
 {
-	u64 gregs[NR_GREGS], tls = 0;
+	u64 gregs[NR_GREGS], tls __maybe_unused = 0;
 	u32 flags;
 	u8 __user *uc = (u8 __user *)ctx->args[0];
 
@@ -81,6 +81,29 @@ long netbsd_sys_lwp_create(struct abi_ctx *ctx)
 			return -EFAULT;
 		ctx->post = lwp_create_post;
 		return abi_bsd_clone_thread(ctx, g[15], g[0], g[13], tls32,
+					    ctx->args[2], 0, false);
+	}
+#endif
+#ifdef ABI_ARCH_MIPS
+	if (abi_user32(ctx->regs)) {
+		/*
+		 * N32 ucontext: r0-r31, mdlo, mdhi, cause, epc, sr as 64-bit
+		 * words at 40, the TLS base after 33 FP words; libc sets t9
+		 * to the start too, and ra to _lwp_exit.
+		 */
+		u64 g[37], tls64 = 0;
+
+		if (get_user(flags, (u32 __user *)uc) ||
+		    copy_from_user(g, uc + 40, sizeof(g)))
+			return -EFAULT;
+		if ((flags & NETBSD_UC_TLSBASE) &&
+		    get_user(tls64, (u64 __user *)(uc + 40 + 70 * 8)))
+			return -EFAULT;
+		ctx->flags |= BSD_F_RA;
+		ctx->priv[5] = (u32)g[31];
+		ctx->post = lwp_create_post;
+		return abi_bsd_clone_thread(ctx, (u32)g[35], (u32)g[4],
+					    (u32)g[29], (u32)tls64,
 					    ctx->args[2], 0, false);
 	}
 #endif
@@ -242,6 +265,24 @@ static long netbsd_getcontext32(struct abi_ctx *ctx)
 		g[16] = regs->pstate & ~ABI_PSR_C;
 		uc[96] = current->thread.uw.tp_value;
 		size = 400;
+	}
+#elif defined(ABI_ARCH_MIPS)
+	{
+		/* N32: 64-bit registers at 40, the TLS base at 600 */
+		u64 *g64 = (u64 *)&uc[10];
+		int i;
+
+		for (i = 1; i < 32; i++)
+			g64[i] = ctx->sv_x[i];
+		g64[2] = 0;			/* v0: returns 0 */
+		g64[7] = 0;			/* a3: no error */
+		g64[32] = regs->lo;
+		g64[33] = regs->hi;
+		g64[35] = regs->cp0_epc;
+		g64[36] = regs->cp0_status;
+		*(u64 *)&uc[150] = current_thread_info()->tp_value;
+		size = 608;
+		(void)g;
 	}
 #elif !defined(ABI_ARCH_X86_64)
 	return -ENOSYS;

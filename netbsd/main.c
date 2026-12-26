@@ -156,6 +156,13 @@ static void netbsd_exec_setup(struct pt_regs *regs)
 		regs->bx = page;
 		regs->cx = 0;
 		regs->dx = 0;
+#elif defined(ABI_ARCH_MIPS)
+		/* n32: as for n64 below */
+		regs->regs[4] = sp;
+		regs->regs[5] = 0;
+		regs->regs[6] = 0;
+		regs->regs[7] = page;
+		regs->regs[25] = regs->cp0_epc;
 #else
 		regs->regs[0] = page;	/* arm: as NetBSD's setregs() */
 #endif

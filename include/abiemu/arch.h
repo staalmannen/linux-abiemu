@@ -137,9 +137,15 @@ static inline unsigned long abi_regs_arg0(struct pt_regs *r)	{ return r->regs[0]
  * foreign number ends up in the n64 path, whose sys_enter tracepoint
  * comes before its range check.  The number is in v0 ($2) and in
  * thread_info->syscall, which decides whether the call is skipped.
- * 32-bit (o32/n32) tasks are not supported yet.
+ *
+ * A 32-bit (n32 or o32) task's native calls must reach the n32 or o32
+ * tables, which the n64 path cannot: the core skips the foreign call
+ * and has the task issue the native one from its syscall instruction
+ * (see "re-issue" in core/syscall.c).
  */
-#define abi_arch_user32(r)	false
+#define abi_arch_user32(r)	test_thread_flag(TIF_32BIT_ADDR)
+/* (o32 tasks have 32-bit registers too; n32 ones 64-bit registers) */
+static inline bool abi_mips_o32(void)	{ return test_thread_flag(TIF_32BIT_REGS); }
 
 static inline unsigned int abi_sc_insn_len(struct pt_regs *r)	{ return ABI_SC_INSN_LEN; }
 static inline unsigned long abi_regs_nr(struct pt_regs *r)	{ return r->regs[2]; }
@@ -176,11 +182,21 @@ static inline unsigned long abi_regs_arg0(struct pt_regs *r)	{ return r->regs[4]
 /*
  * All 32 registers as they were at the syscall, indexed by number;
  * sv_res: v0, v1 and a3 as a call emulated at sys_enter left them,
- * put back at sys_exit (sv_fix set).
+ * put back at sys_exit (sv_fix set).  sv_re*: a native call of a 32-bit
+ * task, which it issues itself (sv_reissue: ABI_RE_*): the number, the
+ * arguments, the syscall instruction and the blocked mask meanwhile.
  */
 #define ABI_ARCH_SAVED_REGS \
 	unsigned long sv_nr, sv_x[32], sv_res[3]; \
-	bool sv_fix;
+	bool sv_fix; \
+	u8 sv_reissue; \
+	long sv_rnr; \
+	unsigned long sv_ra[6], sv_rpc; \
+	sigset_t sv_rmask;
+
+#define ABI_RE_PENDING		1	/* skipped; issue it at sys_exit */
+#define ABI_RE_ISSUED		2	/* back in user space to issue it */
+#define ABI_RE_RUNNING		3	/* passed sys_enter */
 
 /* the one call n64 has only in a newer form (core/legacy.c) */
 #include <asm/unistd.h>

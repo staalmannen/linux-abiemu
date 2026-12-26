@@ -369,6 +369,7 @@ long bsd_sys_shutdown(struct abi_ctx *ctx);
 /* an i386 call whose 64-bit result goes in %eax:%edx */
 #define BSD_F_RET64	(ABI_F_PERS << 2)
 #define BSD_F_GS	(ABI_F_PERS << 3)	/* 32-bit thread: %gs in priv[5] */
+#define BSD_F_RA	(ABI_F_PERS << 4)	/* mips thread: ra in priv[5] */
 long abi_bsd_clone_thread(struct abi_ctx *ctx, unsigned long ip,
 			  unsigned long arg, unsigned long sp,
 			  unsigned long tls, unsigned long ptid,

@@ -226,11 +226,116 @@ static void abi_restore_regs(struct abi_ctx *ctx, struct pt_regs *regs)
 			regs->regs[i] = ctx->sv_x[i];
 }
 
+/* n64 call index -> n32 and o32 index + 1 (0: none), see nrmips.h */
+static const struct { short n32, o32; } abi_nrmips_tab[] = {
+#define NRM(a, b, c)	[a] = { (b) + 1, (c) + 1 },
+#include "nrmips.h"
+#undef NRM
+};
+
+/* the n32 or o32 number (for this task) of n64 call @nr, or -1 */
 int abi_nr32(int nr)
 {
-	return -1;
+	bool o32 = abi_mips_o32();
+	unsigned int i = nr - __NR_64_Linux;
+	int n;
+
+	if (nr >= ABI_NR_COMPAT && nr < ABI_NR_LEGACY) {
+		/* the calls added since 5.1 have one number everywhere */
+		n = nr - ABI_NR_COMPAT;
+		if (n < 403)
+			return -1;
+		return (o32 ? __NR_O32_Linux : __NR_N32_Linux) + n;
+	}
+	if (i >= ARRAY_SIZE(abi_nrmips_tab))
+		return -1;
+	n = o32 ? abi_nrmips_tab[i].o32 : abi_nrmips_tab[i].n32;
+	return n ? (o32 ? __NR_O32_Linux : __NR_N32_Linux) + n - 1 : -1;
 }
 EXPORT_SYMBOL_GPL(abi_nr32);
+
+/* i386 _llseek on n32 (which has none): lseek, the result to memory */
+static long abi_llseek32_post(struct abi_ctx *ctx, long ret)
+{
+	if (ret < 0)
+		return ret;
+	if (put_user((s64)ret, (s64 __user *)ctx->lpriv))
+		return -EFAULT;
+	return 0;
+}
+
+/*
+ * A native call of a 32-bit task.  The n64 path the foreign call came
+ * by cannot run an n32 or o32 call: it is skipped, and at its sys_exit
+ * the registers are set for the native call and the pc backed up onto
+ * the syscall instruction, which issues it when the task returns to
+ * user space (signals blocked meanwhile, so that no handler runs in
+ * between).  Its sys_enter lets it through; its sys_exit finishes the
+ * foreign call as for any native one.
+ */
+static long abi_native32(struct abi_ctx *ctx, int nr, unsigned long *a)
+{
+	bool o32 = abi_mips_o32();
+	int n32 = -1, i;
+
+	if (nr >= ABI_NR_COMPAT && nr < ABI_NR_LEGACY) {
+		/* i386 calls of the 32-bit handlers */
+		switch (nr - ABI_NR_COMPAT) {
+		case 140:	/* _llseek(fd, hi, lo, &result, whence) */
+			if (o32)
+				break;
+			ctx->lpriv = a[3];
+			ctx->lpost = abi_llseek32_post;
+			a[1] = a[1] << 32 | (u32)a[2];
+			a[2] = a[4];
+			nr = __NR_lseek;
+			break;
+		case 142:	/* _newselect */
+			n32 = o32 ? __NR_O32_Linux + 142 : __NR_N32_Linux + 22;
+			break;
+		case 180:	/* pread64(fd, buf, count, lo, hi) */
+		case 181:
+			if (o32)
+				break;
+			a[3] = (u32)a[3] | a[4] << 32;
+			nr = nr == ABI_NR_COMPAT + 180 ? __NR_pread64 :
+							 __NR_pwrite64;
+			break;
+		}
+	}
+	if (n32 < 0)
+		n32 = abi_nr32(nr);
+	/* o32: 64-bit arguments in pairs, the fifth on: not done yet */
+	if (n32 < 0 || o32)
+		return -ENOSYS;
+	/* (flags, sp, ptid, ctid, tls) as on x86-64; mips has tls first */
+	if (nr == __NR_clone)
+		swap(a[3], a[4]);
+	ctx->sv_rnr = n32;
+	for (i = 0; i < 6; i++)
+		ctx->sv_ra[i] = a[i];
+	ctx->sv_reissue = ABI_RE_PENDING;
+	abi_regs_skip(ctx->regs);
+	ctx->state = ABI_ST_NATIVE;
+	return 0;
+}
+
+/* the foreign call is skipped: set up the native one, see above */
+static void abi_reissue(struct abi_ctx *ctx, struct pt_regs *regs)
+{
+	sigset_t all;
+	int i;
+
+	regs->regs[2] = ctx->sv_rnr;
+	for (i = 0; i < 6; i++)
+		regs->regs[4 + i] = ctx->sv_ra[i];
+	regs->regs[0] = 0;
+	ctx->sv_rpc = regs->cp0_epc - ABI_SC_INSN_LEN;
+	regs->cp0_epc = ctx->sv_rpc;
+	sigfillset(&all);
+	sigprocmask(SIG_SETMASK, &all, &ctx->sv_rmask);
+	ctx->sv_reissue = ABI_RE_ISSUED;
+}
 
 long abi_native(struct abi_ctx *ctx, int nr, unsigned long a0,
 		unsigned long a1, unsigned long a2, unsigned long a3,
@@ -246,6 +351,8 @@ long abi_native(struct abi_ctx *ctx, int nr, unsigned long a0,
 		if (ret)
 			return ret;
 	}
+	if (abi_user32(regs))
+		return abi_native32(ctx, nr, a);
 	/* (flags, sp, ptid, ctid, tls) as on x86-64; mips has tls first */
 	if (nr == __NR_clone)
 		swap(a[3], a[4]);
@@ -479,6 +586,21 @@ void abi_sys_enter(void *data, struct pt_regs *regs, long id)
 		return;
 
 	ctx = &t->ctx;
+#ifdef ABI_ARCH_MIPS
+	if (unlikely(ctx->sv_reissue == ABI_RE_ISSUED)) {
+		/* a 32-bit task's native call, see abi_native32() */
+		ctx->sv_reissue = 0;
+		sigprocmask(SIG_SETMASK, &ctx->sv_rmask, NULL);
+		if (id == ctx->sv_rnr &&
+		    regs->cp0_epc - ABI_SC_INSN_LEN == ctx->sv_rpc) {
+			ctx->sv_reissue = ABI_RE_RUNNING;
+			ctx->regs = regs;
+			return;
+		}
+		ctx->state = ABI_ST_IDLE;
+	}
+	ctx->sv_reissue = 0;
+#endif
 	ctx->regs = regs;
 	ctx->pers = p;
 	ctx->ent = NULL;
@@ -622,6 +744,12 @@ void abi_sys_exit(void *data, struct pt_regs *regs, long ret)
 		regs->regs[0] = 0;
 		return;
 	}
+	if (ctx->sv_reissue == ABI_RE_PENDING) {
+		abi_reissue(ctx, regs);
+		return;
+	}
+	if (ctx->sv_reissue == ABI_RE_RUNNING)
+		ctx->sv_reissue = 0;
 #endif
 
 	if (t->exec_mm) {
