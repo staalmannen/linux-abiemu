@@ -10,7 +10,7 @@
 #ifdef CONFIG_X86_64
 #include <asm/trapnr.h>
 #include <asm/trap_pf.h>
-#else
+#elif defined(CONFIG_ARM64)
 #include <asm/esr.h>
 #endif
 #include <linux/kernel.h>
@@ -163,6 +163,23 @@ static const char *p9_trap_name(int lsig, char *buf, unsigned long addr,
 		return buf;
 	case SIGILL:
 		what = "unknown";	/* an undefined instruction */
+		break;
+	}
+#elif defined(ABI_ARCH_MIPS)
+	/* 9front's mips trap.c: faults by address; do_page_fault() keeps
+	 * whether it was a write in error_code */
+	switch (lsig) {
+	case SIGSEGV:
+	case SIGBUS:
+		snprintf(buf, P9_ERRMAX, "sys: trap: fault %s addr=%#lx pc=%#lx",
+			 current->thread.error_code ? "write" : "read",
+			 addr, pc);
+		return buf;
+	case SIGFPE:
+		snprintf(buf, P9_ERRMAX, "sys: fp: trap pc=%#lx", pc);
+		return buf;
+	case SIGILL:
+		what = "reserved instruction";
 		break;
 	}
 #else
@@ -439,8 +456,127 @@ static long p9_noted_arm(struct abi_ctx *ctx, struct p9_task *t,
 }
 #endif
 
-int p9_sig_deliver(struct abi_ctx *ctx, int lsig, unsigned long handler,
-		   unsigned long lframe)
+#ifdef ABI_ARCH_MIPS
+/*
+ * A spim program's notes (an o32 task): its Ureg (/spim/include/ureg.h)
+ * from the Linux o32 frame { u32 ass[4], pad[2]; compat siginfo (128);
+ * ucontext32 }, whose sigcontext32 is at +24 in the ucontext.  The
+ * handler gets R1 = the Ureg, and (0, Ureg *, note) on the stack, as
+ * 9front's mips notify() does.
+ */
+#define MIPS_SI		24		/* the siginfo in the rt frame */
+#define MIPS_SC		(MIPS_SI + 128 + 24)	/* the sigcontext32 */
+
+static int p9_sig_deliver_mips(struct abi_ctx *ctx, int lsig,
+			       unsigned long handler, unsigned long lframe)
+{
+	struct p9_task *t = p9_task();
+	struct pt_regs *regs = ctx->regs;
+	struct sigcontext32 sc;
+	struct p9_ureg u = { 0 };
+	char note[P9_ERRMAX], buf[P9_ERRMAX];
+	u32 args[3], addr = 0;
+	unsigned long sp, nureg, msg;
+	int i;
+
+	if (!t)
+		return -ENOMEM;
+	if (copy_from_user(&sc, (void __user *)(lframe + MIPS_SC), sizeof(sc)))
+		return -EFAULT;
+	get_user(addr, (u32 __user *)(lframe + MIPS_SI + 12));	/* si_addr */
+	u.status = regs->cp0_status;
+	u.pc = sc.sc_pc;
+	u.sp = sc.sc_regs[29];
+	u.badvaddr = addr;
+	u.hi = sc.sc_mdhi;
+	u.lo = sc.sc_mdlo;
+	u.r31 = sc.sc_regs[31];
+	u.r30 = sc.sc_regs[30];
+	for (i = 1; i <= 28; i++)
+		P9_UREG_R(&u, i) = sc.sc_regs[i];
+	strscpy(note, p9_note_name(lsig, buf, addr, u.pc), sizeof(note));
+
+	sp = (lframe - 256 - sizeof(u)) & ~7UL;
+	nureg = sp;
+	sp -= 4 + P9_ERRMAX;
+	msg = sp;
+	sp -= 3 * 4;
+	args[0] = 0;
+	args[1] = nureg;
+	args[2] = msg;
+	if (copy_to_user((void __user *)nureg, &u, sizeof(u)) ||
+	    copy_to_user((void __user *)msg, note, P9_ERRMAX) ||
+	    copy_to_user((void __user *)sp, args, sizeof(args)) ||
+	    put_user((u32)lframe, (u32 __user *)(nureg + sizeof(u))) ||
+	    put_user((u32)t->note_ureg, (u32 __user *)(nureg - 4)))
+		return -EFAULT;
+	t->note_ureg = nureg;
+	t->notified = true;
+	regs->regs[1] = nureg;
+	regs->regs[29] = sp;
+	regs->regs[31] = 0;
+	regs->cp0_epc = handler;
+	return 0;
+}
+
+static long p9_noted_mips(struct abi_ctx *ctx, struct p9_task *t,
+			  unsigned long arg)
+{
+	struct sigcontext32 sc;
+	struct p9_ureg u;
+	char note[P9_ERRMAX];
+	u32 lframe, prev, args[2];
+	unsigned long nureg = t->note_ureg;
+	int i;
+
+	if (!nureg || copy_from_user(&u, (void __user *)nureg, sizeof(u)) ||
+	    get_user(lframe, (u32 __user *)(nureg + sizeof(u))) ||
+	    get_user(prev, (u32 __user *)(nureg - 4)) ||
+	    copy_from_user(&sc, (void __user *)(unsigned long)lframe + MIPS_SC,
+			   sizeof(sc))) {
+		p9_exitmsg_put("Suicide");
+		return abi_native1(ctx, __NR_exit_group, 1);
+	}
+	if (arg != P9_NCONT && arg != P9_NSAVE && arg != P9_NRSTR) {
+		if (strncpy_from_user(note, (char __user *)(nureg - 4 -
+							    P9_ERRMAX),
+				      sizeof(note)) < 0)
+			strscpy(note, "note", sizeof(note));
+		note[P9_ERRMAX - 1] = 0;
+		p9_exitmsg_put(note);
+		return abi_native1(ctx, __NR_exit_group, 1);
+	}
+	/* (registers are sign-extended words in an o32 task) */
+	for (i = 1; i <= 28; i++)
+		sc.sc_regs[i] = (s32)P9_UREG_R(&u, i);
+	sc.sc_regs[29] = (s32)u.sp;
+	sc.sc_regs[30] = (s32)u.r30;
+	sc.sc_regs[31] = (s32)u.r31;
+	sc.sc_pc = (s32)u.pc;
+	sc.sc_mdhi = (s32)u.hi;
+	sc.sc_mdlo = (s32)u.lo;
+	if (arg == P9_NSAVE) {
+		sc.sc_regs[29] = (s32)(nureg - 4 * 4 - P9_ERRMAX);
+		sc.sc_regs[1] = (s32)nureg;
+		args[0] = 0;
+		args[1] = nureg;
+		if (copy_to_user((void __user *)(unsigned long)(u32)sc.sc_regs[29],
+				 args, sizeof(args)))
+			return -EFAULT;
+	} else {
+		t->note_ureg = prev;
+	}
+	if (copy_to_user((void __user *)(unsigned long)lframe + MIPS_SC, &sc,
+			 sizeof(sc)))
+		return -EFAULT;
+	t->notified = false;
+	return abi_sigreturn(ctx, lframe);
+}
+#endif
+
+#ifndef P9_NO64
+static int p9_sig_deliver64(struct abi_ctx *ctx, int lsig,
+			    unsigned long handler, unsigned long lframe)
 {
 	struct p9_task *t = p9_task();
 	struct pt_regs *regs = ctx->regs;
@@ -450,19 +586,7 @@ int p9_sig_deliver(struct abi_ctx *ctx, int lsig, unsigned long handler,
 	unsigned long sp, nureg, msg, args[3];
 	struct sigcontext *sc;
 	int err = -EFAULT;
-	long ret;
 
-	/* a breakpoint: for the debugger, or with no handler the default */
-	if (lsig == SIGTRAP && !abi_user32(regs) &&
-	    p9_dbg_trap(ctx, handler, lframe, &ret))
-		return ret;
-#ifdef ABI_ARCH_X86_64
-	if (abi_user32(regs))
-		return p9_sig_deliver386(ctx, lsig, handler, lframe);
-#elif defined(CONFIG_COMPAT)
-	if (abi_user32(regs))
-		return p9_sig_deliver_arm(ctx, lsig, handler, lframe);
-#endif
 	if (!t)
 		return -ENOMEM;
 	lf = kmalloc(sizeof(*lf), GFP_KERNEL);
@@ -522,6 +646,30 @@ int p9_sig_deliver(struct abi_ctx *ctx, int lsig, unsigned long handler,
 out:
 	kfree(lf);
 	return err;
+}
+#endif
+
+int p9_sig_deliver(struct abi_ctx *ctx, int lsig, unsigned long handler,
+		   unsigned long lframe)
+{
+	long ret;
+
+	/* a breakpoint: for the debugger, or with no handler the default */
+	if (lsig == SIGTRAP && !abi_user32(ctx->regs) &&
+	    p9_dbg_trap(ctx, handler, lframe, &ret))
+		return ret;
+#ifdef ABI_ARCH_X86_64
+	if (abi_user32(ctx->regs))
+		return p9_sig_deliver386(ctx, lsig, handler, lframe);
+#elif defined(ABI_ARCH_MIPS)
+	return p9_sig_deliver_mips(ctx, lsig, handler, lframe);
+#elif defined(CONFIG_COMPAT)
+	if (abi_user32(ctx->regs))
+		return p9_sig_deliver_arm(ctx, lsig, handler, lframe);
+#endif
+#ifndef P9_NO64
+	return p9_sig_deliver64(ctx, lsig, handler, lframe);
+#endif
 }
 
 
@@ -585,9 +733,10 @@ static long p9_noted386(struct abi_ctx *ctx, struct p9_task *t,
 }
 #endif
 
-long p9_sys_noted(struct abi_ctx *ctx)
+#ifndef P9_NO64
+static long p9_noted64(struct abi_ctx *ctx, struct p9_task *t,
+		       unsigned long arg)
 {
-	struct p9_task *t = p9_task();
 	struct ucontext __user *luc;
 #ifdef ABI_ARCH_ARM64
 	struct {			/* struct sigcontext up to __reserved */
@@ -598,18 +747,9 @@ long p9_sys_noted(struct abi_ctx *ctx)
 #endif
 	struct p9_ureg u;
 	char note[P9_ERRMAX];
-	unsigned long lframe, nureg, prev, arg = (u32)ctx->args[0];
+	unsigned long lframe, nureg, prev;
 	unsigned long args[2];
 
-	if (!t || (!t->notified && arg != P9_NRSTR))
-		return p9_error(ctx, "bad arg in system call");
-#ifdef ABI_ARCH_X86_64
-	if (abi_user32(ctx->regs))
-		return p9_noted386(ctx, t, arg);
-#elif defined(CONFIG_COMPAT)
-	if (abi_user32(ctx->regs))
-		return p9_noted_arm(ctx, t, arg);
-#endif
 	nureg = t->note_ureg;
 	if (!nureg || copy_from_user(&u, (void __user *)nureg, sizeof(u)) ||
 	    get_user(lframe, (unsigned long __user *)(nureg + sizeof(u))) ||
@@ -664,4 +804,26 @@ long p9_sys_noted(struct abi_ctx *ctx)
 		return -EFAULT;
 	t->notified = false;
 	return abi_sigreturn(ctx, lframe);
+}
+#endif
+
+long p9_sys_noted(struct abi_ctx *ctx)
+{
+	struct p9_task *t = p9_task();
+	unsigned long arg = (u32)ctx->args[0];
+
+	if (!t || (!t->notified && arg != P9_NRSTR))
+		return p9_error(ctx, "bad arg in system call");
+#ifdef ABI_ARCH_X86_64
+	if (abi_user32(ctx->regs))
+		return p9_noted386(ctx, t, arg);
+#elif defined(ABI_ARCH_MIPS)
+	return p9_noted_mips(ctx, t, arg);
+#elif defined(CONFIG_COMPAT)
+	if (abi_user32(ctx->regs))
+		return p9_noted_arm(ctx, t, arg);
+#endif
+#ifndef P9_NO64
+	return p9_noted64(ctx, t, arg);
+#endif
 }

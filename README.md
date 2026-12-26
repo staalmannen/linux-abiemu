@@ -346,8 +346,9 @@ the NetBSD evbmips (N32) and OpenBSD loongson roots
 package that QEMU's Malta boots, so build one: `malta_defconfig` with
 `64BIT`, `CPU_MIPS64_R2`, `CPU_LITTLE_ENDIAN`, `MIPS32_O32`,
 `MIPS32_N32`, `MODULES` and `FTRACE_SYSCALLS`, made with
-`gcc-mips64el-linux-gnuabi64`; the modules are built against that tree,
-and busybox statically with the same compiler:
+`gcc-mips64el-linux-gnuabi64` (`KPROBES` too, for the Plan 9 module);
+the modules are built against that tree, and busybox statically with
+the same compiler:
 
 ```
 scripts/cross-build.sh build-mips /path/to/linux mips mips64el-linux-gnuabi64-
@@ -551,8 +552,18 @@ Working (tested):
   pointers, 64-bit registers), as 32-bit tasks on the same kernel:
   their native calls issued again as n32 ones, the N32 signal frame
   and `ucontext`, `_lwp_create` threads and TLS. The shared workload,
-  pthreads and process-shared objects pass. Not done yet: Plan 9 mips
-  (o32) programs.
+  pthreads and process-shared objects pass.
+* Plan 9 spim programs (little-endian 32-bit mips, `0c`/`0l`) on the
+  same kernel, as o32 tasks: their a.out (`P_MAGIC`, text at 16 KB,
+  so `vm.mmap_min_addr` must be at most 16384), `syscall` with the
+  number in `R1` and 4-byte arguments on the stack, the 386 Tos,
+  notes with the mips `Ureg`, and `/proc` registers for acid. Tested
+  as for arm: rc, cat, ls, wc and `vc`/`vl` built by 9front's
+  compilers, the spim compiler making the same object and binary as
+  the amd64 one (`make run-mips64el`). The modules find two kernel
+  symbols through kallsyms, which needs `KPROBES`. 9front's own spim
+  libc takes the big-endian `strcpy` and `memmove` from `mips/`; the
+  test build puts in the portable C ones.
 * OpenBSD's dynamic linker: `mquery` to find room for a library, maps
   with `__MAP_NOREPLACE`, the executable's base in `AT_BASE` for a
   static PIE, and binaries marked `ELFOSABI_OPENBSD`.
@@ -632,12 +643,11 @@ architectures, in this order:
    host).
 4. **mips64**: OpenBSD loongson (n64, little-endian) and NetBSD
    evbmips (N32, as 32-bit tasks) done, on a 64-bit Malta kernel;
-   NetBSD and OpenBSD build without FreeBSD (no mips port since 14),
-   Plan 9 and illumos. Still to do: **mips** o32 tasks for Plan 9
-   (9front has `vc`/`vl` for big-endian and `0c`/`0l` for
-   little-endian 32-bit mips, and no mips64 compiler), whose native
-   calls take 64-bit arguments in register pairs and arguments 5-8 on
-   the stack; then big-endian (OpenBSD octeon).
+   NetBSD and OpenBSD build without FreeBSD (no mips port since 14)
+   and illumos. **mips**: Plan 9 spim programs (`0c`/`0l`) done, as
+   o32 tasks (9front has no mips64 compiler). Still to do: big-endian
+   (OpenBSD octeon, Plan 9's `vc`/`vl` programs), and mips kernels
+   themselves (a 32-bit host).
 5. **sparc64**: illumos/OpenSolaris and, for older programs, Solaris
    itself, whose system calls and ELF files are close to illumos' (and
    the 32-bit sparc programs of the same systems; Linux had a Solaris

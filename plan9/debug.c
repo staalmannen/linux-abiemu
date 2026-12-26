@@ -39,7 +39,7 @@
 #include <linux/regset.h>
 #ifdef CONFIG_X86_64
 #include <asm/processor-flags.h>
-#else
+#elif defined(CONFIG_ARM64)
 #include <asm/esr.h>
 #endif
 
@@ -293,6 +293,10 @@ int p9_dbg_may_access(struct task_struct *t)
 #ifdef ABI_ARCH_ARM64
 #define TYPE_BPT	((u64)ESR_ELx_EC_BRK64 << ESR_ELx_EC_SHIFT)
 #define TYPE_SYSCALL	((u64)ESR_ELx_EC_SVC64 << ESR_ELx_EC_SHIFT)
+#elif defined(ABI_ARCH_MIPS)
+/* mips: the Cause register, whose exception code says Bp or Sys */
+#define TYPE_BPT	(EXCCODE_BP << CAUSEB_EXCCODE)
+#define TYPE_SYSCALL	(EXCCODE_SYS << CAUSEB_EXCCODE)
 #else
 #define TYPE_BPT	3
 #define TYPE_SYSCALL	64
@@ -326,6 +330,42 @@ static void ureg_to_regs(struct p9_ureg *u, struct pt_regs *r)
 	r->pc = u->pc;
 	r->pstate = (r->pstate & ~P9_PSR_USER) | (u->psr & P9_PSR_USER);
 }
+#define UREG_TYPE(u)	((u).type)
+#elif defined(ABI_ARCH_MIPS)
+static void regs_to_ureg(struct pt_regs *r, struct p9_ureg *u)
+{
+	int i;
+
+	memset(u, 0, sizeof(*u));
+	u->status = r->cp0_status;
+	u->pc = r->cp0_epc;
+	u->sp = r->regs[29];
+	u->cause = r->cp0_cause;
+	u->badvaddr = r->cp0_badvaddr;
+	u->hi = r->hi;
+	u->lo = r->lo;
+	u->r31 = r->regs[31];
+	u->r30 = r->regs[30];
+	for (i = 1; i <= 28; i++)
+		P9_UREG_R(u, i) = r->regs[i];
+}
+
+/* (the registers of an o32 task hold sign-extended words) */
+static void ureg_to_regs(struct p9_ureg *u, struct pt_regs *r)
+{
+	int i;
+
+	for (i = 1; i <= 28; i++)
+		if (i != 26 && i != 27)		/* k0, k1 */
+			r->regs[i] = (s32)P9_UREG_R(u, i);
+	r->regs[29] = (s32)u->sp;
+	r->regs[30] = (s32)u->r30;
+	r->regs[31] = (s32)u->r31;
+	r->cp0_epc = (s32)u->pc;
+	r->hi = (s32)u->hi;
+	r->lo = (s32)u->lo;
+}
+#define UREG_TYPE(u)	((u).cause)
 #else
 static void regs_to_ureg(struct pt_regs *r, struct p9_ureg *u)
 {
@@ -351,6 +391,7 @@ static void ureg_to_regs(struct p9_ureg *u, struct pt_regs *r)
 	r->ip = u->pc; r->sp = u->sp;
 	r->flags = (r->flags & ~USER_FLAGS) | (u->flags & USER_FLAGS);
 }
+#define UREG_TYPE(u)	((u).type)
 #endif
 
 static ssize_t mem_rw(struct task_struct *t, char __user *ubuf, size_t n,
@@ -400,7 +441,7 @@ static ssize_t regs_rw(struct task_struct *t, char __user *ubuf, size_t n,
 		return -EBUSY;
 	}
 	regs_to_ureg(r, &u);
-	u.type = stop_type(t);
+	UREG_TYPE(u) = stop_type(t);
 	if (write) {
 		if (copy_from_user((char *)&u + *pos, ubuf, n))
 			return -EFAULT;
@@ -442,10 +483,38 @@ static void fp_swap(char *buf)
 	w[0] = w[1];
 	w[1] = x;
 }
+#define fp_in	fp_swap
+#define fp_out	fp_swap
+#elif defined(ABI_ARCH_MIPS)
+/*
+ * spim's FPsave is f0-f31 and the status as 32-bit words; Linux's
+ * NT_PRFPREG of an o32 (FR=0) task 32 doublewords, of which the even
+ * ones hold the pairs (f0 in the low word of the first), then FCSR.
+ */
+#define FPSAVE	(33 * 4)
+#define LFPSAVE	(33 * 8)
+static void fp_in(char *buf)
+{
+	int k;
+
+	for (k = 0; k < 16; k++)
+		memmove(buf + 8 * k, buf + 16 * k, 8);
+	((u32 *)buf)[32] = ((u32 *)buf)[64];
+}
+
+static void fp_out(char *buf)
+{
+	int k;
+
+	((u32 *)buf)[64] = ((u32 *)buf)[32];
+	for (k = 15; k >= 0; k--)
+		memmove(buf + 16 * k, buf + 8 * k, 8);
+}
 #else
 #define FPSAVE	512	/* sizeof(struct fxregs_state), Plan 9's FPsave */
 #define LFPSAVE	FPSAVE
-static void fp_swap(char *buf) { }
+static void fp_in(char *buf) { }
+static void fp_out(char *buf) { }
 #endif
 
 static const struct user_regset *fp_regset(struct task_struct *t)
@@ -482,7 +551,7 @@ static ssize_t fpregs_rw(struct task_struct *t, char __user *ubuf, size_t n,
 	err = regset_get(t, rs, LFPSAVE, kbuf);
 	if (err >= 0) {
 		err = 0;
-		fp_swap(kbuf);
+		fp_in(kbuf);
 		if (!write) {
 			if (copy_to_user(ubuf, kbuf + *pos, n))
 				err = -EFAULT;
@@ -490,7 +559,7 @@ static ssize_t fpregs_rw(struct task_struct *t, char __user *ubuf, size_t n,
 			err = -EFAULT;
 		} else if (rs->set) {
 			/* only whole writes are taken */
-			fp_swap(kbuf);
+			fp_out(kbuf);
 			err = rs->set(t, rs, 0, LFPSAVE, kbuf, NULL);
 		} else {
 			err = -EPERM;

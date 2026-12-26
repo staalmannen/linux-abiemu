@@ -53,7 +53,7 @@ struct p9_unshare {
 static LIST_HEAD(p9_unshares);
 static DEFINE_SPINLOCK(p9_unshare_lock);
 
-static long (*p9_mremap)(const struct pt_regs *);
+static void *p9_mremap;
 
 /* drop regions no process maps any more */
 static void p9_mem_gc(void)
@@ -309,7 +309,7 @@ void p9_mem_fork_return(void)
 		p9_ksys_args(&r, addr, len, len,
 			     MREMAP_MAYMOVE | MREMAP_FIXED, base);
 		/* nothing may be mapped above the heap, or brk could not grow */
-		if (vm_munmap(base, m->size) || p9_mremap(&r) != base)
+		if (vm_munmap(base, m->size) || p9_ksys_call(p9_mremap, &r) != base)
 			err = -ENOMEM;
 	}
 	if (err) {

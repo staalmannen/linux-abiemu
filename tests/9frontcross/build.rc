@@ -1,12 +1,19 @@
 #!/bin/rc
 # Runs in the 9front386 root on amd64: build libraries, commands and the
-# compiler itself for $objtype (arm64 or arm, from env.rc) with 9front's
+# compiler itself for $objtype (arm64, arm or spim, from env.rc) with 9front's
 # own compilers (cross-compiling), and a test program; guest-build.sh
 # takes them out for the arm64 guest (guest.sh), which runs them.
 # Lines starting "not ok" are checked.
 . /usr/glenda/env.rc
 fn step { if(! eval $*) echo not ok $1 }
 cd /sys/src/libc && step mk install >/dev/null >[2=1]
+# 9front's spim libc takes strcpy.s and memmove.s from ../mips, whose
+# word-at-a-time paths are big-endian: use port's C ones instead
+if(~ $objtype spim){
+	cd /sys/src/libc/port && $O^c strcpy.c memmove.c >/dev/null &&
+		ar u /$objtype/lib/libc.a strcpy.$O memmove.$O || echo not ok libc fix
+	rm -f strcpy.$O memmove.$O
+}
 cd /sys/src/libbio && step mk install >/dev/null >[2=1]
 cd /sys/src/cmd/rc && step mk install >/dev/null >[2=1]
 cd /sys/src/cmd
@@ -16,9 +23,9 @@ for(c in cat echo ls wc){
 }
 # the compiler as a program of that architecture
 cd /sys/src/cmd/cc && step mk install >/dev/null >[2=1]
-cd /sys/src/cmd/$O^c && mk $O.out >/dev/null >[2=1] && cp $O.out /$objtype/bin/$O^c
-cd /sys/src/cmd/$O^l && mk $O.out >/dev/null >[2=1] && cp $O.out /$objtype/bin/$O^l
-if(test -x /$objtype/bin/$O^c && test -x /$objtype/bin/$O^l) echo ok build $O^c $O^l
+cd /sys/src/cmd/$C^c && mk $O.out >/dev/null >[2=1] && cp $O.out /$objtype/bin/$C^c
+cd /sys/src/cmd/$C^l && mk $O.out >/dev/null >[2=1] && cp $O.out /$objtype/bin/$C^l
+if(test -x /$objtype/bin/$C^c && test -x /$objtype/bin/$C^l) echo ok build $O^c $O^l
 if not echo not ok build $O^c $O^l
 # the test program, and what the compiler must make of it (in o/,
 # where run.rc builds it: the object has the file's path)

@@ -760,14 +760,14 @@ arm64 in how a call reaches the tracepoint and how a skipped one ends:
   tracepoint. The core keeps `v0`, `v1` and `a3` as the personality left
   them (`sv_res`) and puts them back at `sys_exit`, which the skipped
   call still passes.
-* The entry code saves only part of the registers: `t0`-`t3` (`$12`-`$15`),
-  `a6`/`a7` and `t8` are not in the frame, and a traced call's exit
+* The entry code saves only part of the registers: `at` (`$1`),
+  `t0`-`t3` (`$12`-`$15`), `a6`/`a7` and `t8` are not in the frame, and a traced call's exit
   reloads them from there. Linux programs treat the temporaries as
   clobbered by a system call; the BSD kernels preserve them, and
   NetBSD's N32 stubs keep the caller's `gp` in `t3` across the
   `syscall` instruction. So `core/mips.c` puts a few instructions in
   front of `handle_sys` in the exception handler table that store
-  those seven registers in the frame first. The table and `kernelsp[]`
+  those eight registers in the frame first. The table and `kernelsp[]`
   are not exported: their addresses are read from the general
   exception vector at `ebase + 0x180` and from `handle_sys`' own first
   instructions, which the stub repeats to find the kernel stack. The
@@ -816,9 +816,29 @@ arm64 in how a call reaches the tracepoint and how a skipped one ends:
   `ra` from the `ucontext`. TLS is UserLocal, but this libc is built
   for pre-R2 CPUs and asks `_lwp_getprivate` each time. `rasctl` is
   refused, so `libpthread` uses its ll/sc locks.
-* o32 tasks (Plan 9) are not done: their native calls take 64-bit
-  arguments in register pairs and arguments 5-8 on the stack, which
-  would have to go below a moved `sp`.
+* o32 tasks are re-issued the same way, with three differences. Their
+  arguments 5-8 are on the user stack, where the o32 entry reads them
+  before the tracepoint; a traced call reloads them from the frame's
+  `t0`-`t3` slots afterwards, so the core puts the arguments there at
+  the re-issued call's `sys_enter`. A 64-bit argument takes an even
+  register pair, low word first, so the calls with one (`pread64`,
+  `pwrite64`, `truncate64`, `ftruncate64`, `fallocate` and the i386
+  forms the personalities use) are rearranged (`abi_o32_wide()`). And
+  `_llseek` exists. The entry stub also saves `$1` (`at`), which
+  Plan 9 uses for the number and result.
+* Plan 9 spim (`plan9/`): the a.out has magic `P_MAGIC`, text at
+  0x4000 and data rounded to 16 KB; the number is in `R1`, the libc
+  stub moves `sp` up by 4 around `syscall` so the arguments start at
+  `sp`, and the result goes in `R1`. The word below that `sp` is the
+  caller's saved return address, so the stack gap starts 16 bytes
+  lower (`ABI_REDZONE`). The task is made o32 as the ELF loader does
+  (`TIF_32BIT_REGS`, `TIF_32BIT_ADDR`, `TIF_32BIT_FPREGS` and
+  `thread.abi = &mips_abi_32`, which is found through kallsyms). A
+  note's `Ureg` is the mips one (`status`, `pc`, `sp`, `cause`, ...,
+  `r31` down to `r1`); the handler gets it in `R1`, as `noted` does.
+  `/proc/N/fpregs` is spim's `FPsave` (32 words and the status) made
+  from Linux's FR=0 regset. There are no system call wrappers on
+  mips, so the module calls `sys_*` directly (`p9_ksys_call()`).
 
 ## OpenBSD's dynamic linker
 

@@ -31,6 +31,16 @@ static inline void p9_ksys_args(struct pt_regs *r, unsigned long a0,
 	r->regs[0] = a0; r->regs[1] = a1; r->regs[2] = a2;
 	r->regs[3] = a3; r->regs[4] = a4;
 }
+#elif defined(ABI_ARCH_MIPS)
+/* no syscall wrappers on mips: sys_*() take their arguments as such */
+#define P9_KSYS(name)	"sys_" name
+static inline void p9_ksys_args(struct pt_regs *r, unsigned long a0,
+				unsigned long a1, unsigned long a2,
+				unsigned long a3, unsigned long a4)
+{
+	r->regs[4] = a0; r->regs[5] = a1; r->regs[6] = a2;
+	r->regs[7] = a3; r->regs[8] = a4;
+}
 #else
 #define P9_KSYS(name)	"__x64_sys_" name
 static inline void p9_ksys_args(struct pt_regs *r, unsigned long a0,
@@ -40,6 +50,18 @@ static inline void p9_ksys_args(struct pt_regs *r, unsigned long a0,
 	r->di = a0; r->si = a1; r->dx = a2; r->r10 = a3; r->r8 = a4;
 }
 #endif
+
+/* call such an entry point (from p9_ksym()) with the arguments in @r */
+static inline long p9_ksys_call(void *fn, const struct pt_regs *r)
+{
+#ifdef ABI_ARCH_MIPS
+	return ((long (*)(unsigned long, unsigned long, unsigned long,
+			  unsigned long, unsigned long))fn)
+		(r->regs[4], r->regs[5], r->regs[6], r->regs[7], r->regs[8]);
+#else
+	return ((long (*)(const struct pt_regs *))fn)(r);
+#endif
+}
 
 #define P9_USTKSIZE	(16UL << 20)	/* the stack of a process */
 #define P9_HDRSZ	40		/* with HDR_MAGIC: + a 64-bit entry */
@@ -54,6 +76,13 @@ static inline void p9_ksys_args(struct pt_regs *r, unsigned long a0,
 #define P9_UTZERO	0x10000UL
 #define P9_DATARND	0x10000UL
 #define P9_TOS_PAGE	((64UL << 30) - PAGE_SIZE)
+#elif defined(ABI_ARCH_MIPS)
+/* no 64-bit Plan 9 programs on mips: 9front has no mips64 compiler */
+#define P9_NO64		1
+#define P9_MAGIC	0
+#define P9_UTZERO	0UL
+#define P9_DATARND	PAGE_SIZE
+#define P9_TOS_PAGE	0UL
 #else
 #define P9_MAGIC	0x8a97		/* S_MAGIC: amd64, with HDR_MAGIC */
 #define P9_UTZERO	0x200000UL
@@ -72,15 +101,39 @@ static inline void p9_ksys_args(struct pt_regs *r, unsigned long a0,
  * processes; their Tos, with 4 byte pointers, is on a page of its own.
  * arm binaries (5l) on arm64 are laid out the same way, run as AArch32
  * tasks and have the same Tos: below, "386" stands for both.
+ * Little-endian mips (spim, 0l) programs run as o32 tasks on a mips64
+ * kernel: text at 16 KB, data rounded to 16 KB, the Tos page at the
+ * top of the 2 GB a 32-bit task has.
  */
 #define P9_I_MAGIC	0x01eb		/* 386 */
 #define P9_E_MAGIC	0x0647		/* arm */
+#define P9_P_MAGIC	0x0907		/* spim: mips little-endian */
+#ifdef ABI_ARCH_MIPS
+#define P9_UTZERO386	0x4000UL
+#define P9_DATARND386	0x4000UL
+#define P9_TOS386_PAGE	((0x7fff8000UL & PAGE_MASK) - PAGE_SIZE)
+#else
 #define P9_UTZERO386	0x1000UL
-#define P9_HDRSZ386	32
+#define P9_DATARND386	PAGE_SIZE
 #define P9_TOS386_PAGE	0xeffff000UL
+#endif
+#define P9_HDRSZ386	32
 #define P9_TOS386_SIZE	56
 #define P9_TOS386	(P9_TOS386_PAGE + PAGE_SIZE - P9_TOS386_SIZE)
 #define P9_TOS386_PID	48
+
+/*
+ * a call's result: in RARG (AX, R0), but in R1 on mips, sign-extended
+ * as an o32 task's registers must be
+ */
+static inline void p9_set_ret(struct pt_regs *regs, unsigned long v)
+{
+#ifdef ABI_ARCH_MIPS
+	regs->regs[1] = (long)(s32)v;
+#else
+	abi_regs_set_ret(regs, v);
+#endif
+}
 
 /* the Tos and its pid of the current program, by model */
 static inline unsigned long p9_tos(struct pt_regs *regs)
@@ -153,6 +206,16 @@ struct p9_ureg {
 	u64	sp, pc, psr, type;
 };
 #define P9_PSR_USER	0xf0000000UL	/* NZCV: what a Ureg may change */
+#elif defined(ABI_ARCH_MIPS)
+/*
+ * /spim/include/ureg.h: status, pc, sp, cause, badvaddr, tlbvirt, hi,
+ * lo, r31, r30, then r28 down to r1, as 32-bit words
+ */
+struct p9_ureg {
+	u32	status, pc, sp, cause, badvaddr, tlbvirt, hi, lo, r31, r30;
+	u32	r[28];			/* r28 first, r1 last */
+};
+#define P9_UREG_R(u, n)	((u)->r[28 - (n)])	/* for n in 1..28 */
 #else
 struct p9_ureg {
 	u64	ax, bx, cx, dx, si, di, bp, r8, r9, r10, r11, r12, r13, r14, r15;

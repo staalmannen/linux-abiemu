@@ -129,7 +129,11 @@ static inline unsigned long abi_regs_arg0(struct pt_regs *r)	{ return r->regs[0]
 #define ABI_ARCH_NAME		"mips64"
 #endif
 #define ABI_SC_INSN_LEN		4	/* syscall */
-#define ABI_REDZONE		0
+/*
+ * Plan 9's spim call stub raises sp by 4 around "syscall", so the word
+ * below it is the caller's saved return address
+ */
+#define ABI_REDZONE		16
 
 /*
  * Every system call, from any ABI, enters through the o32 handler,

@@ -14,8 +14,9 @@
 # 9front:  the amd64 root archive of https://github.com/staalmannen/nativix;
 #          /bin is made of symlinks (Linux has no union directories).
 #          FULL9=1 keeps the whole tree instead of the test subset.
-# 9front386: from the same archive, a root to build and run 386, arm64
-#          and arm programs: the compilers (8c, 7c, 5c and their linkers
+# 9front386: from the same archive, a root to build and run 386, arm64,
+#          arm and spim (little-endian mips) programs: the compilers (8c,
+#          7c, 5c, vc and their linkers
 #          and assemblers, mk, yacc) and the sources of libc, libbio, rc,
 #          the compilers and a few commands; tests/9front386 and
 #          tests/9frontcross build them there.  About 30 MB.
@@ -157,7 +158,7 @@ if want 9front && [ ! -e "$DEST/9front/bin/rc" ]; then
 	fi
 	rm -rf "$TMP"
 fi
-if want 9front386 && [ ! -e "$DEST/9front386/amd64/bin/5c" ]; then
+if want 9front386 && [ ! -e "$DEST/9front386/amd64/bin/vc" ]; then
 	echo "== 9front386 (nativix root archive: compilers and sources)"
 	TMP=$(mktemp -d)
 	git clone -q --depth 1 https://github.com/staalmannen/nativix "$TMP/nativix"
@@ -169,7 +170,7 @@ if want 9front386 && [ ! -e "$DEST/9front386/amd64/bin/5c" ]; then
 		 $T/bin $T/env $T/tmp $T/dev $T/net $T/mnt $T/srv $T/proc \
 		 $T/fd $T/n $T/usr/glenda
 	cp -a $N/rc $N/386 $T/
-	for a in arm64 arm; do
+	for a in arm64 arm spim; do
 		mkdir -p $T/$a/bin $T/$a/lib
 		cp -a $N/$a/include $N/$a/mkfile $T/$a/
 	done
@@ -177,7 +178,7 @@ if want 9front386 && [ ! -e "$DEST/9front386/amd64/bin/5c" ]; then
 	mkdir -p $T/386/lib $T/386/bin
 	for b in rc ls cat echo date mkdir rm mv cp wc sed awk grep sort \
 		 test tr uniq basename cmp touch tail xd mk ar yacc \
-		 8c 8l 8a 7c 7l 7a 5c 5l 5a; do
+		 8c 8l 8a 7c 7l 7a 5c 5l 5a vc vl va; do
 		cp $N/amd64/bin/$b $T/amd64/bin/
 	done
 	cp -a $N/sys/include $T/sys/
@@ -185,14 +186,14 @@ if want 9front386 && [ ! -e "$DEST/9front386/amd64/bin/5c" ]; then
 	cp -a $N/lib/ucd $T/lib/
 	cp -a $N/sys/src/mkfile.proto $N/sys/src/libc $N/sys/src/libbio \
 	      $T/sys/src/
-	for f in mksyslib mkone mkmany mklib rc cc 8c 8l 7c 7l 5c 5l \
+	for f in mksyslib mkone mkmany mklib rc cc 8c 8l 7c 7l 5c 5l vc vl \
 		 cat.c echo.c ls.c wc.c; do
 		cp -a $N/sys/src/cmd/$f $T/sys/src/cmd/
 	done
 	chmod -R a+x $T/amd64/bin $T/rc/bin
 	for f in $T/amd64/bin/* $T/rc/bin/*; do
 		[ -f "$f" ] || continue
-		ln -s ..${f#$T} $T/bin/$(basename $f)
+		ln -sf ..${f#$T} $T/bin/$(basename $f)
 	done
 	chmod 1777 $T/tmp
 	rm -rf "$TMP"

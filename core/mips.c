@@ -3,13 +3,14 @@
  * mips: keep the temporaries of a system call.
  *
  * Linux's syscall entry (handle_sys) saves only some registers in the
- * frame: not $10-$15 (a6/a7, t0-t3 in n32/n64) and $24 (t8), which a
- * Linux program does not expect to survive a system call.  The exit
+ * frame: not $1 (at), $10-$15 (a6/a7, t0-t3 in n32/n64) and $24 (t8),
+ * which a Linux program does not expect to survive a system call.  The exit
  * path taken when the call was traced reloads all of them from the
  * frame, so they come back with whatever was there before.  The BSD
  * kernels keep every register but v0, v1 and a3, and their libraries
  * count on it: NetBSD's n32 stubs keep the caller's gp in t3 across the
- * syscall instruction, OpenBSD's __tfork_thread its argument in t1.
+ * syscall instruction, OpenBSD's __tfork_thread its argument in t1;
+ * Plan 9's calls take their number in R1 and return their result there.
  *
  * So the core puts a few instructions in front of handle_sys, in the
  * kernel's exception handler table, that store those registers in the
@@ -183,7 +184,7 @@ static u32 *emit_const(u32 *p, int reg, unsigned long v)
 
 int __init abi_mips_entry_init(void)
 {
-	static const int keep[] = { 10, 11, 12, 13, 14, 15, 24 };
+	static const int keep[] = { 1, 10, 11, 12, 13, 14, 15, 24 };
 	unsigned long kernelsp, handlers;
 	const u32 *vec, *sys;
 	u32 *code, *p;

@@ -120,6 +120,10 @@ run-mips64el:
 		ARCH=mips64el ./run-qemu.sh $$ROOTS xlink/guest.sh $$(ls xlink/mips64el/*-*bsd 2>/dev/null) | \
 			grep -a -E '^(RESULT [a-z0-9]+-|counter|\[)'; \
 	fi
+	@# Plan 9 spim programs as o32 tasks, built in an x86 guest first
+	@if [ -z "$(MODTOP)" ]; then :; \
+	elif [ -x roots/9front386/amd64/bin/vc ]; then sh 9frontcross/run.sh spim; \
+	else echo "RESULT 9frontspim: SKIP (no vc in roots/9front386)"; fi
 
 # BSD networking between the FreeBSD and NetBSD roots
 run-bsdnet:

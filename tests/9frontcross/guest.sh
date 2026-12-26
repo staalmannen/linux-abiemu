@@ -1,4 +1,4 @@
-# Runs inside the arm64 QEMU guest: the Plan 9 programs for the target
+# Runs inside the arm64 (or mips64el) QEMU guest: the Plan 9 programs for the target
 # in /t/env.rc that guest-build.sh made, in the 9front386 root with /bin
 # made of them
 R=/roots/9front386
@@ -9,7 +9,8 @@ for b in $R/$objtype/bin/*; do
 done
 cp /t/run.rc /t/env.rc $R/usr/glenda/
 mkdir -p $R/usr/glenda/o
-# arm text starts at 0x1000, under Linux's default mmap_min_addr
+# arm text starts at 0x1000 (spim's at 0x4000), under Linux's default
+# mmap_min_addr
 echo 4096 > /proc/sys/vm/mmap_min_addr
 P9CPU=$objtype MODDIR=/mod timeout -s KILL 600 sh /t/abiemu-chroot plan9 $R /bin/rc /usr/glenda/run.rc > /tmp/out.txt 2>&1
 cat /tmp/out.txt

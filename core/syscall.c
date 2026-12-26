@@ -265,13 +265,46 @@ static long abi_llseek32_post(struct abi_ctx *ctx, long ret)
 }
 
 /*
+ * The calls with a 64-bit argument, which o32 takes in an even register
+ * pair (low word first), the fifth and sixth words on the stack: rewrite
+ * them.  Returns the o32 number, or -1 if @nr is not one of them.
+ */
+static int abi_o32_wide(int nr, unsigned long *a)
+{
+	switch (nr) {
+	case __NR_pread64:		/* (fd, buf, count, pad, pos) */
+	case __NR_pwrite64:
+		a[5] = a[3] >> 32;
+		a[4] = (u32)a[3];
+		a[3] = 0;
+		return __NR_O32_Linux + (nr == __NR_pread64 ? 200 : 201);
+	case __NR_truncate:		/* (path/fd, pad, length) */
+	case __NR_ftruncate:
+		a[3] = a[1] >> 32;
+		a[2] = (u32)a[1];
+		a[1] = 0;
+		return __NR_O32_Linux + (nr == __NR_truncate ? 211 : 212);
+	case __NR_fallocate:		/* (fd, mode, offset, len) */
+		a[5] = a[3] >> 32;
+		a[4] = (u32)a[3];
+		a[3] = a[2] >> 32;
+		a[2] = (u32)a[2];
+		return __NR_O32_Linux + 320;
+	}
+	return -1;
+}
+
+/*
  * A native call of a 32-bit task.  The n64 path the foreign call came
  * by cannot run an n32 or o32 call: it is skipped, and at its sys_exit
  * the registers are set for the native call and the pc backed up onto
  * the syscall instruction, which issues it when the task returns to
  * user space (signals blocked meanwhile, so that no handler runs in
  * between).  Its sys_enter lets it through; its sys_exit finishes the
- * foreign call as for any native one.
+ * foreign call as for any native one.  An o32 call's fifth and sixth
+ * arguments are words on the user stack, which the o32 entry reads
+ * before the tracepoint, into the frame's a4/a5 ($8/$9), and reloads
+ * from there after it: sys_enter puts them there.
  */
 static long abi_native32(struct abi_ctx *ctx, int nr, unsigned long *a)
 {
@@ -282,8 +315,10 @@ static long abi_native32(struct abi_ctx *ctx, int nr, unsigned long *a)
 		/* i386 calls of the 32-bit handlers */
 		switch (nr - ABI_NR_COMPAT) {
 		case 140:	/* _llseek(fd, hi, lo, &result, whence) */
-			if (o32)
+			if (o32) {
+				n32 = __NR_O32_Linux + 140;
 				break;
+			}
 			ctx->lpriv = a[3];
 			ctx->lpost = abi_llseek32_post;
 			a[1] = a[1] << 32 | (u32)a[2];
@@ -295,18 +330,24 @@ static long abi_native32(struct abi_ctx *ctx, int nr, unsigned long *a)
 			break;
 		case 180:	/* pread64(fd, buf, count, lo, hi) */
 		case 181:
-			if (o32)
+			if (o32) {	/* (fd, buf, count, pad, lo, hi) */
+				a[5] = a[4];
+				a[4] = a[3];
+				a[3] = 0;
+				n32 = __NR_O32_Linux + 200 + (nr - ABI_NR_COMPAT - 180);
 				break;
+			}
 			a[3] = (u32)a[3] | a[4] << 32;
 			nr = nr == ABI_NR_COMPAT + 180 ? __NR_pread64 :
 							 __NR_pwrite64;
 			break;
 		}
 	}
+	if (n32 < 0 && o32)
+		n32 = abi_o32_wide(nr, a);
 	if (n32 < 0)
 		n32 = abi_nr32(nr);
-	/* o32: 64-bit arguments in pairs, the fifth on: not done yet */
-	if (n32 < 0 || o32)
+	if (n32 < 0)
 		return -ENOSYS;
 	/* (flags, sp, ptid, ctid, tls) as on x86-64; mips has tls first */
 	if (nr == __NR_clone)
@@ -593,6 +634,10 @@ void abi_sys_enter(void *data, struct pt_regs *regs, long id)
 		sigprocmask(SIG_SETMASK, &ctx->sv_rmask, NULL);
 		if (id == ctx->sv_rnr &&
 		    regs->cp0_epc - ABI_SC_INSN_LEN == ctx->sv_rpc) {
+			if (abi_mips_o32()) {	/* see abi_native32() */
+				regs->regs[8] = (s32)ctx->sv_ra[4];
+				regs->regs[9] = (s32)ctx->sv_ra[5];
+			}
 			ctx->sv_reissue = ABI_RE_RUNNING;
 			ctx->regs = regs;
 			return;
