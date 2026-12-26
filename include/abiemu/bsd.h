@@ -80,6 +80,29 @@ static inline bool abi_bsd_i386(struct pt_regs *regs)
 }
 
 /*
+ * A timespec in the 64-bit layout for a program of either width: a
+ * 32-bit (arm, N32) program's tv_nsec is a 32-bit long at offset 8
+ * followed by padding, so on a big-endian machine it is the upper half
+ * of Linux's 64-bit field.
+ */
+static inline struct __kernel_timespec abi_bsd_kts(s64 sec, long nsec)
+{
+	struct __kernel_timespec t = { sec, nsec };
+
+	if (IS_ENABLED(CONFIG_CPU_BIG_ENDIAN) && abi_user32(current_pt_regs()))
+		t.tv_nsec = (s64)nsec << 32;
+	return t;
+}
+
+/* ... and its tv_nsec going in */
+static inline long abi_bsd_kts_nsec(const struct __kernel_timespec *t)
+{
+	if (IS_ENABLED(CONFIG_CPU_BIG_ENDIAN) && abi_user32(current_pt_regs()))
+		return (s32)(t->tv_nsec >> 32);
+	return (s32)t->tv_nsec;
+}
+
+/*
  * i386 timespecs: FreeBSD's time_t is 32 bits there, NetBSD's and
  * OpenBSD's 64 bits (with 4-byte alignment: 12 bytes).
  */

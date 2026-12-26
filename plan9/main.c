@@ -223,9 +223,13 @@ static const char *const p9_argtypes[] = {
  */
 static int p9_decode386(struct abi_ctx *ctx, const char *types)
 {
-	/* spim's stubs add 4 to sp before the syscall: the args are at sp */
+	/*
+	 * The arguments are at 0(FP), sp + 4; but spim's stubs add 4 to sp
+	 * around the syscall (big-endian mips ones do not)
+	 */
 	u32 __user *ap = (u32 __user *)(abi_regs_sp(ctx->regs) +
-					(IS_ENABLED(ABI_ARCH_MIPS) ? 0 : 4));
+					(IS_ENABLED(ABI_ARCH_MIPS) &&
+					 IS_ENABLED(CONFIG_CPU_LITTLE_ENDIAN) ? 0 : 4));
 	int i, slot = 0;
 
 	for (i = 0; i < 6; i++) {
@@ -239,6 +243,9 @@ static int p9_decode386(struct abi_ctx *ctx, const char *types)
 			if (get_user(hi, ap + slot))
 				hi = 0;
 			slot++;
+			/* a vlong in memory order: big-endian has the high word first */
+			if (IS_ENABLED(CONFIG_CPU_BIG_ENDIAN))
+				swap(lo, hi);
 			ctx->args[i] = ((u64)hi << 32) | lo;
 		} else if (ty == 'i') {
 			ctx->args[i] = (long)(s32)lo;
@@ -559,8 +566,9 @@ static int p9_load_binary(struct linux_binprm *bprm)
 	else if (be32(h) == P9_I_MAGIC && IS_ENABLED(CONFIG_IA32_EMULATION))
 		is386 = true;
 #elif defined(ABI_ARCH_MIPS)
-	else if (be32(h) == P9_P_MAGIC && IS_ENABLED(CONFIG_MIPS32_O32) &&
-		 IS_ENABLED(CONFIG_CPU_LITTLE_ENDIAN))
+	else if (be32(h) == (IS_ENABLED(CONFIG_CPU_BIG_ENDIAN) ? P9_V_MAGIC :
+							 P9_P_MAGIC) &&
+		 IS_ENABLED(CONFIG_MIPS32_O32))
 		is386 = true;
 #elif defined(CONFIG_COMPAT)
 	else if (be32(h) == P9_E_MAGIC &&

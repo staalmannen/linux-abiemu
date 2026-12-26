@@ -104,6 +104,7 @@ scripts/fetch-roots.sh /srv/roots bsd386    # i386 FreeBSD, NetBSD and OpenBSD
 sudo scripts/abiemu-chroot openbsd /srv/roots/bsd386/openbsd
 scripts/fetch-roots.sh /srv/roots bsdarmv7  # armv7 FreeBSD, NetBSD and OpenBSD (on arm64)
 scripts/fetch-roots.sh /srv/roots bsdmips64el  # mips64el NetBSD and OpenBSD
+scripts/fetch-roots.sh /srv/roots bsdmips64    # big-endian mips64 NetBSD and OpenBSD
 ```
 
 For BSD and illumos roots, `abiemu-chroot` also gives `/dev/fd` and
@@ -564,6 +565,16 @@ Working (tested):
   symbols through kallsyms, which needs `KPROBES`. 9front's own spim
   libc takes the big-endian `strcpy` and `memmove` from `mips/`; the
   test build puts in the portable C ones.
+* The same on a big-endian mips64 kernel (`CPU_BIG_ENDIAN`): OpenBSD
+  7.9 octeon (n64) and NetBSD 10.2 evbmips-mips64eb (N32) programs, and
+  Plan 9's own mips programs (`vc`/`vl`, `V_MAGIC`), whose stubs, unlike
+  spim's, leave sp alone around `syscall`. Byte order shows in a few
+  places: OpenBSD's auxv entries are `{int; long}`, so the type is
+  moved to the upper half; a 32-bit (N32) program's `tv_nsec` is the
+  upper half of Linux's 64-bit field; an o32 64-bit argument pair has
+  its high word first; Plan 9's vlongs are big-endian; and
+  `hw.byteorder` says 4321. The workload, pthreads, the process-shared
+  test and the 28 Plan 9 checks pass (`make run-mips64`).
 * OpenBSD's dynamic linker: `mquery` to find room for a library, maps
   with `__MAP_NOREPLACE`, the executable's base in `AT_BASE` for a
   static PIE, and binaries marked `ELFOSABI_OPENBSD`.
@@ -619,7 +630,8 @@ Not done yet (roughly in order of importance):
 
 Everything runs on x86-64, with 32-bit x86 programs of illumos, Plan 9
 and the BSDs on the same kernel. FreeBSD, NetBSD, OpenBSD and Plan 9
-also run on arm64, and OpenBSD on mips64el. The plan for other
+also run on arm64, and NetBSD, OpenBSD and Plan 9 on mips64 of either
+byte order. The plan for other
 architectures, in this order:
 
 1. **386** (32-bit x86 on an x86-64 kernel): illumos, Plan 9 and the
@@ -645,9 +657,9 @@ architectures, in this order:
    evbmips (N32, as 32-bit tasks) done, on a 64-bit Malta kernel;
    NetBSD and OpenBSD build without FreeBSD (no mips port since 14)
    and illumos. **mips**: Plan 9 spim programs (`0c`/`0l`) done, as
-   o32 tasks (9front has no mips64 compiler). Still to do: big-endian
-   (OpenBSD octeon, Plan 9's `vc`/`vl` programs), and mips kernels
-   themselves (a 32-bit host).
+   o32 tasks (9front has no mips64 compiler). Big-endian done too:
+   OpenBSD octeon, NetBSD mips64eb and Plan 9's `vc`/`vl` programs.
+   Still to do: mips kernels themselves (a 32-bit host).
 5. **sparc64**: illumos/OpenSolaris and, for older programs, Solaris
    itself, whose system calls and ELF files are close to illumos' (and
    the 32-bit sparc programs of the same systems; Linux had a Solaris
@@ -689,8 +701,9 @@ What a port needs (arm64 shows how):
   `HDR_MAGIC` and a 64-bit entry after the header, as amd64 does).
 * Tests: `tests/run-qemu.sh` boots `qemu-system-x86_64`, or with
   `ARCH=arm64` `qemu-system-aarch64 -M virt`, using a distribution kernel
-  and the foreign roots of that architecture; with `ARCH=mips64el`,
-  `qemu-system-mips64el -M malta` with a kernel built for it.
+  and the foreign roots of that architecture; with `ARCH=mips64el` or
+  `ARCH=mips64`, `qemu-system-mips64el` or `qemu-system-mips64`
+  `-M malta` with a kernel built for it.
 
 ## History and references
 

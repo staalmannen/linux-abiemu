@@ -115,7 +115,7 @@ static int freebsd_sysctl_value(int what, void *buf, size_t want)
 	case N_AVAILPAGES:	return sc_long(buf, totalram_pages());
 	case N_MODEL:		return sc_str(buf, "Linux abiemu virtual CPU");
 	case N_NCPU:		return sc_int(buf, num_online_cpus());
-	case N_BYTEORDER:	return sc_int(buf, 1234);
+	case N_BYTEORDER:	return sc_int(buf, IS_ENABLED(CONFIG_CPU_BIG_ENDIAN) ? 4321 : 1234);
 	case N_PAGESIZE:	return sc_int(buf, PAGE_SIZE);
 	case N_PAGESIZES:	return sc_long(buf, PAGE_SIZE);
 	case N_PHYSMEM:		return sc_long(buf, totalram_pages() << PAGE_SHIFT);

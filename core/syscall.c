@@ -269,26 +269,32 @@ static long abi_llseek32_post(struct abi_ctx *ctx, long ret)
  * pair (low word first), the fifth and sixth words on the stack: rewrite
  * them.  Returns the o32 number, or -1 if @nr is not one of them.
  */
+/* a 64-bit o32 argument in a[i], a[i + 1]: in memory order (merge_64) */
+static void abi_o32_pair(unsigned long *a, int i, u64 v)
+{
+	a[i + !IS_ENABLED(CONFIG_CPU_BIG_ENDIAN)] = v >> 32;
+	a[i + IS_ENABLED(CONFIG_CPU_BIG_ENDIAN)] = (u32)v;
+}
+
 static int abi_o32_wide(int nr, unsigned long *a)
 {
+	u64 v;
+
 	switch (nr) {
 	case __NR_pread64:		/* (fd, buf, count, pad, pos) */
 	case __NR_pwrite64:
-		a[5] = a[3] >> 32;
-		a[4] = (u32)a[3];
+		abi_o32_pair(a, 4, a[3]);
 		a[3] = 0;
 		return __NR_O32_Linux + (nr == __NR_pread64 ? 200 : 201);
 	case __NR_truncate:		/* (path/fd, pad, length) */
 	case __NR_ftruncate:
-		a[3] = a[1] >> 32;
-		a[2] = (u32)a[1];
+		abi_o32_pair(a, 2, a[1]);
 		a[1] = 0;
 		return __NR_O32_Linux + (nr == __NR_truncate ? 211 : 212);
 	case __NR_fallocate:		/* (fd, mode, offset, len) */
-		a[5] = a[3] >> 32;
-		a[4] = (u32)a[3];
-		a[3] = a[2] >> 32;
-		a[2] = (u32)a[2];
+		v = a[2];
+		abi_o32_pair(a, 4, a[3]);
+		abi_o32_pair(a, 2, v);
 		return __NR_O32_Linux + 320;
 	}
 	return -1;
@@ -330,9 +336,8 @@ static long abi_native32(struct abi_ctx *ctx, int nr, unsigned long *a)
 			break;
 		case 180:	/* pread64(fd, buf, count, lo, hi) */
 		case 181:
-			if (o32) {	/* (fd, buf, count, pad, lo, hi) */
-				a[5] = a[4];
-				a[4] = a[3];
+			if (o32) {	/* (fd, buf, count, pad, pos) */
+				abi_o32_pair(a, 4, (u32)a[3] | a[4] << 32);
 				a[3] = 0;
 				n32 = __NR_O32_Linux + 200 + (nr - ABI_NR_COMPAT - 180);
 				break;

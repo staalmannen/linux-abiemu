@@ -117,11 +117,25 @@ static void openbsd_auxv(struct abi_auxv *av, unsigned long uaddr, void *arg)
 	}
 }
 
+/*
+ * OpenBSD's AuxInfo is { int au_id; long au_v; }: on a big-endian
+ * 64-bit machine the id is the upper half of Linux's 64-bit type.
+ */
+static void __maybe_unused openbsd_auxv_be(struct abi_auxv *av,
+					   unsigned long uaddr, void *arg)
+{
+	av->type <<= 32;
+}
+
 static void openbsd_exec_setup(struct pt_regs *regs)
 {
 	unsigned long phdr = 0;
 
 	abi_auxv_rewrite(abi_regs_sp(regs), openbsd_auxv, &phdr);
+#if defined(CONFIG_64BIT) && defined(CONFIG_CPU_BIG_ENDIAN)
+	if (!abi_user32(regs))
+		abi_auxv_rewrite(abi_regs_sp(regs), openbsd_auxv_be, NULL);
+#endif
 #if defined(ABI_ARCH_ARM64)
 	regs->regs[2] = 0;	/* no cleanup function */
 #elif defined(ABI_ARCH_MIPS)

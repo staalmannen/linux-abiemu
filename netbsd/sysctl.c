@@ -37,11 +37,14 @@ static int netbsd_sysctl_value(const int *mib, unsigned int len, void *buf,
 	case 1 << 16 | 81:	return abi_sysctl_random(buf, want);	/* arandom */
 	case 6 << 16 | 1:	return abi_sysctl_str(buf, IS_ENABLED(CONFIG_MIPS) ? "evbmips" :
 					      abi_bsd_machine("evbarm"));
-	case 6 << 16 | 10:	return abi_sysctl_str(buf, abi_bsd_machine("earmv7hf"));
+	case 6 << 16 | 10:	return abi_sysctl_str(buf, !IS_ENABLED(CONFIG_MIPS) ?
+					      abi_bsd_machine("earmv7hf") :
+					      IS_ENABLED(CONFIG_CPU_BIG_ENDIAN) ?
+					      "mips64eb" : "mips64el");
 	case 6 << 16 | 2:	return abi_sysctl_str(buf, "Linux abiemu virtual CPU");
 	case 6 << 16 | 3:
 	case 6 << 16 | 16:	return abi_sysctl_int(buf, num_online_cpus());
-	case 6 << 16 | 4:	return abi_sysctl_int(buf, 1234);
+	case 6 << 16 | 4:	return abi_sysctl_int(buf, IS_ENABLED(CONFIG_CPU_BIG_ENDIAN) ? 4321 : 1234);
 	case 6 << 16 | 5:
 	case 6 << 16 | 6:	return abi_sysctl_int(buf, min_t(u64, INT_MAX, mem));
 	case 6 << 16 | 13:

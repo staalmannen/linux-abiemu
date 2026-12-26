@@ -821,7 +821,8 @@ arm64 in how a call reaches the tracepoint and how a skipped one ends:
   before the tracepoint; a traced call reloads them from the frame's
   `t0`-`t3` slots afterwards, so the core puts the arguments there at
   the re-issued call's `sys_enter`. A 64-bit argument takes an even
-  register pair, low word first, so the calls with one (`pread64`,
+  register pair (low word first on little-endian, high word first on
+  big-endian: `abi_o32_pair()`), so the calls with one (`pread64`,
   `pwrite64`, `truncate64`, `ftruncate64`, `fallocate` and the i386
   forms the personalities use) are rearranged (`abi_o32_wide()`). And
   `_llseek` exists. The entry stub also saves `$1` (`at`), which
@@ -839,6 +840,19 @@ arm64 in how a call reaches the tracepoint and how a skipped one ends:
   `/proc/N/fpregs` is spim's `FPsave` (32 words and the status) made
   from Linux's FR=0 regset. There are no system call wrappers on
   mips, so the module calls `sys_*` directly (`p9_ksys_call()`).
+* Big-endian (`CPU_BIG_ENDIAN`; OpenBSD octeon, NetBSD mips64eb, Plan 9
+  `vc`/`vl`). Plan 9's big-endian mips a.out has magic `V_MAGIC`; its
+  stubs do not move `sp`, so the arguments are at `sp + 4` as on the
+  other ports; its vlongs, as stored, have the high word first.
+  OpenBSD's `AuxInfo` is `{ int au_id; long au_v; }`, so on a 64-bit
+  big-endian machine the id read from Linux's 64-bit `a_type` would be
+  its upper half: the auxv types are shifted up by 32 at exec
+  (`openbsd_auxv_be()`). An N32 (or 32-bit arm) BSD timespec is
+  `{ int64 tv_sec; long tv_nsec; }`, 16 bytes with `tv_nsec` at 8; on
+  big-endian that is the upper half of `__kernel_timespec`'s field, so
+  timespecs to and from 32-bit tasks go through `abi_bsd_kts()` and
+  `abi_bsd_kts_nsec()`. The timeval layout already used `s32` fields.
+  `hw.byteorder` and `machine_arch` follow the byte order.
 
 ## OpenBSD's dynamic linker
 

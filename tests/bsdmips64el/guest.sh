@@ -1,12 +1,16 @@
-# Runs inside a mips64el QEMU guest (run-qemu.sh with ARCH=mips64el): the
-# shared BSD workload on the little-endian 64-bit mips roots of NetBSD
-# and OpenBSD (fetch-roots.sh bsdmips64el), started through abiemu-chroot.
-# NetBSD's userland there is N32: 32-bit tasks.
+# Runs inside a mips64el or mips64 QEMU guest (run-qemu.sh with
+# ARCH=mips64el or mips64): the shared BSD workload on the 64-bit mips
+# roots of NetBSD and OpenBSD (fetch-roots.sh bsdmips64el or bsdmips64),
+# started through abiemu-chroot.  NetBSD's userland there is N32:
+# 32-bit tasks.
 export MODDIR=/mod
+# (the results are named after the guest's byte order)
+A=mips64el
+[ "$(printf '\001\000' | od -An -tx2 | tr -d ' ')" = 0100 ] && A=mips64
 for os in netbsd openbsd; do
 	R=/roots/$os
 	if [ ! -x $R/bin/sh ]; then
-		echo "RESULT $os-mips64el: SKIP (no roots/bsdmips64el/$os)"
+		echo "RESULT $os-$A: SKIP (no roots/bsd$A/$os)"
 		continue
 	fi
 	cp /t/workload.sh $R/root/	# abiemu-chroot mounts a tmpfs on /tmp
@@ -17,7 +21,7 @@ for os in netbsd openbsd; do
 		grep -qxF -- "$line" /tmp/out.txt || { echo "MISSING: $line"; fail=1; }
 	done < /t/expected.txt
 	m=$(chroot $R /usr/bin/uname -m)
-	[ "$m" = loongson ] || [ "$m" = evbmips ] || { echo "MISSING: uname -m loongson (got $m)"; fail=1; }
-	[ $fail = 0 ] && echo "RESULT $os-mips64el: PASS" || echo "RESULT $os-mips64el: FAIL"
+	case $m in loongson|octeon|evbmips) ;; *) echo "MISSING: uname -m (got $m)"; fail=1 ;; esac
+	[ $fail = 0 ] && echo "RESULT $os-$A: PASS" || echo "RESULT $os-$A: FAIL"
 done
 dmesg | grep -E "abiemu: (net|open)bsd|traps:|BUG|Oops|WARNING|bad signal frame|unhandled|Unhandled" | grep -v cap_enter

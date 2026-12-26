@@ -107,11 +107,11 @@ static long netbsd_put_stat(const struct kstat *k, void __user *ubuf)
 	st.st_uid = from_kuid_munged(current_user_ns(), k->uid);
 	st.st_gid = from_kgid_munged(current_user_ns(), k->gid);
 	st.st_rdev = netbsd_dev(k->rdev);
-	st.st_atim = (struct __kernel_timespec){ k->atime.tv_sec, k->atime.tv_nsec };
-	st.st_mtim = (struct __kernel_timespec){ k->mtime.tv_sec, k->mtime.tv_nsec };
-	st.st_ctim = (struct __kernel_timespec){ k->ctime.tv_sec, k->ctime.tv_nsec };
+	st.st_atim = abi_bsd_kts(k->atime.tv_sec, k->atime.tv_nsec);
+	st.st_mtim = abi_bsd_kts(k->mtime.tv_sec, k->mtime.tv_nsec);
+	st.st_ctim = abi_bsd_kts(k->ctime.tv_sec, k->ctime.tv_nsec);
 	st.st_birthtim = (k->result_mask & STATX_BTIME) ?
-		(struct __kernel_timespec){ k->btime.tv_sec, k->btime.tv_nsec } :
+		abi_bsd_kts(k->btime.tv_sec, k->btime.tv_nsec) :
 		st.st_ctim;
 	st.st_size = k->size;
 	st.st_blocks = k->blocks;
@@ -607,7 +607,7 @@ static long netbsd_clock_nanosleep_post(struct abi_ctx *ctx, long ret)
 	if (ret == -EINTR && ctx->priv[1] && ctx->args[3] &&
 	    !get_timespec64(&rem, (void __user *)ctx->priv[1])) {
 		struct abi_bsd_ts64_32 t = { rem.tv_sec, rem.tv_nsec };
-		struct __kernel_timespec t64 = { rem.tv_sec, rem.tv_nsec };
+		struct __kernel_timespec t64 = abi_bsd_kts(rem.tv_sec, rem.tv_nsec);
 		bool i386 = abi_bsd_i386(ctx->regs);
 
 		if (copy_to_user((void __user *)ctx->args[3],

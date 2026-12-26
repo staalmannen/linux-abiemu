@@ -108,6 +108,7 @@ static inline long p9_ksys_call(void *fn, const struct pt_regs *r)
 #define P9_I_MAGIC	0x01eb		/* 386 */
 #define P9_E_MAGIC	0x0647		/* arm */
 #define P9_P_MAGIC	0x0907		/* spim: mips little-endian */
+#define P9_V_MAGIC	0x0407		/* mips: big-endian */
 #ifdef ABI_ARCH_MIPS
 #define P9_UTZERO386	0x4000UL
 #define P9_DATARND386	0x4000UL

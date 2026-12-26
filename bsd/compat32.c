@@ -334,7 +334,7 @@ int abi_bsd_get_timespec(struct abi_ctx *ctx, const void __user *u,
 		if (copy_from_user(&t, u, sizeof(t)))
 			return -EFAULT;
 		ts->tv_sec = t.tv_sec;
-		ts->tv_nsec = (s32)t.tv_nsec;
+		ts->tv_nsec = abi_bsd_kts_nsec(&t);
 		return 0;
 	}
 	if (abi_bsd_ops(ctx)->time64_32) {
@@ -360,7 +360,7 @@ static int abi_bsd_put_timespec(struct abi_ctx *ctx, void __user *u,
 				const struct timespec64 *ts)
 {
 	if (!abi_bsd_i386(ctx->regs)) {		/* (arm: as for 64 bits) */
-		struct __kernel_timespec t = { ts->tv_sec, ts->tv_nsec };
+		struct __kernel_timespec t = abi_bsd_kts(ts->tv_sec, ts->tv_nsec);
 
 		return copy_to_user(u, &t, sizeof(t)) ? -EFAULT : 0;
 	}

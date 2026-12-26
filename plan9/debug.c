@@ -495,20 +495,28 @@ static void fp_swap(char *buf)
 #define LFPSAVE	(33 * 8)
 static void fp_in(char *buf)
 {
+	u64 *d = (u64 *)buf;
+	u32 *w = (u32 *)buf;
 	int k;
 
-	for (k = 0; k < 16; k++)
-		memmove(buf + 8 * k, buf + 16 * k, 8);
-	((u32 *)buf)[32] = ((u32 *)buf)[64];
+	for (k = 0; k < 16; k++) {
+		u64 v = d[2 * k];
+
+		w[2 * k] = (u32)v;
+		w[2 * k + 1] = v >> 32;
+	}
+	w[32] = w[64];
 }
 
 static void fp_out(char *buf)
 {
+	u64 *d = (u64 *)buf;
+	u32 *w = (u32 *)buf;
 	int k;
 
-	((u32 *)buf)[64] = ((u32 *)buf)[32];
+	w[64] = w[32];
 	for (k = 15; k >= 0; k--)
-		memmove(buf + 16 * k, buf + 8 * k, 8);
+		d[2 * k] = (u64)w[2 * k + 1] << 32 | w[2 * k];
 }
 #else
 #define FPSAVE	512	/* sizeof(struct fxregs_state), Plan 9's FPsave */

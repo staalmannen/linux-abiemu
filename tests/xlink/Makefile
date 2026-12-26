@@ -84,6 +84,33 @@ mips64el/%-openbsd: %.c start-openbsd-mips64.S
 	   --hash-style=sysv mips64el/start-openbsd.o $@.o \
 	   $(wildcard $(OBM64)/usr/lib/libpthread.so.*) $(wildcard $(OBM64)/usr/lib/libc.so.*)
 
+# the same for big-endian 64-bit mips against the mips64 roots
+# (fetch-roots.sh bsdmips64), into mips64/, for a big-endian guest
+CCM64B ?= mips64-linux-gnuabi64-gcc
+LDM64B ?= mips64-linux-gnuabi64-ld
+OBM64B = $(ROOTS)/bsdmips64/openbsd
+NBM64B = $(ROOTS)/bsdmips64/netbsd
+PROGSM64B = $(if $(wildcard $(OBM64B)/usr/lib/libpthread.so.*),mips64/pthreads-openbsd) \
+	$(if $(wildcard $(NBM64B)/usr/lib/libpthread.so.1),mips64/pthreads-netbsd mips64/pshared-netbsd)
+
+mips64: $(PROGSM64B)
+
+mips64/%-netbsd: %.c start-netbsd-n32.S
+	@mkdir -p mips64
+	$(CCM64B) -mabi=n32 $(subst -mno-shared,-mno-plt,$(CFLAGSM64)) -DOS_NETBSD -c $*.c -o $@.o
+	$(CCM64B) -mabi=n32 -c start-netbsd-n32.S -o mips64/start-netbsd.o
+	$(LDM64B) -m elf32btsmipn32 -o $@ -no-pie -e _start --dynamic-linker=/usr/libexec/ld.elf_so \
+	   --hash-style=sysv mips64/start-netbsd.o $@.o \
+	   $(NBM64B)/usr/lib/libpthread.so.1 $(NBM64B)/usr/lib/libc.so.12
+
+mips64/%-openbsd: %.c start-openbsd-mips64.S
+	@mkdir -p mips64
+	$(CCM64B) $(CFLAGSM64) -DOS_OPENBSD -c $*.c -o $@.o
+	$(CCM64B) -c start-openbsd-mips64.S -o mips64/start-openbsd.o
+	$(LDM64B) -o $@ -no-pie -e _start --dynamic-linker=/usr/libexec/ld.so \
+	   --hash-style=sysv mips64/start-openbsd.o $@.o \
+	   $(wildcard $(OBM64B)/usr/lib/libpthread.so.*) $(wildcard $(OBM64B)/usr/lib/libc.so.*)
+
 # 32-bit arm builds against the armv7 roots (fetch-roots.sh bsdarmv7),
 # into armv7/, run as AArch32 tasks in an arm64 guest (make armv7)
 CC32A ?= arm-linux-gnueabihf-gcc

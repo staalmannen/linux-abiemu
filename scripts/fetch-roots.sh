@@ -39,6 +39,8 @@
 #          no armv7 base set).  By name only.
 # bsdmips64el: little-endian 64-bit mips roots of NetBSD (evbmips) and
 #          OpenBSD (loongson), for a mips64el kernel.  By name only.
+# bsdmips64: the big-endian ones (NetBSD evbmips-mips64eb, OpenBSD
+#          octeon), for a big-endian mips64 kernel.  By name only.
 set -e
 TOP=$(cd "$(dirname "$0")/.." && pwd)
 DEST=${1:-$TOP/tests/roots}
@@ -170,7 +172,7 @@ if want 9front386 && [ ! -e "$DEST/9front386/amd64/bin/vc" ]; then
 		 $T/bin $T/env $T/tmp $T/dev $T/net $T/mnt $T/srv $T/proc \
 		 $T/fd $T/n $T/usr/glenda
 	cp -a $N/rc $N/386 $T/
-	for a in arm64 arm spim; do
+	for a in arm64 arm spim mips; do
 		mkdir -p $T/$a/bin $T/$a/lib
 		cp -a $N/$a/include $N/$a/mkfile $T/$a/
 	done
@@ -308,6 +310,11 @@ if want bsdmips64el; then
 	bsdset bsdmips64el netbsd https://cdn.netbsd.org/pub/NetBSD/NetBSD-10.2/evbmips-mips64el/binary/sets/base.tgz
 	bsdset bsdmips64el openbsd https://cdn.openbsd.org/pub/OpenBSD/7.9/loongson/base79.tgz
 	chmod a+x "$DEST/bsdmips64el/openbsd/usr/libexec/ld.so" 2>/dev/null || true
+fi
+if want bsdmips64; then
+	bsdset bsdmips64 netbsd https://cdn.netbsd.org/pub/NetBSD/NetBSD-10.2/evbmips-mips64eb/binary/sets/base.tgz
+	bsdset bsdmips64 openbsd https://cdn.openbsd.org/pub/OpenBSD/7.9/octeon/base79.tgz
+	chmod a+x "$DEST/bsdmips64/openbsd/usr/libexec/ld.so" 2>/dev/null || true
 fi
 if want omnios && [ ! -x "$DEST/omnios/usr/bin/ksh93" ]; then
 	echo "== omnios (IPS packages)"
