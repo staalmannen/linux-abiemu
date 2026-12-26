@@ -43,6 +43,10 @@
 #          octeon), for a big-endian mips64 kernel.  By name only.
 # bsdsparc64: NetBSD and OpenBSD sparc64, for a sparc64 kernel.  By
 #          name only.
+# illumossparc: an illumos SPARC root (core commands, mostly 32-bit,
+#          some 64-bit; the core libraries; ksh93) from Tribblix's
+#          package repository (pkgs.tribblix.org) with
+#          scripts/fetch-tribblix.py; about 90 MB.  By name only.
 set -e
 TOP=$(cd "$(dirname "$0")/.." && pwd)
 DEST=${1:-$TOP/tests/roots}
@@ -323,6 +327,10 @@ if want bsdsparc64; then
 	bsdset bsdsparc64 netbsd https://cdn.netbsd.org/pub/NetBSD/NetBSD-10.2/sparc64/binary/sets/base.tar.xz
 	bsdset bsdsparc64 openbsd https://cdn.openbsd.org/pub/OpenBSD/7.9/sparc64/base79.tgz
 	chmod a+x "$DEST/bsdsparc64/openbsd/usr/libexec/ld.so" 2>/dev/null || true
+fi
+if want illumossparc && [ ! -e "$DEST/illumossparc/lib/sparcv9/libc.so.1" ]; then
+	echo "== illumos SPARC (Tribblix packages)"
+	python3 "$TOP/scripts/fetch-tribblix.py" "$DEST/illumossparc"
 fi
 if want omnios && [ ! -x "$DEST/omnios/usr/bin/ksh93" ]; then
 	echo "== omnios (IPS packages)"

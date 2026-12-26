@@ -106,6 +106,7 @@ scripts/fetch-roots.sh /srv/roots bsdarmv7  # armv7 FreeBSD, NetBSD and OpenBSD 
 scripts/fetch-roots.sh /srv/roots bsdmips64el  # mips64el NetBSD and OpenBSD
 scripts/fetch-roots.sh /srv/roots bsdmips64    # big-endian mips64 NetBSD and OpenBSD
 scripts/fetch-roots.sh /srv/roots bsdsparc64   # sparc64 NetBSD and OpenBSD
+scripts/fetch-roots.sh /srv/roots illumossparc # illumos SPARC (Tribblix packages)
 ```
 
 For BSD and illumos roots, `abiemu-chroot` also gives `/dev/fd` and
