@@ -398,9 +398,7 @@ static struct abi_personality illumos_personality = {
 	.per		= PER_ABI_ILLUMOS,
 	.owner		= THIS_MODULE,
 	.sysent		= illumos_sysent,
-#ifdef CONFIG_X86_64
 	.sysent32	= illumos_sysent32,
-#endif
 	.errno_map	= illumos_errno,
 	.nerrno		= ARRAY_SIZE(illumos_errno),
 	.decode		= illumos_decode,
@@ -429,9 +427,7 @@ static int __init abi_illumos_init(void)
 	int err;
 
 	illumos_personality.nsysent = illumos_nsysent;
-#ifdef CONFIG_X86_64
 	illumos_personality.nsysent32 = illumos_nsysent32;
-#endif
 	err = illumos_door_init();
 	if (err)
 		return err;

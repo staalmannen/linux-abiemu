@@ -1,7 +1,8 @@
-# Runs inside the sparc64 QEMU guest: Tribblix's 64-bit (sparcv9)
-# commands in a chroot.  The shell and most commands are 32-bit (V8+),
-# which the module does not run yet, so busybox drives them.
-cd /mod; insmod abiemu.ko; insmod abi_bsd.ko; insmod abi_illumos.ko
+# Runs inside the sparc64 QEMU guest: Tribblix's commands in a chroot,
+# the 64-bit (sparcv9) ones and the 32-bit (V8+) ones, the shell
+# (ksh93) among them.
+# (machine=sun4: libc's sun4u routines need a %gsr that QEMU loses)
+cd /mod; insmod abiemu.ko; insmod abi_bsd.ko; insmod abi_illumos.ko machine=sun4
 R=/roots/illumossparc
 mount -t devtmpfs dev $R/dev; mkdir -p $R/tmp
 printf 'b\na\na\n' > $R/tmp/u
@@ -27,6 +28,22 @@ check "rev" "b*a*a" /usr/bin/rev /tmp/u
 check "uptime" "*load average*" /usr/bin/uptime
 check "kill -l" "HUP*INT*" /usr/bin/kill -l
 check "test" "" /usr/bin/test -f /etc/passwd
+# 32-bit
+check "uname" "SunOS*5.11*sun4*sparc*" /usr/bin/uname -a
+check "isainfo" "sparcv9 sparc" /usr/bin/isainfo
+check "sleep" "" /usr/bin/sleep 1
+check "expr" "42" /usr/bin/expr 6 \* 7
+check "grep -c" "1" /usr/bin/grep -c '^root:' /etc/passwd
+check "sed" "root:*" /usr/bin/sed -n 1p /etc/passwd
+check "find" "*/etc/passwd*" /usr/bin/find /etc -name passwd
+check "dd" "*records out*" /usr/bin/dd if=/etc/passwd of=/dev/null
+check "date" "20[0-9][0-9]" /usr/bin/date -u +%Y
+check "sh: loop" "sum=6" /usr/bin/sh -c 'x=0; for i in 1 2 3; do x=$((x+i)); done; echo sum=$x'
+check "sh: pipeline" "a" /usr/bin/sh -c '/usr/bin/echo b a | /usr/bin/tr " " "\n" | /usr/bin/grep a'
+check "sh: files" "data*f2" /usr/bin/sh -c 'cd /tmp && /usr/bin/echo data > f1 && /usr/bin/cp f1 f2 && /usr/bin/cat f2 && /usr/bin/ls f2 && /usr/bin/rm f1 f2'
+check "sh: trap" "trapped*after" /usr/bin/sh -c 'trap "echo trapped" USR1; kill -USR1 $$; echo after'
+check "sh: wait" "waited 0" /usr/bin/sh -c '/usr/bin/sleep 1 & wait; echo waited $?'
+check "sh: status" "3" /usr/bin/sh -c '/usr/bin/sh -c "exit 3"; echo $?'
 dmesg | grep -E "BUG|Oops|WARNING|bad signal frame|unimplemented"
 echo "illumossparc fails: $fails"
 [ $fails = 0 ] && echo "RESULT illumossparc: PASS" || echo "RESULT illumossparc: FAIL"

@@ -283,7 +283,9 @@ long abi_sigaction(struct abi_ctx *ctx, int lsig,
 	ctx->priv[3] = (unsigned long)goact;
 #ifdef ABI_ARCH_SPARC
 	return abi_native5(ctx, __NR_rt_sigaction, lsig, (unsigned long)gact,
-			   (unsigned long)goact, ABI_SPARC_RESTORER,
+			   (unsigned long)goact,
+			   abi_user32(ctx->regs) ? ABI_TRAMP_RETURN32 - 8 :
+						   ABI_SPARC_RESTORER,
 			   sizeof(sigset_t));
 #else
 	return abi_native4(ctx, __NR_rt_sigaction, lsig, (unsigned long)gact,

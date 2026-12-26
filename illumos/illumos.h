@@ -286,6 +286,41 @@ static inline void illumos_retval2(struct abi_ctx *ctx, unsigned long v)
 	abi_bsd_retval2(ctx, v);
 }
 
+/*
+ * 32-bit programs.  i386 aligns 64-bit members of structures on 4
+ * bytes (illumos' kernel packs its 32-bit forms to match), sparc on 8.
+ * A 64-bit argument comes in two words, low word first on i386, high
+ * word first on sparc; a 64-bit result goes back the same way, in
+ * %eax:%edx or %o0:%o1.
+ */
+#ifdef CONFIG_X86_64
+#define IL_PACK32	__packed
+#else
+#define IL_PACK32
+#endif
+
+const char *illumos_machine(void);
+
+static inline u64 il32_arg64(struct abi_ctx *ctx, int i)
+{
+#ifdef ABI_ARCH_SPARC
+	return (u64)ctx->args[i] << 32 | (u32)ctx->args[i + 1];
+#else
+	return (u64)ctx->args[i + 1] << 32 | (u32)ctx->args[i];
+#endif
+}
+
+static inline long il32_ret64(struct abi_ctx *ctx, u64 v)
+{
+#ifdef ABI_ARCH_SPARC
+	illumos_retval2(ctx, (u32)v);
+	return (u32)(v >> 32);
+#else
+	illumos_retval2(ctx, v >> 32);
+	return (u32)v;
+#endif
+}
+
 #ifdef ABI_ARCH_SPARC		/* sparc.c */
 struct linux_binprm;
 int illumos_decode(struct abi_ctx *ctx);

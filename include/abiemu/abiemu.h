@@ -460,6 +460,28 @@ struct abi_linux_sigframe {
 	sigset_t		mask;
 	u64			rwin_save;
 };
+
+/*
+ * ... and a 32-bit task's (struct rt_signal_frame32): entered with %sp
+ * at the frame (no bias) and the same arguments; the registers are a
+ * pt_regs32 (%psr, pc, npc, %y, %g0-%o7), the upper halves of a V8+
+ * program's globals and outs in v8plus when g_upper[0] is the magic.
+ */
+struct abi_linux_sigframe_sp32 {
+	struct sparc_stackf32	ss;
+	s32			info[32];	/* compat siginfo */
+	u32			psr, pc, npc, y;
+	u32			u_regs[16];
+	u32			mask[2];
+	u32			fpu_save;
+	u32			insns[2];
+	u32			ss_sp;
+	s32			ss_flags;
+	u32			ss_size;
+	u32			extra_size;
+	u32			g_upper[8], o_upper[8], asi;
+	u32			rwin_save;
+} __aligned(8);
 #else
 /*
  * arm64 (struct rt_sigframe): the handler is entered with sp at the

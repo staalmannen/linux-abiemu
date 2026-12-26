@@ -148,7 +148,7 @@ run-mips64:
 
 # sparc64: the BSD workload and the threads tests on the sparc64 roots
 # (fetch-roots.sh roots bsdsparc64: NetBSD and OpenBSD sparc64; illumossparc:
-# Tribblix's sparcv9 programs) in
+# Tribblix's sparcv9 and V8+ programs) in
 # qemu-system-sparc64 (sun4u), with a sparc64 kernel, a static sparc64
 # busybox and modules built with sparc64-linux-gnu-:
 #   make run-sparc64 KERNEL=vmlinux BUSYBOX=sparc/busybox MODTOP=build-sparc

@@ -918,7 +918,7 @@ The sparc64 port (`ABI_ARCH_SPARC`) has the most unusual entry path:
 ### illumos on sparc64
 
 The `illumos` module also builds for sparc64 (`illumos/sparc.c`), for
-64-bit (sparcv9) programs:
+64-bit (sparcv9) and 32-bit (V8+) programs:
 
 * A call is `ta 0x40` (`ta 8` for 32-bit programs), with the number
   in `%g1` and the results in `%o0` and `%o1`, the carry set on an
@@ -934,8 +934,8 @@ The `illumos` module also builds for sparc64 (`illumos/sparc.c`), for
 * `%g7` is libc's `curthread`. As on amd64 (`%fs`), libc reads through
   it before setting it, so at exec it points at a zeroed page, which
   also holds `sun4u` for `AT_SUN_PLATFORM`.
-* `mmapobj()` takes `EM_SPARCV9` objects (and `EM_SPARC32PLUS`/`EM_SPARC`
-  for the 32-bit ones to come).
+* `mmapobj()` takes `EM_SPARCV9` objects, and `EM_SPARC32PLUS`/`EM_SPARC`
+  ones for 32-bit programs.
 * Signals: the illumos `ucontext_t` is the one NetBSD/sparc64 inherited
   (the mcontext at 64, 736 bytes), so it is made and returned into as
   NetBSD's is: libc's `sigacthandler` leaves through `setcontext()`,
@@ -946,10 +946,34 @@ The `illumos` module also builds for sparc64 (`illumos/sparc.c`), for
   biased `%o6`, `_lwp_start` in `%o7` and the thread in `%g7`, which
   is the clone's TLS. Door servers find their `door_results` at
   `%sp + 2047 + 176`.
-* Not yet: 32-bit programs (the shell and most commands of a Tribblix
-  root are V8+), whose table of calls is still the i386 one, and
-  `/proc`, whose `lwpstatus` and register files have the amd64 and
-  i386 layouts (`illumos/noproc.c` stands in for it on sparc).
+* 32-bit programs (the shell and most commands of a Tribblix root are
+  V8+) run as Linux compat tasks, which the core takes for a
+  personality with a 32-bit table (`ABI_EM32` is `EM_SPARC32PLUS`, and
+  `EM_SPARC` too). The i386 table serves them, with Linux's 32-bit
+  sparc calls (the same numbers as the 64-bit ones) and two
+  differences: a 64-bit value in two arguments or results comes high
+  word first (`il32_arg64()`, `il32_ret64()`), and 64-bit members of
+  structures are 8-byte aligned (`IL_PACK32` packs them on x86 only:
+  `stat64`, `statvfs64`, and on amd64 `door_desc_t`/`door_info_t`).
+  `ld.so.1` runs a V8+ object only if `AT_FLAGS` says the processor
+  can (`EF_SPARC_32PLUS | EF_SPARC_SUN_US1 | EF_SPARC_SUN_US3`), and
+  the `AT_SUN_HWCAP` bits are illumos' own. `ucontext32_t` (448 bytes,
+  19 registers at 40 with the condition codes in `%psr`) is converted
+  to and from the 64-bit form for `getcontext()`; signal frames are
+  built from Linux's `rt_signal_frame32` and returned into through
+  it, as for 64-bit programs, with a 96-byte save area for the
+  handler; door results are at `%sp + 96`.
+* `uname()` and `systeminfo()` say `sun4u`, `sparc` and `sparcv9`, or
+  the module's `machine=`. `ld.so.1` picks libc's machine-specific
+  routines by that name, and the `sun4u` `memcpy` uses VIS `alignaddr`
+  and `faligndata`, which keep the alignment in `%gsr`. Guests of
+  QEMU's sparc64 (as of the version used here) lose `%gsr` now and then,
+  native Linux programs too, so the tests load the module with
+  `machine=sun4`, a name with no such routines, and libc uses its
+  generic ones.
+* Not yet: `/proc`, whose `lwpstatus` and register files have the
+  amd64 and i386 layouts (`illumos/noproc.c` stands in for it on
+  sparc).
 
 Plan 9 sparc programs (`kc`/`kl`) are not supported, as they cannot
 work under Linux's window handling. kencc's sparc code is flat: it never

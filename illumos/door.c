@@ -28,6 +28,7 @@
 #include <linux/mount.h>
 #include <linux/mman.h>
 #include <linux/slab.h>
+#include <linux/unaligned.h>
 #include <linux/xarray.h>
 #include <linux/cred.h>
 #include <linux/pid_namespace.h>
@@ -77,13 +78,30 @@
 #define DOOR_MAX_DATA		(16 << 20)	/* our limit on one transfer */
 #define DOOR_MAX_DESC		1024
 
-/* the illumos structures, amd64 (door_desc_t and door_info_t pack(4)) */
+/*
+ * The illumos structures.  door_desc_t and door_info_t are pack(4) on
+ * amd64 only (to match i386); elsewhere their 64-bit members are
+ * aligned, and either way they are the same in both models.
+ */
+#ifdef CONFIG_X86_64
 struct il_door_desc {
 	u32	d_attributes;
 	s32	d_descriptor;
 	u32	d_id[2];		/* u64, 4 byte aligned */
 	s32	d_resv[2];
 } __packed;
+#define IL_DOOR_DESC_SIZE	24
+#define IL_DOOR_INFO_SIZE	48
+#else
+struct il_door_desc {
+	u32	d_attributes, pad0;
+	s32	d_descriptor, pad1;	/* the union is 8 byte aligned */
+	u32	d_id[2];		/* u64, in memory order */
+	s32	d_resv[2];
+};
+#define IL_DOOR_DESC_SIZE	32
+#define IL_DOOR_INFO_SIZE	56
+#endif
 
 struct il_door_info {
 	s32	di_target;
@@ -92,7 +110,7 @@ struct il_door_info {
 	u32	di_attributes;
 	u64	di_uniquifier;
 	s32	di_resv[4];
-} __packed;
+} IL_PACK32;
 
 struct il_door_arg {
 	u64	data_ptr;
@@ -143,8 +161,8 @@ struct il_door_return_desc32 {
 };
 
 static_assert(sizeof(struct il_door_results32) == 32);
-static_assert(sizeof(struct il_door_desc) == 24);
-static_assert(sizeof(struct il_door_info) == 48);
+static_assert(sizeof(struct il_door_desc) == IL_DOOR_DESC_SIZE);
+static_assert(sizeof(struct il_door_info) == IL_DOOR_INFO_SIZE);
 static_assert(sizeof(struct il_door_results) == 64);
 
 /* where server threads wait: a process, or a DOOR_PRIVATE door */
@@ -629,8 +647,7 @@ static long desc_give(struct file **f, unsigned int n, struct il_door_desc *dd)
 				dd[i].d_attributes |= DOOR_LOCAL;
 			if (d->revoked)
 				dd[i].d_attributes |= DOOR_REVOKED;
-			dd[i].d_id[0] = lower_32_bits(d->id);
-			dd[i].d_id[1] = upper_32_bits(d->id);
+			put_unaligned(d->id, (u64 *)dd[i].d_id);
 		}
 		fd_install(fd, f[i]);
 		f[i] = NULL;
@@ -1061,10 +1078,10 @@ static long dispatch(struct abi_ctx *ctx, struct il_dcall *c, int nservers,
 	} else if (copy_to_user((void __user *)resp, &dr, sizeof(dr)))
 		return -E2BIG;
 #ifdef ABI_ARCH_SPARC
-	/* libc finds the results at %sp + BIAS + MINFRAME (176) */
-	if (ssize && base - resp + 176 > ssize)
+	/* libc finds the results at %sp + BIAS + MINFRAME (176; 96 32-bit) */
+	if (ssize && base - resp + (is32 ? 96 : 176) > ssize)
 		return -E2BIG;
-	abi_regs_set_sp(ctx->regs, resp - 176);
+	abi_regs_set_sp(ctx->regs, resp - (is32 ? 96 : 176));
 	ctx->regs->u_regs[UREG_I7] = 0;	/* the stack ends here */
 #else
 	ctx->regs->sp = resp;

@@ -123,6 +123,7 @@ PROGSS64 = $(if $(wildcard $(OBS64)/usr/lib/libpthread.so.*),sparc64/pthreads-op
 
 ILS64 = $(ROOTS)/illumossparc
 PROGSS64 += $(if $(wildcard $(ILS64)/lib/sparcv9/libc.so.1),$(foreach p,pthreads sockets doors,sparc64/$(p)-illumos))
+PROGSS64 += $(if $(wildcard $(ILS64)/lib/libc.so.1),$(foreach p,pthreads sockets doors,sparc64/$(p)32-illumos))
 sparc64: $(PROGSS64)
 
 # illumos sparcv9 (fetch-roots.sh roots illumossparc): ld.so.1 as the
@@ -135,6 +136,17 @@ sparc64/%-illumos: %.c start-illumos-sparcv9.S
 	   --hash-style=sysv -rpath-link=$(ILS64)/lib/sparcv9 --allow-shlib-undefined \
 	   sparc64/start-illumos.o $@.o $(ILS64)/lib/sparcv9/libsocket.so.1 \
 	   $(ILS64)/lib/sparcv9/libc.so.1
+	printf '\006' | dd of=$@ bs=1 seek=7 conv=notrunc status=none
+
+# ... and 32-bit (V8+) ones, against /lib
+sparc64/%32-illumos: %.c start-illumos-sparc.S
+	@mkdir -p sparc64
+	$(CCS64) -m32 -mcpu=ultrasparc $(filter-out -mcmodel=%,$(CFLAGSS64)) -DOS_ILLUMOS -c $*.c -o $@.o
+	$(CCS64) -m32 -mcpu=ultrasparc -c start-illumos-sparc.S -o sparc64/start-illumos32.o
+	$(LDS64) -m elf32_sparc -o $@ -no-pie -e _start --dynamic-linker=/usr/lib/ld.so.1 \
+	   --hash-style=sysv -rpath-link=$(ILS64)/lib --allow-shlib-undefined \
+	   sparc64/start-illumos32.o $@.o $(ILS64)/lib/libsocket.so.1 \
+	   $(ILS64)/lib/libc.so.1
 	printf '\006' | dd of=$@ bs=1 seek=7 conv=notrunc status=none
 
 sparc64/%-netbsd: %.c start-netbsd-sparc64.S

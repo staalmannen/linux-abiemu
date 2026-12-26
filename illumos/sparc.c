@@ -102,8 +102,6 @@ int illumos_probe_elf(struct linux_binprm *bprm, const struct elfhdr *eh)
 	       !strcmp(interp, "/lib/sparcv9/ld.so.1");
 }
 
-#define IL_PLATFORM	"sun4u"
-
 /*
  * illumos' auxv_t is { int a_type; union { long a_val; ... } }: the type
  * is the first 4 bytes of the slot, which ld.so.1 reads with a 32-bit
@@ -111,8 +109,21 @@ int illumos_probe_elf(struct linux_binprm *bprm, const struct elfhdr *eh)
  */
 static void il_sparc_auxv(struct abi_auxv *av, unsigned long uaddr, void *arg)
 {
+	bool is32 = test_thread_flag(TIF_32BIT);
+
 	illumos_auxv(av, uaddr, arg);
-	if (!test_thread_flag(TIF_32BIT))
+	/*
+	 * ld.so.1 runs a V8+ object only if AT_FLAGS says the processor
+	 * can (EF_SPARC_32PLUS | EF_SPARC_SUN_US1 | EF_SPARC_SUN_US3, as
+	 * illumos gives a 32-bit process); AT_SUN_HWCAP names the
+	 * instructions libc may use: mul32, div32, fsmuld, v8plus, popc,
+	 * vis (an UltraSPARC I).
+	 */
+	if (av->type == AT_FLAGS && is32)
+		av->val = 0x100 | 0x200 | 0x800;
+	if (av->type == 2009)			/* AT_SUN_HWCAP */
+		av->val = 0x01 | 0x02 | 0x04 | 0x08 | 0x10 | 0x20;
+	if (!is32)
 		av->type <<= 32;
 }
 
@@ -128,8 +139,8 @@ void illumos_exec_setup(struct pt_regs *regs)
 	 */
 	page = abi_map_anon(0, PAGE_SIZE, PROT_READ | PROT_WRITE, 0);
 	if (!IS_ERR_VALUE(page) &&
-	    !copy_to_user((void __user *)page + off, IL_PLATFORM,
-			  sizeof(IL_PLATFORM)))
+	    !copy_to_user((void __user *)page + off, illumos_machine(),
+			  min_t(size_t, strlen(illumos_machine()), 63)))
 		plat = page + off;
 	abi_auxv_rewrite(abi_exec_sp(regs), il_sparc_auxv, &plat);
 	regs->u_regs[UREG_G1] = 0;	/* no atexit() handler from a loader */

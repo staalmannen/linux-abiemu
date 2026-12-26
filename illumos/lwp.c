@@ -124,6 +124,31 @@ long il32_lwp_create(struct abi_ctx *ctx)
 				    false);
 }
 
+#else
+/*
+ * lwp_create() of a 32-bit SPARC program: ucontext32_t has the mask at
+ * 8 and the 19 registers (%psr, pc, npc, %y, %g1-%g7, %o0-%o7) at 40;
+ * the stack pointer is not biased.
+ */
+long il32_lwp_create(struct abi_ctx *ctx)
+{
+	enum { PC = 1, G7 = 10, O0 = 11, O6 = 17, O7 = 18 };
+	u32 g[19], mask[2];
+
+	if (ctx->args[1] & ~(LWP_DAEMON | LWP_DETACHED | LWP_SUSPENDED))
+		return -EINVAL;
+	if (copy_from_user(g, (void __user *)ctx->args[0] + 40, sizeof(g)) ||
+	    copy_from_user(mask, (void __user *)ctx->args[0] + 8, sizeof(mask)))
+		return -EFAULT;
+	ctx->priv[0] = illumos_sigset_to_linux(mask);
+	ctx->priv[1] = ctx->args[2];
+	ctx->priv[2] = ctx->args[1];
+	ctx->post = il_lwp_create_post;
+	ctx->flags |= BSD_F_RA;
+	ctx->priv[5] = g[O7];
+	return abi_bsd_clone_thread(ctx, g[PC], g[O0], g[O6], g[G7], 0, 0,
+				    false);
+}
 #endif
 
 /* fork hooks: the new LWP's registers, signal mask and hold */

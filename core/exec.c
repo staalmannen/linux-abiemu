@@ -50,7 +50,8 @@ static bool abi_elf_ok(const struct elfhdr *eh)
 }
 
 /*
- * A 32-bit image (i386 on x86-64, arm on arm64, n32 or o32 on mips64):
+ * A 32-bit image (i386 on x86-64, arm on arm64, n32 or o32 on mips64,
+ * V8+ or V8 on sparc64):
  * its header in the 64-bit form (class still ELFCLASS32), for the
  * personalities that run 32-bit programs.
  */
@@ -58,6 +59,8 @@ static bool abi_elf_ok(const struct elfhdr *eh)
 #define ABI_EM32	EM_386
 #elif defined(CONFIG_MIPS)
 #define ABI_EM32	EM_MIPS
+#elif defined(CONFIG_SPARC64)
+#define ABI_EM32	EM_SPARC32PLUS	/* (and EM_SPARC, below) */
 #elif defined(CONFIG_COMPAT)
 #define ABI_EM32	EM_ARM
 #else
@@ -72,7 +75,9 @@ static bool abi_elf32_ok(const void *buf, struct elfhdr *eh)
 		return false;	/* (no 32-bit programs here) */
 	if (memcmp(h->e_ident, ELFMAG, SELFMAG) ||
 	    h->e_ident[EI_CLASS] != ELFCLASS32 ||
-	    h->e_ident[EI_DATA] != ELF_DATA || h->e_machine != ABI_EM32 ||
+	    h->e_ident[EI_DATA] != ELF_DATA ||
+	    (h->e_machine != ABI_EM32 &&
+	     !(IS_ENABLED(CONFIG_SPARC64) && h->e_machine == EM_SPARC)) ||
 	    (h->e_type != ET_EXEC && h->e_type != ET_DYN) ||
 	    h->e_phentsize != sizeof(struct elf32_phdr) ||
 	    !h->e_phnum || h->e_phnum > 64)
