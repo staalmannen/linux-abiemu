@@ -9,17 +9,19 @@
 typedef unsigned long size_t;
 typedef long ssize_t;
 typedef unsigned long uintptr_t;
+typedef long long int64_t;
+typedef unsigned long long uint64_t;
 
 struct kevent {
 	uintptr_t	ident;
 	short		filter;
 	unsigned short	flags;
 	unsigned int	fflags;
-	long		data;
+	int64_t		data;
 	void		*udata;
-	unsigned long	ext[4];
+	uint64_t	ext[4];
 };
-struct timespec { long tv_sec, tv_nsec; };
+struct timespec { int64_t tv_sec; long tv_nsec; };	/* 64-bit time_t */
 
 #define EVFILT_READ	(-1)
 #define EVFILT_WRITE	(-2)

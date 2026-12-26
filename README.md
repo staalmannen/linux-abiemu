@@ -102,7 +102,7 @@ sudo scripts/abiemu-chroot plan9 /srv/roots/9front     # rc
 sudo scripts/abiemu-chroot illumos /srv/roots/omnios /usr/bin/ksh93
 scripts/fetch-roots.sh /srv/roots bsd386    # i386 FreeBSD, NetBSD and OpenBSD
 sudo scripts/abiemu-chroot openbsd /srv/roots/bsd386/openbsd
-scripts/fetch-roots.sh /srv/roots bsdarmv7  # armv7 NetBSD and OpenBSD (on arm64)
+scripts/fetch-roots.sh /srv/roots bsdarmv7  # armv7 FreeBSD, NetBSD and OpenBSD (on arm64)
 ```
 
 For BSD and illumos roots, `abiemu-chroot` also gives `/dev/fd` and
@@ -317,9 +317,10 @@ once for 32-bit arm: an x86 guest first builds the libraries, rc, a few
 commands, the compiler (`7c`/`7l` or `5c`/`5l`) and a test program with
 the compilers of `tests/roots/9front386`; the arm64 guest then runs
 them, the compiler included (the arm ones as AArch32 tasks). It also
-runs the workload and the pthreads and process-shared tests on the
-armv7 NetBSD and OpenBSD roots (`fetch-roots.sh tests/roots bsdarmv7`),
-as AArch32 tasks. It needs an arm64 kernel image with its
+runs the workload and the pthreads, kqueue, process-shared and robust
+mutex tests on the armv7 FreeBSD, NetBSD and OpenBSD roots
+(`fetch-roots.sh tests/roots bsdarmv7`; FreeBSD's from its pkgbase
+packages on pkg.freebsd.org), as AArch32 tasks. It needs an arm64 kernel image with its
 modules, a static arm64 busybox, and the modules from
 `scripts/cross-build.sh`:
 
@@ -517,14 +518,14 @@ Working (tested):
   arm64: rc, cat, ls, wc and `5c`/`5l` built by 9front's compilers,
   the arm compiler making the same object and binary as the amd64 one.
   Not done yet for arm programs: `/proc` registers for acid.
-* armv7 NetBSD 10.1 and OpenBSD 7.9 programs on an arm64 kernel, as
-  AArch32 tasks: their call conventions (NetBSD's number in the `svc`
-  immediate, OpenBSD's in `r12`), the EABI layout of their structures,
-  their own arm signal frames, threads (`_lwp_create`, `__tfork`) and
-  TLS in `TPIDRURO`. Their shells, `ls`, `date`, signals, pipelines and
-  pthreads work (`make run-arm64`). FreeBSD armv7 is wired the same
-  way (number in `r7`) but untested: FreeBSD publishes no armv7 base
-  set outside SD card images.
+* armv7 FreeBSD 14.5, NetBSD 10.1 and OpenBSD 7.9 programs on an arm64
+  kernel, as AArch32 tasks: their call conventions (FreeBSD's number
+  in `r7`, NetBSD's in the `svc` immediate, OpenBSD's in `r12`), the
+  EABI layout of their structures, their own arm signal frames,
+  threads (`thr_new`, `_lwp_create`, `__tfork`) and TLS in `TPIDRURO`
+  (FreeBSD's `sysarch(ARM_SET_TP)`). Their shells, `ls`, `date`,
+  signals, pipelines, kqueue, pthreads and FreeBSD's robust mutexes
+  work (`make run-arm64`).
 * OpenBSD's dynamic linker: `mquery` to find room for a library, maps
   with `__MAP_NOREPLACE`, the executable's base in `AT_BASE` for a
   static PIE, and binaries marked `ELFOSABI_OPENBSD`.
@@ -598,9 +599,9 @@ also run on arm64. The plan for other architectures, in this order:
    there. The core turns a personality's Linux calls into the arm EABI
    ones for those tasks (`core/nrarm.h`). The armv7 NetBSD and OpenBSD
    work the same way, with their own call conventions, structure
-   layout, signal frames and threads. Still to do: testing FreeBSD
-   armv7 (no base set outside SD card images), and arm kernels
-   themselves (a 32-bit host).
+   layout, signal frames and threads, and so does FreeBSD armv7 (from
+   its pkgbase packages). Still to do: arm kernels themselves (a 32-bit
+   host).
 4. **mips64**, then **mips** (9front has `vc`/`vl` for 32-bit mips, and
    no mips64 compiler).
 5. **sparc64**: illumos/OpenSolaris and, for older programs, Solaris

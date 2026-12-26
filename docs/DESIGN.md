@@ -695,7 +695,7 @@ gives the handler `R0` = the 17-word `Ureg` (`r0`-`r12`, `sp`, `link`,
 `type`, `psr`, `pc`), built from the compat signal frame; `noted`
 copies it back with only NZCVQ taken from `psr`.
 
-The armv7 BSDs (NetBSD `earmv7hf`, OpenBSD `armv7`) go through the
+The armv7 BSDs (FreeBSD `armv7`, NetBSD `earmv7hf`, OpenBSD `armv7`) go through the
 same paths as their i386 programs (`abi_user32()`), with the layout
 helpers knowing arm:
 
@@ -706,7 +706,8 @@ helpers knowing arm:
   (EABI; NetBSD's table has the pads explicitly). Errors set the carry
   flag; a second result goes in `r1`. The TLS base is `TPIDRURO`, which
   Linux loads from `tp_value` for a compat task, set by `CLONE_SETTLS`
-  for a new thread.
+  for a new thread (FreeBSD sets it with `sysarch(ARM_SET_TP, tp)`, the
+  pointer itself as the argument).
 * Layout: EABI aligns 64-bit members to 8 bytes, unlike i386, and all
   three BSDs have a 64-bit `time_t` there. So `stat`, `timespec`,
   `timeval` and `dirent` have the 64-bit programs' layout (a 32-bit
@@ -714,6 +715,9 @@ helpers knowing arm:
   structures with longs or pointers (`statvfs`, `kevent`, `rusage`,
   `cmsghdr` alignment: 8 for NetBSD and OpenBSD, 4 for FreeBSD) get
   their own arm form. `abi_bsd_i386()` names the i386-only cases.
+  FreeBSD i386's 32-bit `time_t` let its `gettimeofday`, `getrusage`,
+  `[gs]etitimer` and `select` pass straight to Linux; on arm they take
+  the converting handlers the other BSDs use.
 * Signals: the handler gets the BSD's own arm frame
   (`abi_bsd_sigarm_get()` reads the registers, mask and siginfo from
   Linux's compat frame, `abi_bsd_sigarm_put()` writes them back with
@@ -721,9 +725,16 @@ helpers knowing arm:
   `struct sigframe_siginfo` with the `ucontext` (registers at 40, TLS
   base at 384), `r0`-`r2` and `r5` set; OpenBSD: `struct sigframe` with
   its `sigcontext`. Both siginfo unions start at 16 (they hold 64-bit
-  members). The handler returns into the A32 trampoline.
-* Threads: NetBSD's `_lwp_create` reads the arm `ucontext`;
-  `getcontext` writes the 32-bit one (writing the 64-bit one would run
+  members). FreeBSD: `struct sigframe { siginfo; ucontext; vfp }`, all
+  4-byte members, the registers at the start of the mcontext. The
+  handler returns into the A32 trampoline.
+* Exec: FreeBSD's arm `_start` gets `r0` the stack and `lr` the entry,
+  as its `exec_setregs`; every BSD reads the aux vector at the 32-bit
+  `sp` (`abi_regs_sp()`).
+* Threads: FreeBSD's `thr_new` starts the thread with its argument in
+  `r0` and `sp` the 8-aligned stack top, and its robust mutex lists
+  hold 4-byte pointers; NetBSD's `_lwp_create` reads the arm
+  `ucontext`; `getcontext` (both) writes the 32-bit one (writing the 64-bit one would run
   over the caller's frame). The core puts back only `r0`-`r12` after a
   call: `r13`/`r14` are an AArch32 task's `sp` and `lr`, which a new
   thread's `clone` has just set.

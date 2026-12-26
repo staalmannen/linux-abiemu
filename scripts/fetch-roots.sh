@@ -32,9 +32,10 @@
 #          500 MB of downloads.  Not fetched unless asked for by name.
 # bsdarm64: the same for arm64 (bsdarm64/freebsd, ...), for an arm64
 #          kernel (tests/run-qemu.sh with ARCH=arm64).  By name only.
-# bsdarmv7: the same for 32-bit arm (bsdarmv7/netbsd, bsdarmv7/openbsd),
-#          whose programs run on an arm64 kernel as AArch32 tasks.  By
-#          name only.
+# bsdarmv7: the same for 32-bit arm (bsdarmv7/freebsd, bsdarmv7/netbsd,
+#          bsdarmv7/openbsd), whose programs run on an arm64 kernel as
+#          AArch32 tasks; FreeBSD's from its pkgbase packages (it has
+#          no armv7 base set).  By name only.
 set -e
 TOP=$(cd "$(dirname "$0")/.." && pwd)
 DEST=${1:-$TOP/tests/roots}
@@ -214,13 +215,45 @@ if want illumos && [ ! -e "$DEST/illumos/lib/amd64/ld.so.1" ]; then
 	rm -rf "$TMP"
 fi
 # bsdset <set> <name> <url>: the parts of a base set that run its commands
+# A FreeBSD pkgbase repository's packages as a base set, in $2:
+# pkgbase REPO-URL FILE PACKAGE...
+pkgbase() {
+	repo=$1 out=$2
+	shift 2
+	PT=$(mktemp -d)
+	curl -sSfL -o "$PT/site.pkg" "$repo/packagesite.pkg"
+	mkdir "$PT/site" "$PT/root"
+	tar -xf "$PT/site.pkg" -C "$PT/site"
+	python3 -I -c '
+import json, sys
+want = set(sys.argv[2:])
+for line in open(sys.argv[1]):
+    d = json.loads(line)
+    if d["name"] in want:
+        print(d["repopath"])
+' "$PT/site/packagesite.yaml" "$@" | while read -r p; do
+		curl -sSfL -o "$PT/p.pkg" "$repo/$p"
+		tar -xf "$PT/p.pkg" -C "$PT/root" --no-same-owner
+	done
+	rm -f "$PT"/root/+*
+	tar -cf "$out" -C "$PT/root" .
+	rm -rf "$PT"
+}
+
 bsdset() {
 	T=$DEST/$1/$2
 	[ -x "$T/bin/sh" ] && return 0
 	shift
 	echo "== $1 ($2)"
 	TMP=$(mktemp -d)
-	curl -sSfL -o "$TMP/base" "$2"
+	case $2 in
+	*pkg.freebsd.org*)
+		pkgbase "$2" "$TMP/base" FreeBSD-runtime FreeBSD-clibs \
+		    FreeBSD-utilities FreeBSD-libcasper FreeBSD-libexecinfo \
+		    FreeBSD-libbsm FreeBSD-zoneinfo ;;
+	*)
+		curl -sSfL -o "$TMP/base" "$2" ;;
+	esac
 	mkdir -p "$T"
 	tar -xf "$TMP/base" -C "$T" --no-same-owner \
 	    --wildcards './bin' './lib' './libexec' './etc' './usr/libexec' \
@@ -263,6 +296,7 @@ if want bsdarm64; then
 fi
 
 if want bsdarmv7; then
+	bsdset bsdarmv7 freebsd https://pkg.freebsd.org/FreeBSD:14:armv7/base_release_5
 	bsdset bsdarmv7 netbsd https://cdn.netbsd.org/pub/NetBSD/NetBSD-10.2/evbarm-earmv7hf/binary/sets/base.tgz
 	bsdset bsdarmv7 openbsd https://cdn.openbsd.org/pub/OpenBSD/7.9/armv7/base79.tgz
 	chmod a+x "$DEST/bsdarmv7/openbsd/usr/libexec/ld.so" 2>/dev/null || true

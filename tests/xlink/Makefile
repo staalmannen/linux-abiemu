@@ -60,12 +60,22 @@ arm64/%-openbsd: %.c start-openbsd-arm64.S
 CC32A ?= arm-linux-gnueabihf-gcc
 LD32A ?= arm-linux-gnueabihf-ld
 CFLAGS32A = -O1 -fno-stack-protector -fno-pie -fno-builtin -marm -march=armv7-a+fp -mfloat-abi=hard
+FB32A = $(ROOTS)/bsdarmv7/freebsd
 NB32A = $(ROOTS)/bsdarmv7/netbsd
 OB32A = $(ROOTS)/bsdarmv7/openbsd
-PROGS32A = $(if $(wildcard $(NB32A)/usr/lib/libpthread.so.1),armv7/pthreads-netbsd armv7/pshared-netbsd) \
+PROGS32A = $(if $(wildcard $(FB32A)/lib/libthr.so.3),armv7/pthreads-freebsd armv7/kqueue-freebsd armv7/pshared-freebsd armv7/robust-freebsd) \
+	$(if $(wildcard $(NB32A)/usr/lib/libpthread.so.1),armv7/pthreads-netbsd armv7/pshared-netbsd) \
 	$(if $(wildcard $(OB32A)/usr/lib/libpthread.so.*),armv7/pthreads-openbsd)
 
 armv7: $(PROGS32A)
+
+armv7/%-freebsd: %.c start-freebsd-armv7.S
+	@mkdir -p armv7
+	$(CC32A) $(CFLAGS32A) -DOS_FREEBSD -c $*.c -o $@.o
+	$(CC32A) -c start-freebsd-armv7.S -o armv7/start-freebsd.o
+	$(LD32A) -o $@ -no-pie --dynamic-linker=/libexec/ld-elf.so.1 -rpath-link=$(FB32A)/lib \
+	   armv7/start-freebsd.o $@.o $(FB32A)/lib/libthr.so.3 $(FB32A)/lib/libc.so.7
+	printf '\011' | dd of=$@ bs=1 seek=7 conv=notrunc status=none
 
 armv7/%-netbsd: %.c start-netbsd-armv7.S
 	@mkdir -p armv7
