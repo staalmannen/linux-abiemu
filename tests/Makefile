@@ -81,6 +81,17 @@ run-arm64:
 		ARCH=arm64 ./run-qemu.sh $$ROOTS xlink/guest.sh $$(ls xlink/arm64/*-*bsd 2>/dev/null) | \
 			grep -a -E '^(RESULT [a-z0-9]+-|counter|\[)'; \
 	fi
+	@# 32-bit arm BSDs as AArch32 tasks (fetch-roots.sh roots bsdarmv7)
+	@if [ -z "$(MODTOP)" ]; then :; \
+	elif [ ! -d roots/bsdarmv7 ]; then echo "RESULT armv7: SKIP (no roots/bsdarmv7)"; \
+	else \
+		ROOTS="$(foreach o,freebsd netbsd openbsd,$(if $(wildcard roots/bsdarmv7/$(o)/bin/sh),-r $(o)=roots/bsdarmv7/$(o)))"; \
+		ARCH=arm64 ./run-qemu.sh $$ROOTS bsdarmv7/guest.sh workload.sh expected.txt \
+			../scripts/abiemu-chroot | grep -a -E '^(RESULT|MISSING|\[)'; \
+		$(MAKE) -s -C xlink armv7 >/dev/null; \
+		ARCH=arm64 ./run-qemu.sh $$ROOTS xlink/guest.sh $$(ls xlink/armv7/*-*bsd 2>/dev/null) | \
+			grep -a -E '^(RESULT [a-z0-9]+-|counter|\[)'; \
+	fi
 	@if [ -n "$(MODTOP)" ]; then \
 		$(MAKE) -s -C plan9 arm64 >/dev/null && \
 		ARCH=arm64 ./run-qemu.sh plan9/guest.sh plan9/arm64/p9test plan9/arm64/p9net \

@@ -695,6 +695,39 @@ gives the handler `R0` = the 17-word `Ureg` (`r0`-`r12`, `sp`, `link`,
 `type`, `psr`, `pc`), built from the compat signal frame; `noted`
 copies it back with only NZCVQ taken from `psr`.
 
+The armv7 BSDs (NetBSD `earmv7hf`, OpenBSD `armv7`) go through the
+same paths as their i386 programs (`abi_user32()`), with the layout
+helpers knowing arm:
+
+* Calls: NetBSD puts the number in the `svc` immediate (`0xa000nn`;
+  Thumb code passes it in `r0` and the real `r0` in `r12`), OpenBSD in
+  `r12`, FreeBSD in `r7` (`a32_conv` in the ops). Arguments are `r0`-
+  `r3`, then the user stack; a 64-bit argument starts on an even word
+  (EABI; NetBSD's table has the pads explicitly). Errors set the carry
+  flag; a second result goes in `r1`. The TLS base is `TPIDRURO`, which
+  Linux loads from `tp_value` for a compat task, set by `CLONE_SETTLS`
+  for a new thread.
+* Layout: EABI aligns 64-bit members to 8 bytes, unlike i386, and all
+  three BSDs have a 64-bit `time_t` there. So `stat`, `timespec`,
+  `timeval` and `dirent` have the 64-bit programs' layout (a 32-bit
+  `long` and its padding read the same, masked when read), while
+  structures with longs or pointers (`statvfs`, `kevent`, `rusage`,
+  `cmsghdr` alignment: 8 for NetBSD and OpenBSD, 4 for FreeBSD) get
+  their own arm form. `abi_bsd_i386()` names the i386-only cases.
+* Signals: the handler gets the BSD's own arm frame
+  (`abi_bsd_sigarm_get()` reads the registers, mask and siginfo from
+  Linux's compat frame, `abi_bsd_sigarm_put()` writes them back with
+  only NZCVQ and the Thumb bit taken from the program). NetBSD:
+  `struct sigframe_siginfo` with the `ucontext` (registers at 40, TLS
+  base at 384), `r0`-`r2` and `r5` set; OpenBSD: `struct sigframe` with
+  its `sigcontext`. Both siginfo unions start at 16 (they hold 64-bit
+  members). The handler returns into the A32 trampoline.
+* Threads: NetBSD's `_lwp_create` reads the arm `ucontext`;
+  `getcontext` writes the 32-bit one (writing the 64-bit one would run
+  over the caller's frame). The core puts back only `r0`-`r12` after a
+  call: `r13`/`r14` are an AArch32 task's `sp` and `lr`, which a new
+  thread's `clone` has just set.
+
 `scripts/cross-build.sh` builds the modules in a copy of the tree for
 another architecture, and `tests/run-qemu.sh` with `ARCH=arm64` boots
 `qemu-system-aarch64 -M virt -cpu max` with an arm64 distribution kernel

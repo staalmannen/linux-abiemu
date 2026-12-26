@@ -97,7 +97,8 @@ static long openbsd_put_stat(const struct kstat *k, void __user *ubuf)
 {
 	struct openbsd_stat st;
 
-	if (abi_user32(current_pt_regs()))
+	/* (arm: the 64-bit layout, see abi_bsd_i386()) */
+	if (abi_bsd_i386(current_pt_regs()))
 		return openbsd_put_stat32(k, ubuf);
 
 	memset(&st, 0, sizeof(st));
@@ -580,7 +581,7 @@ static int openbsd_sysctl_value(const int *mib, unsigned int len, void *buf,
 	case 1 << 16 | 10:	return abi_sysctl_str(buf, utsname()->nodename);
 	case 1 << 16 | 18:	return abi_sysctl_int(buf, NGROUPS_MAX);
 	case 1 << 16 | 22:	return abi_sysctl_str(buf, utsname()->domainname);
-	case 6 << 16 | 1:	return abi_sysctl_str(buf, abi_bsd_machine());
+	case 6 << 16 | 1:	return abi_sysctl_str(buf, abi_bsd_machine("armv7"));
 	case 6 << 16 | 2:	return abi_sysctl_str(buf, "Linux abiemu virtual CPU");
 	case 6 << 16 | 3:
 	case 6 << 16 | 25:	return abi_sysctl_int(buf, num_online_cpus());
@@ -682,6 +683,9 @@ const struct abi_sysent openbsd_sysent[] = {
 	S(pread)	= ABI_PASS("pread", 4, __NR_pread64),
 	S(pwrite)	= ABI_PASS("pwrite", 4, __NR_pwrite64),
 	S(open)		= ABI_EMUL("open", 3, bsd_sys_open),
+	S(obreak)	= ABI_EMUL("break", 1, bsd_sys_obreak),
+	/* 7.9: libc's opens of files pledge allows anyway */
+	S(__pledge_open) = ABI_EMUL("__pledge_open", 3, bsd_sys_open),
 	S(openat)	= ABI_EMUL("openat", 4, bsd_sys_openat),
 	S(close)	= ABI_EMUL("close", 1, bsd_sys_close),
 	S(kqueue)	= ABI_EMUL("kqueue", 0, openbsd_sys_kqueue),

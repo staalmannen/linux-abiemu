@@ -49,9 +49,10 @@ long abi_bsd_clone_thread(struct abi_ctx *ctx, unsigned long ip,
 	/*
 	 * i386: clone(flags, sp, ptid, tls, ctid), where tls would be a
 	 * struct user_desc; the thread gets its %gs descriptor in
-	 * abi_bsd_fork_task() instead.
+	 * abi_bsd_fork_task() instead.  (32-bit arm takes the TLS base, as
+	 * 64-bit programs do: TPIDRURO.)
 	 */
-	if (abi_user32(ctx->regs)) {
+	if (abi_bsd_i386(ctx->regs)) {
 		if (tls) {
 			ctx->flags |= BSD_F_GS;
 			ctx->priv[5] = tls;

@@ -33,7 +33,7 @@
 enum {
 	N_OSTYPE, N_OSRELEASE, N_OSREV, N_VERSION, N_HOSTNAME, N_OSRELDATE,
 	N_ARND, N_USRSTACK, N_NGROUPS, N_IOV_MAX, N_CLOCKRATE, N_ARGMAX,
-	N_BOOTTIME, N_NCPU, N_IDENT, N_MACHINE, N_MODEL, N_BYTEORDER,
+	N_BOOTTIME, N_NCPU, N_IDENT, N_MACHINE, N_MACHINE_ARCH, N_MODEL, N_BYTEORDER,
 	N_PHYSMEM, N_PAGESIZE, N_PAGESIZES, N_OVERCOMMIT, N_CS_PATH,
 	N_MAXFILES, N_ZERO, N_AVAILPAGES,
 };
@@ -69,7 +69,7 @@ static const struct freebsd_sysctl_node {
 	{ "hw.physmem",		{ CTL_HW, 5 },		N_PHYSMEM },
 	{ "hw.usermem",		{ CTL_HW, 6 },		N_PHYSMEM },
 	{ "hw.pagesize",	{ CTL_HW, 7 },		N_PAGESIZE },
-	{ "hw.machine_arch",	{ CTL_HW, 11 },		N_MACHINE },
+	{ "hw.machine_arch",	{ CTL_HW, 11 },		N_MACHINE_ARCH },
 	{ "hw.realmem",		{ CTL_HW, 12 },		N_PHYSMEM },
 	{ "hw.pagesizes",	{ CTL_HW, PSEUDO + 0 },	N_PAGESIZES },
 	{ "hw.availpages",	{ CTL_HW, PSEUDO + 1 },	N_AVAILPAGES },
@@ -110,7 +110,8 @@ static int freebsd_sysctl_value(int what, void *buf, size_t want)
 	case N_OSREV:		return sc_int(buf, 199506);
 	case N_OSRELDATE:	return sc_int(buf, FREEBSD_OSRELDATE);
 	case N_IDENT:		return sc_str(buf, "ABIEMU");
-	case N_MACHINE:		return sc_str(buf, abi_bsd_machine());
+	case N_MACHINE:		return sc_str(buf, abi_bsd_machine("arm"));
+	case N_MACHINE_ARCH:	return sc_str(buf, abi_bsd_machine("armv7"));
 	case N_AVAILPAGES:	return sc_long(buf, totalram_pages());
 	case N_MODEL:		return sc_str(buf, "Linux abiemu virtual CPU");
 	case N_NCPU:		return sc_int(buf, num_online_cpus());

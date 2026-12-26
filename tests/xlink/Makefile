@@ -55,6 +55,34 @@ arm64/%-openbsd: %.c start-openbsd-arm64.S
 	   --hash-style=sysv arm64/start-openbsd.o $@.o \
 	   $(wildcard $(OB64)/usr/lib/libpthread.so.*) $(wildcard $(OB64)/usr/lib/libc.so.*)
 
+# 32-bit arm builds against the armv7 roots (fetch-roots.sh bsdarmv7),
+# into armv7/, run as AArch32 tasks in an arm64 guest (make armv7)
+CC32A ?= arm-linux-gnueabihf-gcc
+LD32A ?= arm-linux-gnueabihf-ld
+CFLAGS32A = -O1 -fno-stack-protector -fno-pie -fno-builtin -marm -march=armv7-a+fp -mfloat-abi=hard
+NB32A = $(ROOTS)/bsdarmv7/netbsd
+OB32A = $(ROOTS)/bsdarmv7/openbsd
+PROGS32A = $(if $(wildcard $(NB32A)/usr/lib/libpthread.so.1),armv7/pthreads-netbsd armv7/pshared-netbsd) \
+	$(if $(wildcard $(OB32A)/usr/lib/libpthread.so.*),armv7/pthreads-openbsd)
+
+armv7: $(PROGS32A)
+
+armv7/%-netbsd: %.c start-netbsd-armv7.S
+	@mkdir -p armv7
+	$(CC32A) $(CFLAGS32A) -DOS_NETBSD -c $*.c -o $@.o
+	$(CC32A) -c start-netbsd-armv7.S -o armv7/start-netbsd.o
+	$(LD32A) -o $@ -no-pie --dynamic-linker=/usr/libexec/ld.elf_so \
+	   --hash-style=sysv armv7/start-netbsd.o $@.o \
+	   $(NB32A)/usr/lib/libpthread.so.1 $(NB32A)/usr/lib/libc.so.12
+
+armv7/%-openbsd: %.c start-openbsd-armv7.S
+	@mkdir -p armv7
+	$(CC32A) $(CFLAGS32A) -DOS_OPENBSD -c $*.c -o $@.o
+	$(CC32A) -c start-openbsd-armv7.S -o armv7/start-openbsd.o
+	$(LD32A) -o $@ -no-pie --dynamic-linker=/usr/libexec/ld.so \
+	   --hash-style=sysv armv7/start-openbsd.o $@.o \
+	   $(wildcard $(OB32A)/usr/lib/libpthread.so.*) $(wildcard $(OB32A)/usr/lib/libc.so.*)
+
 pthreads-freebsd: pthreads.c start-freebsd.S
 	$(CC) $(CFLAGS) -DOS_FREEBSD -c pthreads.c -o $@.o
 	$(CC) -c start-freebsd.S -o start-freebsd.o

@@ -78,6 +78,7 @@ static const struct abi_bsd_ops freebsd_bsd_ops = {
 	.msg_nosignal	= 0x20000,
 	.f_dupfd_cloexec = 17,
 	.a64_conv	= BSD_A64_X8_INDIRECT,	/* number in x8; 0/198 take it from x0 */
+	.a32_conv	= BSD_A32_R7,		/* number in r7 */
 };
 
 static int freebsd_probe_elf(struct linux_binprm *bprm,

@@ -32,6 +32,9 @@
 #          500 MB of downloads.  Not fetched unless asked for by name.
 # bsdarm64: the same for arm64 (bsdarm64/freebsd, ...), for an arm64
 #          kernel (tests/run-qemu.sh with ARCH=arm64).  By name only.
+# bsdarmv7: the same for 32-bit arm (bsdarmv7/netbsd, bsdarmv7/openbsd),
+#          whose programs run on an arm64 kernel as AArch32 tasks.  By
+#          name only.
 set -e
 TOP=$(cd "$(dirname "$0")/.." && pwd)
 DEST=${1:-$TOP/tests/roots}
@@ -257,6 +260,12 @@ if want bsdarm64; then
 	bsdset bsdarm64 netbsd https://cdn.netbsd.org/pub/NetBSD/NetBSD-10.2/evbarm-aarch64/binary/sets/base.tar.xz
 	bsdset bsdarm64 openbsd https://cdn.openbsd.org/pub/OpenBSD/7.9/arm64/base79.tgz
 	chmod a+x "$DEST/bsdarm64/openbsd/usr/libexec/ld.so" 2>/dev/null || true
+fi
+
+if want bsdarmv7; then
+	bsdset bsdarmv7 netbsd https://cdn.netbsd.org/pub/NetBSD/NetBSD-10.2/evbarm-earmv7hf/binary/sets/base.tgz
+	bsdset bsdarmv7 openbsd https://cdn.openbsd.org/pub/OpenBSD/7.9/armv7/base79.tgz
+	chmod a+x "$DEST/bsdarmv7/openbsd/usr/libexec/ld.so" 2>/dev/null || true
 fi
 if want omnios && [ ! -x "$DEST/omnios/usr/bin/ksh93" ]; then
 	echo "== omnios (IPS packages)"

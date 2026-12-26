@@ -172,9 +172,28 @@ static bool kev32(void)
 	return abi_user32(current_pt_regs());
 }
 
+/*
+ * A 32-bit program's struct kevent: abi->size32 is the i386 one; on
+ * arm (EABI) its 64-bit data and the ext array are 8-byte aligned,
+ * which moves them and what follows by 4 bytes (TAIL: the struct's
+ * size rounded to 8).
+ */
+#ifdef CONFIG_X86_64
+#define KEV_ARM		0
+#else
+#define KEV_ARM		4
+#endif
+
+static size_t kev_size32(const struct bsd_kq_abi *abi)
+{
+	if (!KEV_ARM || abi->data_ptr)
+		return abi->size32;
+	return ALIGN(abi->size32 + (abi->wide ? 0 : KEV_ARM), 8);
+}
+
 static size_t kev_size(const struct bsd_kq_abi *abi)
 {
-	return kev32() ? abi->size32 : abi->size;
+	return kev32() ? kev_size32(abi) : abi->size;
 }
 
 static void kev_get32(const struct bsd_kq_abi *abi, const u8 *b,
@@ -188,7 +207,7 @@ static void kev_get32(const struct bsd_kq_abi *abi, const u8 *b,
 		k->data = *(s64 *)(b + 16);
 		k->udata = *(u32 *)(b + 24);
 		if (abi->size32 >= 60)
-			memcpy(k->ext, b + 28, 32);
+			memcpy(k->ext, b + 28 + KEV_ARM, 32);
 		return;
 	}
 	k->filter = *(s16 *)(b + 4);
@@ -199,15 +218,16 @@ static void kev_get32(const struct bsd_kq_abi *abi, const u8 *b,
 		k->udata = *(u32 *)(b + 16);
 		return;
 	}
-	k->data = *(s64 *)(b + 12);
-	k->udata = *(u32 *)(b + 20);
+	k->data = *(s64 *)(b + 12 + KEV_ARM);
+	k->udata = *(u32 *)(b + 20 + KEV_ARM);
 	if (abi->size32 >= 56)
-		memcpy(k->ext, b + 24, 32);
+		memcpy(k->ext, b + 24 + 2 * KEV_ARM, 32);
 }
 
 static void kev_put32(const struct bsd_kq_abi *abi, u8 *b,
 		      const struct kev *k)
 {
+	memset(b, 0, kev_size32(abi));
 	*(u32 *)b = k->ident;
 	if (abi->wide) {
 		*(s32 *)(b + 4) = k->filter;
@@ -216,7 +236,7 @@ static void kev_put32(const struct bsd_kq_abi *abi, u8 *b,
 		*(s64 *)(b + 16) = k->data;
 		*(u32 *)(b + 24) = k->udata;
 		if (abi->size32 >= 60)
-			memcpy(b + 28, k->ext, 32);
+			memcpy(b + 28 + KEV_ARM, k->ext, 32);
 		return;
 	}
 	*(s16 *)(b + 4) = k->filter;
@@ -227,10 +247,10 @@ static void kev_put32(const struct bsd_kq_abi *abi, u8 *b,
 		*(u32 *)(b + 16) = k->udata;
 		return;
 	}
-	*(s64 *)(b + 12) = k->data;
-	*(u32 *)(b + 20) = k->udata;
+	*(s64 *)(b + 12 + KEV_ARM) = k->data;
+	*(u32 *)(b + 20 + KEV_ARM) = k->udata;
 	if (abi->size32 >= 56)
-		memcpy(b + 24, k->ext, 32);
+		memcpy(b + 24 + 2 * KEV_ARM, k->ext, 32);
 }
 
 static int kev_get(const struct bsd_kq_abi *abi, const u8 __user *p,
@@ -239,7 +259,7 @@ static int kev_get(const struct bsd_kq_abi *abi, const u8 __user *p,
 	u8 b[80];
 
 	if (kev32()) {
-		if (!abi->size32 || copy_from_user(b, p, abi->size32))
+		if (!abi->size32 || copy_from_user(b, p, kev_size32(abi)))
 			return -EFAULT;
 		memset(k, 0, sizeof(*k));
 		kev_get32(abi, b, k);
@@ -277,7 +297,7 @@ static int kev_put(const struct bsd_kq_abi *abi, u8 __user *p,
 	memset(b, 0, sizeof(b));
 	if (kev32()) {
 		kev_put32(abi, b, k);
-		return copy_to_user(p, b, abi->size32) ? -EFAULT : 0;
+		return copy_to_user(p, b, kev_size32(abi)) ? -EFAULT : 0;
 	}
 	*(u64 *)b = k->ident;
 	if (abi->wide) {

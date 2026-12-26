@@ -201,6 +201,142 @@ struct openbsd_sigframe {
 
 #define OPENBSD_FRAME_MAGIC	0x6162696f70656e62ULL
 
+#ifdef CONFIG_COMPAT
+/*
+ * 32-bit arm frames (AArch32 tasks): OpenBSD's struct sigframe
+ * { signum, sip, scp, handler; sigcontext; siginfo }; the handler gets
+ * r0 the signal, r1 the siginfo, r2 the sigcontext, sp the frame and lr
+ * our trampoline.  The siginfo union starts at 16 there (it holds a
+ * 64-bit clock_t), the uid and value at 24.  No FP state: it stays in
+ * the Linux frame (sc_fpused 0).
+ */
+struct openbsd_siginfo_arm {
+	s32	signo, code, errno_, pad;
+	union {
+		struct { s32 pid; u32 pad; u32 uid; u32 value; } kill;
+		struct { s32 pid; u32 pad; s64 utime, stime; s32 status; } cld;
+		struct { u32 addr; s32 trapno; } fault;
+		u8 _pad[112];
+	};
+};
+
+struct openbsd_sigcontext_arm {
+	s32	sc_cookie, sc_mask;
+	u32	sc_spsr;
+	u32	sc_r[13];
+	u32	sc_usr_sp, sc_usr_lr, sc_svc_lr, sc_pc;
+	u32	sc_fpused, sc_fpscr;
+	u64	sc_fpreg[32];
+};
+
+struct openbsd_sigframe_arm {
+	s32				signum;
+	u32				sip, scp, handler;
+	struct openbsd_sigcontext_arm	sc;
+	struct openbsd_siginfo_arm	si;
+	u32				magic, lframe;
+};
+
+#define OPENBSD_FRAME_MAGIC_ARM	0x6162696f	/* "abio" */
+
+static int openbsd_sig_deliver_arm(struct abi_ctx *ctx, int lsig,
+				   unsigned long handler, unsigned long lframe)
+{
+	struct pt_regs *regs = ctx->regs;
+	struct openbsd_sigframe_arm *f;
+	struct openbsd_sigcontext_arm *o;
+	struct abi_bsd_sigarm s;
+	unsigned long sp;
+	s32 *l = s.info;
+	int err;
+
+	BUILD_BUG_ON(sizeof(struct openbsd_sigcontext_arm) != 344 ||
+		     offsetof(struct openbsd_sigframe_arm, si) != 360 ||
+		     offsetof(struct openbsd_siginfo_arm, cld.status) != 40);
+	err = abi_bsd_sigarm_get(lframe, &s);
+	if (err)
+		return err;
+	f = kzalloc(sizeof(*f), GFP_KERNEL);
+	if (!f)
+		return -ENOMEM;
+	sp = (lframe - sizeof(*f)) & ~7UL;
+	f->magic = OPENBSD_FRAME_MAGIC_ARM;
+	f->lframe = lframe;
+	f->signum = abi_bsd_sig_from_linux(lsig);
+	f->sip = sp + offsetof(struct openbsd_sigframe_arm, si);
+	f->scp = sp + offsetof(struct openbsd_sigframe_arm, sc);
+	f->handler = handler;
+	o = &f->sc;
+	memcpy(o->sc_r, s.r, sizeof(o->sc_r));
+	o->sc_usr_sp = s.r[13];
+	o->sc_usr_lr = s.r[14];
+	o->sc_pc = s.r[15];
+	o->sc_spsr = s.r[16];
+	o->sc_mask = openbsd_sigset_from_linux(s.lmask);
+	o->sc_cookie = f->magic ^ f->scp;
+
+	f->si.signo = f->signum;
+	f->si.errno_ = l[1];
+	f->si.code = l[2];
+	switch (lsig) {
+	case SIGSEGV: case SIGBUS: case SIGILL: case SIGFPE: case SIGTRAP:
+		f->si.fault.addr = l[3];
+		f->si.fault.trapno = s.trapno;
+		break;
+	case SIGCHLD:
+		f->si.cld.pid = l[3];
+		f->si.cld.status = l[2] == CLD_EXITED ? l[5] :
+				   abi_bsd_sig_from_linux(l[5]);
+		break;
+	default:
+		f->si.kill.pid = l[3];
+		f->si.kill.uid = l[4];
+		f->si.kill.value = l[5];
+	}
+
+	err = -EFAULT;
+	if (copy_to_user((void __user *)sp, f, sizeof(*f)))
+		goto out;
+	regs->regs[0] = f->signum;
+	regs->regs[1] = f->sip;
+	regs->regs[2] = f->scp;
+	abi_bsd_sigarm_enter(regs, handler, sp);
+	err = 0;
+out:
+	kfree(f);
+	return err;
+}
+
+static long openbsd_sigreturn_frame_arm(struct abi_ctx *ctx, unsigned long usc)
+{
+	unsigned long base = usc - offsetof(struct openbsd_sigframe_arm, sc);
+	struct openbsd_sigframe_arm *f;
+	struct openbsd_sigcontext_arm *o;
+	u32 r[ABI_ARM_NREG];
+	long ret = -EFAULT;
+
+	f = kmalloc(sizeof(*f), GFP_KERNEL);
+	if (!f)
+		return -ENOMEM;
+	if (copy_from_user(f, (void __user *)base, sizeof(*f)))
+		goto out;
+	ret = -EINVAL;
+	if (f->magic != OPENBSD_FRAME_MAGIC_ARM)
+		goto out;
+	o = &f->sc;
+	memcpy(r, o->sc_r, sizeof(o->sc_r));
+	r[13] = o->sc_usr_sp;
+	r[14] = o->sc_usr_lr;
+	r[15] = o->sc_pc;
+	r[16] = o->sc_spsr;
+	ret = abi_bsd_sigarm_put(ctx, f->lframe, r,
+				 openbsd_sigset_to_linux(o->sc_mask));
+out:
+	kfree(f);
+	return ret;
+}
+#endif
+
 int openbsd_sig_deliver(struct abi_ctx *ctx, int lsig, unsigned long handler,
 			unsigned long lframe)
 {
@@ -212,6 +348,10 @@ int openbsd_sig_deliver(struct abi_ctx *ctx, int lsig, unsigned long handler,
 	unsigned long sp;
 	int err = -EFAULT;
 
+#ifdef CONFIG_COMPAT
+	if (abi_user32(regs))
+		return openbsd_sig_deliver_arm(ctx, lsig, handler, lframe);
+#endif
 	lf = kmalloc(sizeof(*lf), GFP_KERNEL);
 	f = kzalloc(sizeof(*f), GFP_KERNEL);
 	if (!lf || !f) {
@@ -296,12 +436,21 @@ out:
 /* The handler returned into the trampoline: sp is at the frame again. */
 long openbsd_sig_return(struct abi_ctx *ctx)
 {
+#ifdef CONFIG_COMPAT
+	if (abi_user32(ctx->regs))
+		return openbsd_sigreturn_frame_arm(ctx, (u32)ctx->regs->regs[13] +
+				offsetof(struct openbsd_sigframe_arm, sc));
+#endif
 	return openbsd_sigreturn_frame(ctx, ctx->regs->sp +
 				       offsetof(struct openbsd_sigframe, sc));
 }
 
 long openbsd_sys_sigreturn(struct abi_ctx *ctx)
 {
+#ifdef CONFIG_COMPAT
+	if (abi_user32(ctx->regs))
+		return openbsd_sigreturn_frame_arm(ctx, ctx->args[0]);
+#endif
 	return openbsd_sigreturn_frame(ctx, ctx->args[0]);
 }
 #else

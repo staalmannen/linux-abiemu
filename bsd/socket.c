@@ -380,11 +380,23 @@ struct cmsg_fmt {
 	size_t	hdr, align;	/* header size, alignment */
 };
 
-static void cmsg_fmts(bool c32, struct cmsg_fmt *bf, struct cmsg_fmt *lf)
+/*
+ * @c32: 0 for a 64-bit program, else its control message alignment (4
+ * on i386; on arm 8 for NetBSD and OpenBSD, 4 for FreeBSD)
+ */
+static void cmsg_fmts(unsigned int c32, struct cmsg_fmt *bf,
+		      struct cmsg_fmt *lf)
 {
-	*bf = (struct cmsg_fmt){ 12, c32 ? 4 : 8 };
+	*bf = (struct cmsg_fmt){ 12, c32 ?: 8 };
 	*lf = (struct cmsg_fmt){ c32 ? 12 : sizeof(struct cmsghdr),
 				 c32 ? 4 : sizeof(long) };
+}
+
+static unsigned int bsd_cmsg32(struct abi_ctx *ctx)
+{
+	if (!abi_user32(ctx->regs))
+		return 0;
+	return abi_bsd_i386(ctx->regs) ? 4 : abi_bsd_ops(ctx)->a32_cmsg_align ?: 4;
 }
 
 #define FMT_ALIGN(f, n)		ALIGN(n, (f)->align)
@@ -424,7 +436,7 @@ static void cmsg_hdr_put(const struct cmsg_fmt *f, u8 *p, size_t len,
 }
 
 /* BSD control messages -> Linux, only SCM_RIGHTS is carried over */
-static int bsd_cmsg_in(bool c32, const u8 *in, size_t inlen, u8 *out,
+static int bsd_cmsg_in(unsigned int c32, const u8 *in, size_t inlen, u8 *out,
 		       size_t *outlen)
 {
 	struct cmsg_fmt bf, lf;
@@ -455,7 +467,7 @@ static int bsd_cmsg_in(bool c32, const u8 *in, size_t inlen, u8 *out,
 	return 0;
 }
 
-static int bsd_cmsg_out(bool c32, const u8 *in, size_t inlen, u8 *out,
+static int bsd_cmsg_out(unsigned int c32, const u8 *in, size_t inlen, u8 *out,
 			size_t room, size_t *outlen, bool *trunc)
 {
 	struct cmsg_fmt bf, lf;
@@ -594,7 +606,7 @@ static long bsd_msg_in(struct abi_ctx *ctx, unsigned long umsg, bool send,
 				err = PTR_ERR(ctl);
 				ctl = NULL;
 			} else {
-				err = bsd_cmsg_in(abi_user32(ctx->regs), ctl, n,
+				err = bsd_cmsg_in(bsd_cmsg32(ctx), ctl, n,
 						  lctl, &lctllen);
 			}
 		} else {
@@ -669,7 +681,7 @@ static long bsd_recvmsg_post(struct abi_ctx *ctx, long ret)
 			goto out;
 		if (get_user(room, (u32 __user *)bsd_msg_off(ctx, MSG_CONTROLLEN)))
 			goto out;
-		bsd_cmsg_out(abi_user32(ctx->regs), lctl,
+		bsd_cmsg_out(bsd_cmsg32(ctx), lctl,
 			     min_t(size_t, lm.msg_controllen, MAXCTL),
 			     bctl, min_t(size_t, room, MAXCTL), &blen, &trunc);
 		if (copy_to_user((void __user *)bm.control, bctl, blen))

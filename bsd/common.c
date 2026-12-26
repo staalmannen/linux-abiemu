@@ -32,6 +32,8 @@ int abi_bsd_decode(struct abi_ctx *ctx)
 	u32 insn;
 
 	abi_decode_arm64(ctx, 8);
+	if (abi_user32(ctx->regs))
+		return abi_bsd_decode32(ctx);
 	switch (abi_bsd_ops(ctx)->a64_conv) {
 	case BSD_A64_SVC_IMM:
 		if (get_user(insn, (u32 __user *)(ctx->regs->pc - 4)))
@@ -85,6 +87,11 @@ void abi_bsd_set_result(struct abi_ctx *ctx, long ret)
 		regs->regs[0] = ret;
 		regs->pstate &= ~ABI_PSR_C;
 	}
+	if (abi_user32(regs)) {		/* arm: r0, and r1 for 64 bits */
+		if ((ctx->flags & BSD_F_RET64) && !abi_is_error(ret))
+			regs->regs[1] = (u32)((u64)ret >> 32);
+		regs->regs[0] = (u32)regs->regs[0];
+	}
 #else
 	if (abi_is_error(ret)) {
 		int err = abi_errno(ctx->pers, ret);
@@ -114,7 +121,7 @@ EXPORT_SYMBOL_GPL(abi_bsd_set_result);
 void abi_bsd_fork_child(struct abi_ctx *parent, struct pt_regs *child)
 {
 #ifdef ABI_ARCH_ARM64
-	/* x0 0 and x1 1, as in NetBSD's libc fork() */
+	/* x0 0 and x1 1, as in NetBSD's libc fork() (r0 and r1 on arm) */
 	child->regs[0] = 0;
 	child->regs[1] = 1;
 	child->pstate &= ~ABI_PSR_C;
@@ -122,6 +129,13 @@ void abi_bsd_fork_child(struct abi_ctx *parent, struct pt_regs *child)
 		child->pc = parent->priv[3];
 		child->regs[0] = parent->priv[4];
 		child->regs[1] = 0;
+		/* arm: Thumb state from bit 0 of the start address */
+		if (abi_user32(child)) {
+			child->pstate &= ~PSR_AA32_T_BIT;
+			if (child->pc & 1)
+				child->pstate |= PSR_AA32_T_BIT;
+			child->pc &= ~1UL;
+		}
 	}
 #else
 	child->ax = 0;
@@ -291,6 +305,19 @@ long bsd_sys_vfork(struct abi_ctx *ctx)
 	return abi_native0(ctx, __NR_vfork);
 }
 EXPORT_SYMBOL_GPL(bsd_sys_vfork);
+
+/* break(char *nsize): 32-bit arm libcs' sbrk; 0, or ENOMEM if short */
+static long bsd_obreak_post(struct abi_ctx *ctx, long ret)
+{
+	return (unsigned long)ret < ctx->args[0] ? -ENOMEM : 0;
+}
+
+long bsd_sys_obreak(struct abi_ctx *ctx)
+{
+	ctx->post = bsd_obreak_post;
+	return abi_native1(ctx, __NR_brk, ctx->args[0]);
+}
+EXPORT_SYMBOL_GPL(bsd_sys_obreak);
 
 static long bsd_wait4_post(struct abi_ctx *ctx, long ret)
 {

@@ -856,6 +856,7 @@ const struct abi_sysent freebsd_sysent[] = {
 	S(pread)	= ABI_PASS("pread", 4, __NR_pread64),
 	S(pwrite)	= ABI_PASS("pwrite", 4, __NR_pwrite64),
 	S(open)		= ABI_EMUL("open", 3, bsd_sys_open),
+	S(break)	= ABI_EMUL("break", 1, bsd_sys_obreak),
 	S(openat)	= ABI_EMUL("openat", 4, bsd_sys_openat),
 	S(close)	= ABI_EMUL("close", 1, bsd_sys_close),
 	S(close_range)	= ABI_EMUL("close_range", 3, freebsd_sys_close_range),

@@ -95,7 +95,8 @@ static long netbsd_put_stat(const struct kstat *k, void __user *ubuf)
 {
 	struct netbsd_stat st;
 
-	if (abi_user32(current_pt_regs()))
+	/* (arm: the 64-bit layout, see abi_bsd_i386()) */
+	if (abi_bsd_i386(current_pt_regs()))
 		return netbsd_put_stat32(k, ubuf);
 
 	memset(&st, 0, sizeof(st));
@@ -177,7 +178,16 @@ struct netbsd_statvfs {
 	char	f_mntfromlabel[1024];
 };
 
-/* i386: the unsigned longs are 4 bytes, the u64s 4-byte aligned */
+/*
+ * 32-bit: the unsigned longs are 4 bytes; the u64s 4-byte aligned on
+ * i386 (packed), 8-byte aligned on arm, where 4 bytes of padding come
+ * before f_spare.
+ */
+#ifdef CONFIG_X86_64
+#define NETBSD_STATVFS32_ATTR	__packed
+#else
+#define NETBSD_STATVFS32_ATTR
+#endif
 struct netbsd_statvfs32 {
 	u32	f_flag, f_bsize, f_frsize, f_iosize;
 	u64	f_cnt[12];		/* f_blocks .. f_asyncwrites */
@@ -187,7 +197,7 @@ struct netbsd_statvfs32 {
 	u32	f_owner;
 	u64	f_spare[4];
 	char	f_names[32 + 3 * 1024];
-} __packed;
+} NETBSD_STATVFS32_ATTR;
 
 static int netbsd_put_statvfs(const struct netbsd_statvfs *v, void __user *u)
 {
@@ -196,7 +206,8 @@ static int netbsd_put_statvfs(const struct netbsd_statvfs *v, void __user *u)
 
 	if (!abi_user32(current_pt_regs()))
 		return copy_to_user(u, v, sizeof(*v)) ? -EFAULT : 0;
-	BUILD_BUG_ON(sizeof(struct netbsd_statvfs32) != 164 + 32 + 3 * 1024);
+	BUILD_BUG_ON(sizeof(struct netbsd_statvfs32) !=
+		     (IS_ENABLED(CONFIG_X86_64) ? 164 : 168) + 32 + 3 * 1024);
 	w = kzalloc(sizeof(*w), GFP_KERNEL);
 	if (!w)
 		return -ENOMEM;
@@ -582,12 +593,16 @@ static long netbsd_clock_nanosleep_post(struct abi_ctx *ctx, long ret)
 {
 	struct timespec64 rem;
 
-	/* i386: the time left, from the gap to the 12-byte timespec */
+	/* 32-bit: the time left, from the gap to the program's timespec */
 	if (ret == -EINTR && ctx->priv[1] && ctx->args[3] &&
 	    !get_timespec64(&rem, (void __user *)ctx->priv[1])) {
 		struct abi_bsd_ts64_32 t = { rem.tv_sec, rem.tv_nsec };
+		struct __kernel_timespec t64 = { rem.tv_sec, rem.tv_nsec };
+		bool i386 = abi_bsd_i386(ctx->regs);
 
-		if (copy_to_user((void __user *)ctx->args[3], &t, sizeof(t)))
+		if (copy_to_user((void __user *)ctx->args[3],
+				 i386 ? (void *)&t : (void *)&t64,
+				 i386 ? sizeof(t) : sizeof(t64)))
 			ret = -EFAULT;
 	}
 	return abi_is_error(ret) ? abi_errno(ctx->pers, ret) : 0;
@@ -725,6 +740,7 @@ const struct abi_sysent netbsd_sysent[] = {
 	S(pread)	= ABI_EMUL("pread", 5, netbsd_sys_pread),
 	S(pwrite)	= ABI_EMUL("pwrite", 5, netbsd_sys_pwrite),
 	S(open)		= ABI_EMUL("open", 3, bsd_sys_open),
+	S(obreak)	= ABI_EMUL("break", 1, bsd_sys_obreak),
 	S(openat)	= ABI_EMUL("openat", 4, bsd_sys_openat),
 	S(close)	= ABI_EMUL("close", 1, bsd_sys_close),
 	S(kqueue)	= ABI_EMUL("kqueue", 0, netbsd_sys_kqueue),

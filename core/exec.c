@@ -50,18 +50,27 @@ static bool abi_elf_ok(const struct elfhdr *eh)
 }
 
 /*
- * A 32-bit x86 image: its header in the 64-bit form (class still
- * ELFCLASS32), for the personalities that run 32-bit programs.
+ * A 32-bit image (i386 on x86-64, arm on arm64): its header in the
+ * 64-bit form (class still ELFCLASS32), for the personalities that run
+ * 32-bit programs.
  */
+#ifdef CONFIG_X86_64
+#define ABI_EM32	EM_386
+#elif defined(CONFIG_COMPAT)
+#define ABI_EM32	EM_ARM
+#else
+#define ABI_EM32	(-1)
+#endif
+
 static bool abi_elf32_ok(const void *buf, struct elfhdr *eh)
 {
 	const struct elf32_hdr *h = buf;
 
-	if (!IS_ENABLED(CONFIG_X86_64))
-		return false;	/* (no 32-bit programs elsewhere yet) */
+	if (ABI_EM32 < 0)
+		return false;	/* (no 32-bit programs here) */
 	if (memcmp(h->e_ident, ELFMAG, SELFMAG) ||
 	    h->e_ident[EI_CLASS] != ELFCLASS32 ||
-	    h->e_ident[EI_DATA] != ELFDATA2LSB || h->e_machine != EM_386 ||
+	    h->e_ident[EI_DATA] != ELFDATA2LSB || h->e_machine != ABI_EM32 ||
 	    (h->e_type != ET_EXEC && h->e_type != ET_DYN) ||
 	    h->e_phentsize != sizeof(struct elf32_phdr) ||
 	    !h->e_phnum || h->e_phnum > 64)

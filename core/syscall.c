@@ -61,7 +61,12 @@ static void abi_save_regs(struct abi_ctx *ctx, struct pt_regs *regs)
 
 static void abi_restore_regs(struct abi_ctx *ctx, struct pt_regs *regs)
 {
-	memcpy(regs->regs, ctx->sv_x, sizeof(ctx->sv_x));
+	/*
+	 * An AArch32 task's x13/x14 are its sp and lr: real state, which
+	 * a new thread's sp (from clone) or sigreturn has just set.
+	 */
+	memcpy(regs->regs, ctx->sv_x,
+	       abi_user32(regs) ? 13 * sizeof(u64) : sizeof(ctx->sv_x));
 }
 
 #ifdef CONFIG_COMPAT
@@ -157,6 +162,9 @@ static long abi_native32(struct abi_ctx *ctx, int nr, unsigned long *a)
 		n32 = abi_nr32(nr);
 	if (n32 < 0)
 		return -ENOSYS;
+	/* (flags, sp, ptid, ctid, tls) as on x86-64; arm's has tls first */
+	if (nr == __NR_clone)
+		swap(a[3], a[4]);
 	regs->syscallno = n32;
 	regs->regs[7] = n32;
 	regs->orig_x0 = (u32)a[0];

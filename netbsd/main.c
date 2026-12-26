@@ -69,6 +69,8 @@ static const struct abi_bsd_ops netbsd_bsd_ops = {
 	.msg_nosignal	= 0x400,
 	.f_dupfd_cloexec = 12,
 	.a64_conv	= BSD_A64_SVC_IMM,	/* svc #number; 0/198 take it from x17 */
+	.a32_conv	= BSD_A32_SWI_IMM,	/* svc #0xa000nn */
+	.a32_cmsg_align	= 8,
 };
 
 #define NT_NETBSD_IDENT	1
@@ -123,7 +125,7 @@ static void netbsd_exec_setup(struct pt_regs *regs)
 {
 	struct netbsd_ps_strings ps = { 0 };
 	struct vm_area_struct *vma;
-	unsigned long sp = regs->sp, page, stackbase = 0, v;
+	unsigned long sp = abi_regs_sp(regs), page, stackbase = 0, v;
 	unsigned long __user *p;
 	long argc;
 
@@ -135,7 +137,7 @@ static void netbsd_exec_setup(struct pt_regs *regs)
 	abi_auxv_rewrite(sp, netbsd_auxv, &stackbase);
 
 	if (abi_user32(regs)) {
-		/* the i386 struct ps_strings: four words */
+		/* the 32-bit struct ps_strings: four words */
 		u32 ps32[4] = { 0 }, a, e;
 
 		if (get_user(a, (u32 __user *)sp))
@@ -154,6 +156,8 @@ static void netbsd_exec_setup(struct pt_regs *regs)
 		regs->bx = page;
 		regs->cx = 0;
 		regs->dx = 0;
+#else
+		regs->regs[0] = page;	/* arm: as NetBSD's setregs() */
 #endif
 		return;
 	}
