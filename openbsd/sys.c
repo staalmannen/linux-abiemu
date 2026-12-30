@@ -624,7 +624,8 @@ static int openbsd_sysctl_value(const int *mib, unsigned int len, void *buf,
 	case 1 << 16 | 18:	return abi_sysctl_int(buf, NGROUPS_MAX);
 	case 1 << 16 | 22:	return abi_sysctl_str(buf, utsname()->domainname);
 	case 6 << 16 | 1:	/* hw.machine: the platform on mips */
-		return abi_sysctl_str(buf, !IS_ENABLED(CONFIG_MIPS) ?
+		return abi_sysctl_str(buf, IS_ENABLED(CONFIG_PPC64) ? "macppc" :
+				      !IS_ENABLED(CONFIG_MIPS) ?
 				      abi_bsd_machine("armv7") :
 				      IS_ENABLED(CONFIG_CPU_BIG_ENDIAN) ?
 				      "octeon" : "loongson");

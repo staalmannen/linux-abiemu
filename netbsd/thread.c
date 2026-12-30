@@ -112,6 +112,24 @@ long netbsd_sys_lwp_create(struct abi_ctx *ctx)
 					    ctx->args[2], 0, false);
 	}
 #endif
+#ifdef ABI_ARCH_PPC
+	if (abi_user32(ctx->regs)) {
+		/*
+		 * powerpc ucontext: r0-r31, cr, lr, pc, ... at 48;
+		 * _lwp_makecontext() sets pc, r3 the argument, r1 the stack,
+		 * lr _lwp_exit and r2 the TLS base.
+		 */
+		u32 g[35];
+
+		if (copy_from_user(g, uc + 48, sizeof(g)))
+			return -EFAULT;
+		ctx->flags |= BSD_F_RA;
+		ctx->priv[5] = g[33];
+		ctx->post = lwp_create_post;
+		return abi_bsd_clone_thread(ctx, g[34], g[3], g[1], g[2],
+					    ctx->args[2], 0, false);
+	}
+#endif
 	if (abi_user32(ctx->regs)) {
 		/*
 		 * i386 ucontext: the 19 registers at 36, the TLS base after
@@ -300,6 +318,28 @@ static long netbsd_getcontext32(struct abi_ctx *ctx)
 		*(u64 *)&uc[150] = current_thread_info()->tp_value;
 		size = 608;
 		(void)g;
+	}
+#elif defined(ABI_ARCH_PPC)
+	{
+		/*
+		 * powerpc: r0-r31, cr, lr, pc, msr, ctr, xer at 48; the TLS
+		 * base is r2.  It returns 0 to after the sc.
+		 */
+		int i;
+
+		g = &uc[12];
+		for (i = 0; i < 32; i++)
+			g[i] = ctx->sv_x[i];
+		g[1] = regs->gpr[1];
+		g[2] = regs->gpr[2];
+		g[3] = 0;
+		g[32] = regs->ccr & ~ABI_PPC_SO;
+		g[33] = regs->link;
+		g[34] = regs->nip;
+		g[35] = regs->msr;
+		g[36] = regs->ctr;
+		g[37] = regs->xer;
+		size = 48 + 39 * 4;
 	}
 #elif !defined(ABI_ARCH_X86_64)
 	return -ENOSYS;

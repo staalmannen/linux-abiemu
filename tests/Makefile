@@ -190,6 +190,9 @@ run-ppc64:
 	@if [ -z "$(MODTOP)" ]; then :; \
 	elif [ -x roots/9front386/amd64/bin/9c ]; then sh 9frontcross/run.sh power64; \
 	else echo "RESULT 9frontpower64: SKIP (no power64 in roots/9front386)"; fi
+	@if [ -z "$(MODTOP)" ]; then :; \
+	elif [ -x roots/9front386/amd64/bin/qc ]; then sh 9frontcross/run.sh power; \
+	else echo "RESULT 9frontpower: SKIP (no power in roots/9front386)"; fi
 
 # BSD networking between the FreeBSD and NetBSD roots
 run-bsdnet:

@@ -1,5 +1,5 @@
 #!/bin/sh
-# run.sh arm64|arm|spim|mips|power64: Plan 9 programs for arm64, arm,
+# run.sh arm64|arm|spim|mips|power64|power: Plan 9 programs for arm64, arm,
 # 32-bit mips (little- or big-endian) or power64 built by 9front's own
 # compilers, in two
 # guests:
@@ -21,7 +21,8 @@ arm)	O=5 ;;
 spim)	O=0 ; GUEST=mips64el ;;
 mips)	O=v ; GUEST=mips64 ;;
 power64) O=9 ; GUEST=ppc64 ;;
-*)	echo "usage: run.sh arm64|arm|spim|mips|power64" >&2; exit 1 ;;
+power)	O=q ; GUEST=ppc64 ;;
+*)	echo "usage: run.sh arm64|arm|spim|mips|power64|power" >&2; exit 1 ;;
 esac
 # the compiler's own name: spim's 0c and 0l are vc -l and vl -L
 C=$O; [ $1 = spim ] && C=v

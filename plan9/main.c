@@ -291,6 +291,14 @@ static int p9_decode(struct abi_ctx *ctx)
 #elif defined(ABI_ARCH_PPC)
 	/* power64: "MOVW $n, R3; SYSCALL", the arguments at 0(FP), sp + 8 */
 	ctx->nr = (u32)ctx->sv_x[3];
+	if (abi_user32(ctx->regs)) {	/* power: the same, at sp + 4 */
+		p9_errsave_take(NULL, 0);
+		if (p9_mlock_prologue(ctx))
+			return 0;
+		if (ctx->nr < ARRAY_SIZE(p9_argtypes))
+			types = p9_argtypes[ctx->nr];
+		return p9_decode386(ctx, types);
+	}
 #else
 	if (abi_user32(ctx->regs)) {	/* arm: SWI 0, the same as 386 */
 		ctx->nr = (u32)ctx->sv_x[0];
@@ -549,10 +557,16 @@ static void p9_set_model(bool is386)
 #elif defined(ABI_ARCH_PPC)
 	/*
 	 * a 64-bit task whose entry and handlers are plain addresses, as
-	 * for an ELFv2 program (not function descriptors)
+	 * for an ELFv2 program (not function descriptors); or a 32-bit
+	 * one, as the ELF loader's SET_PERSONALITY() makes it
 	 */
-	clear_thread_flag(TIF_32BIT);
-	set_thread_flag(TIF_ELF2ABI);
+	if (is386) {
+		set_thread_flag(TIF_32BIT);
+		clear_thread_flag(TIF_ELF2ABI);
+	} else {
+		clear_thread_flag(TIF_32BIT);
+		set_thread_flag(TIF_ELF2ABI);
+	}
 #elif defined(CONFIG_COMPAT)
 	/* as the ELF loader's COMPAT_SET_PERSONALITY(), or its undoing */
 	if (is386)
@@ -579,6 +593,9 @@ static int p9_load_binary(struct linux_binprm *bprm)
 	else if (be32(h) == (IS_ENABLED(CONFIG_CPU_BIG_ENDIAN) ? P9_V_MAGIC :
 							 P9_P_MAGIC) &&
 		 IS_ENABLED(CONFIG_MIPS32_O32))
+		is386 = true;
+#elif defined(ABI_ARCH_PPC) && defined(CONFIG_COMPAT)
+	else if (be32(h) == P9_Q_MAGIC)
 		is386 = true;
 #elif defined(ABI_ARCH_ARM64) && defined(CONFIG_COMPAT)
 	else if (be32(h) == P9_E_MAGIC &&

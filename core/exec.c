@@ -51,7 +51,7 @@ static bool abi_elf_ok(const struct elfhdr *eh)
 
 /*
  * A 32-bit image (i386 on x86-64, arm on arm64, n32 or o32 on mips64,
- * V8+ or V8 on sparc64):
+ * V8+ or V8 on sparc64, powerpc on ppc64):
  * its header in the 64-bit form (class still ELFCLASS32), for the
  * personalities that run 32-bit programs.
  */
@@ -61,6 +61,8 @@ static bool abi_elf_ok(const struct elfhdr *eh)
 #define ABI_EM32	EM_MIPS
 #elif defined(CONFIG_SPARC64)
 #define ABI_EM32	EM_SPARC32PLUS	/* (and EM_SPARC, below) */
+#elif defined(CONFIG_PPC64) && defined(CONFIG_COMPAT)
+#define ABI_EM32	EM_PPC
 #elif defined(CONFIG_COMPAT)
 #define ABI_EM32	EM_ARM
 #else

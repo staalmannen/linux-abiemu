@@ -36,6 +36,7 @@ struct abi_bsd_ops {
 	 */
 	const struct abi_bsd_wide32 *wide32;	/* 0 terminated */
 	bool			time64_32;	/* i386 time_t is 64 bits */
+	bool			ppc_r0_err;	/* powerpc: r0 0 or the errno */
 	/* arm64: where the call number is (BSD_A64_*) */
 	unsigned char		a64_conv;
 	/* 32-bit arm (AArch32 tasks on arm64): the same (BSD_A32_*) */
@@ -155,6 +156,25 @@ long abi_bsd_sigarm_put(struct abi_ctx *ctx, unsigned long lframe,
 void abi_bsd_sigarm_enter(struct pt_regs *regs, unsigned long handler,
 			  unsigned long sp);
 
+/*
+ * A 32-bit powerpc signal (on ppc64), as read from Linux's compat frame:
+ * its 48 mc_gregs (r0-r31 and the PT_* registers after them)
+ */
+#define ABI_PPC_NGREG	48
+struct abi_bsd_sigppc {
+	u32	g[ABI_PPC_NGREG];
+	u64	lmask;		/* Linux blocked mask */
+	u32	ss_sp, ss_size;
+	bool	onstack;
+	/* Linux compat siginfo: signo, errno, code, pid/addr, uid, status/value */
+	s32	info[32];
+};
+
+int abi_bsd_sigppc_get(unsigned long lframe, struct abi_bsd_sigppc *s);
+/* back into the Linux frame (r0-r31, pc, lr, ctr, xer, cr), and return */
+long abi_bsd_sigppc_put(struct abi_ctx *ctx, unsigned long lframe,
+			const u32 *g, u64 lmask);
+
 /* a long or pointer in the program's memory: 4 bytes for i386 ones */
 static inline int abi_bsd_put_long(struct abi_ctx *ctx, unsigned long u,
 				   long v)
@@ -177,13 +197,16 @@ static inline int abi_bsd_get_ulong(struct abi_ctx *ctx, unsigned long u,
 	return 0;
 }
 
-/* hw.machine, hw.machine_arch */
-/* hw.machine, hw.machine_arch; @arm32: the system's name for 32-bit arm */
+/*
+ * hw.machine, hw.machine_arch; @arm32: the system's name for 32-bit arm
+ * (i386 and powerpc have one each)
+ */
 static inline const char *abi_bsd_machine(const char *arm32)
 {
 	if (!abi_user32(current_pt_regs()))
 		return ABI_ARCH_NAME;
-	return IS_ENABLED(CONFIG_X86_64) ? "i386" : arm32;
+	return IS_ENABLED(CONFIG_X86_64) ? "i386" :
+	       IS_ENABLED(CONFIG_PPC64) ? "powerpc" : arm32;
 }
 
 /* a size_t in the calling program's memory (sysctl's *oldlenp) */

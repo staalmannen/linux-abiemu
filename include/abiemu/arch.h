@@ -376,11 +376,18 @@ static inline unsigned long abi_regs_arg0(struct pt_regs *r)	{ return r->gpr[3];
  * sv_x: the 32 registers as they were at the sc (r0 the foreign
  * number, also when stashed), sv_ccr/ctr/xer the others a native call
  * may change.  sv_res: r3 and CR0[SO] of a call emulated at sys_enter,
- * put back at sys_exit (sv_fix).
+ * put back at sys_exit (sv_fix).  sv_hi: r9-r12 just before the sc at
+ * sv_hi_pc - 4, which the entry loses (see core/ppc.c); sv_hi_ok when
+ * they are this call's, sv_hi_li when a "li r0,N" comes before the sc.
  */
 #define ABI_ARCH_SAVED_REGS \
 	unsigned long sv_nr, sv_x[32], sv_ccr, sv_ctr, sv_xer, sv_res[2]; \
-	bool sv_fix;
+	unsigned long sv_hi[4], sv_hi_pc; \
+	bool sv_fix, sv_hi_ok, sv_hi_li;
+
+/* r9-r12 of a 32-bit program's call, see core/ppc.c */
+struct file;
+void abi_ppc_watch_file(struct file *file);
 
 /* Linux's select() is _newselect on ppc64 (select is ni_syscall there) */
 #undef __NR_select

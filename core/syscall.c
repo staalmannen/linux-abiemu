@@ -461,6 +461,9 @@ EXPORT_SYMBOL_GPL(abi_native);
 static void abi_save_regs(struct abi_ctx *ctx, struct pt_regs *regs)
 {
 	memcpy(ctx->sv_x, regs->gpr, sizeof(ctx->sv_x));
+	ctx->sv_hi_ok = ctx->sv_hi_pc == regs->nip;	/* see core/ppc.c */
+	if (ctx->sv_hi_ok)
+		memcpy(&ctx->sv_x[9], ctx->sv_hi, sizeof(ctx->sv_hi));
 	ctx->sv_x[0] = abi_regs_nr(regs);	/* (maybe stashed, see arch.h) */
 	regs->gpr[0] = ctx->sv_x[0];
 	ctx->sv_x[3] = regs->orig_gpr3;
@@ -487,14 +490,79 @@ static void abi_restore_regs(struct abi_ctx *ctx, struct pt_regs *regs)
 	regs->xer = ctx->sv_xer;
 }
 
+#ifdef CONFIG_COMPAT
+/* a 64-bit argument as a ppc32 register pair: high word first */
+static void abi_ppc32_pair(unsigned long *a, int i, u64 v)
+{
+	a[i] = v >> 32;
+	a[i + 1] = (u32)v;
+}
+
+/*
+ * A 32-bit task's calls have the same numbers as a 64-bit one's, but
+ * those with a 64-bit argument take it in an odd-even register pair
+ * (high word first) after a padding one, or are other calls: rewrite
+ * them.  Returns the ppc32 number, or -1 if @nr is not one of them.
+ */
+static int abi_ppc32_wide(int nr, unsigned long *a)
+{
+	u64 v;
+
+	switch (nr) {
+	case __NR_pread64:		/* (fd, buf, count, pad, pos) */
+	case __NR_pwrite64:
+		abi_ppc32_pair(a, 4, a[3]);
+		a[3] = 0;
+		return nr;
+	case __NR_truncate:		/* truncate64(path/fd, pad, length) */
+	case __NR_ftruncate:
+		abi_ppc32_pair(a, 2, a[1]);
+		a[1] = 0;
+		return nr == __NR_truncate ? 193 : 194;
+	case __NR_fallocate:		/* (fd, mode, offset, len) */
+		v = a[3];
+		abi_ppc32_pair(a, 2, a[2]);
+		abi_ppc32_pair(a, 4, v);
+		return nr;
+	case __NR_fadvise64:		/* (fd, pad, offset, len, advice) */
+		a[5] = a[3];
+		a[4] = a[2];
+		abi_ppc32_pair(a, 2, a[1]);
+		a[1] = 0;
+		return nr;
+	}
+	return -1;
+}
+#endif
+
 long abi_native(struct abi_ctx *ctx, int nr, unsigned long a0,
 		unsigned long a1, unsigned long a2, unsigned long a3,
 		unsigned long a4, unsigned long a5)
 {
 	struct pt_regs *regs = ctx->regs;
 	unsigned long a[6] = { a0, a1, a2, a3, a4, a5 };
+	bool __maybe_unused is32 = abi_user32(regs);
 	int i;
 
+#ifdef CONFIG_COMPAT
+	/*
+	 * a 32-bit task: a ppc32 number given as ABI_NR_COMPAT + n (the
+	 * same as i386's and arm's for _llseek and the time64 calls), or
+	 * the 64-bit one's with its 64-bit arguments split
+	 */
+	if (is32) {
+		if (nr >= ABI_NR_COMPAT && nr < ABI_NR_COMPAT + 0x1000) {
+			nr -= ABI_NR_COMPAT;
+		} else {
+			int n32 = abi_ppc32_wide(nr, a);
+
+			if (n32 >= 0)
+				nr = n32;
+		}
+		for (i = 0; i < 6; i++)
+			a[i] = (u32)a[i];
+	}
+#endif
 	/* (flags, sp, ptid, ctid, tls) as on x86-64; ppc has tls first */
 	if (nr == __NR_clone)
 		swap(a[3], a[4]);
@@ -711,6 +779,13 @@ static void abi_back_up(struct abi_ctx *ctx, struct pt_regs *regs)
 	abi_regs_skip(regs);
 	regs->dar = ctx->sv_nr;		/* (r0 at sys_exit, see there) */
 	abi_regs_set_pc(regs, abi_regs_pc(regs) - abi_sc_insn_len(regs));
+	if (ctx->sv_hi_ok) {
+		/* r9-r12 as they were, and onto the li (see core/ppc.c) */
+		memcpy(&regs->gpr[9], ctx->sv_hi, sizeof(ctx->sv_hi));
+		if (ctx->sv_hi_li)
+			abi_regs_set_pc(regs, abi_regs_pc(regs) - 4);
+		ctx->sv_hi_ok = false;
+	}
 	return;
 #elif defined(ABI_ARCH_SPARC)
 	/* onto the foreign trap, which comes back through the notifier */
@@ -845,6 +920,14 @@ done:
 	ctx->sv_res[0] = regs->gpr[3];
 	ctx->sv_res[1] = regs->ccr & ABI_PPC_SO;
 	ctx->sv_fix = true;
+	/*
+	 * an r0 set_result() gave (OpenBSD's error register) waits in dar,
+	 * as the number does otherwise: the entry still reads r0
+	 */
+	if (regs->gpr[0] != ~0UL) {
+		regs->dar = regs->gpr[0];
+		regs->gpr[0] = ~0UL;
+	}
 #endif
 }
 
@@ -930,6 +1013,8 @@ static void __abi_sys_exit(void *data, struct pt_regs *regs, long ret);
  */
 void abi_sys_exit(void *data, struct pt_regs *regs, long ret)
 {
+	struct abi_task *t;
+
 	if (likely(!abi_per_foreign(current->personality & PER_MASK)))
 		return;
 	if (regs->dsisr == ABI_PPC_CHILD)	/* see abi_tp_fork() */
@@ -938,6 +1023,12 @@ void abi_sys_exit(void *data, struct pt_regs *regs, long ret)
 	if (regs->gpr[0] == ~0UL)
 		regs->gpr[0] = regs->dar;
 	regs->dsisr = 0;
+	/* r9-r12, which the entry lost (see core/ppc.c) */
+	t = abi_task_current(false);
+	if (t && t->ctx.sv_hi_ok && regs->nip == t->ctx.sv_hi_pc) {
+		memcpy(&regs->gpr[9], t->ctx.sv_hi, sizeof(t->ctx.sv_hi));
+		t->ctx.sv_hi_ok = false;
+	}
 }
 
 static void __abi_sys_exit(void *data, struct pt_regs *regs, long ret)
@@ -1029,6 +1120,8 @@ void abi_sys_exit(void *data, struct pt_regs *regs, long ret)
 			 */
 			if (!abi_user32(regs))
 				set_thread_flag(TIF_ELF2ABI);
+			else if (p)
+				abi_ppc_watch_mm();	/* r9-r12 */
 #endif
 			if (p && setup && p->exec_setup)
 				p->exec_setup(regs);

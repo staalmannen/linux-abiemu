@@ -415,8 +415,12 @@ long abi_sigreturn(struct abi_ctx *ctx, unsigned long lframe)
 	/* rt_sigreturn expects the stack as it is after the handler's ret */
 	ctx->regs->sp = lframe + (abi_user32(ctx->regs) ? 4 : sizeof(u64));
 #elif defined(ABI_ARCH_PPC)
-	/* ... on ppc64 at the ucontext, past the handler's caller frame */
-	abi_regs_set_sp(ctx->regs, lframe + __SIGNAL_FRAMESIZE);
+	/*
+	 * ... on ppc64 at the ucontext, past the handler's caller frame;
+	 * a 32-bit task's rt_sigreturn adds that frame (and 16) itself
+	 */
+	abi_regs_set_sp(ctx->regs, abi_user32(ctx->regs) ? lframe :
+				   lframe + __SIGNAL_FRAMESIZE);
 #else
 	/* ... on arm64 and mips, at the frame */
 	abi_regs_set_sp(ctx->regs, lframe);

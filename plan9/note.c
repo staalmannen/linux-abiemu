@@ -593,6 +593,130 @@ static long p9_noted_mips(struct abi_ctx *ctx, struct p9_task *t,
 }
 #endif
 
+#if defined(ABI_ARCH_PPC) && defined(CONFIG_COMPAT)
+/*
+ * A 32-bit power program's notes: its 48 word Ureg (/power/include/
+ * ureg.h) from Linux's compat frame, which the handler is entered with
+ * r1 80 bytes below (a 64 byte caller frame and 16); the siginfo
+ * follows, then the ucontext, whose uc_regs points at the mcontext and
+ * its 48 registers (PT_R0 ... PT_DSISR, as in a 64-bit sigcontext).
+ * The handler gets R3 = the Ureg, and (0, Ureg *, note) on the stack,
+ * as 9front's power notify() does.
+ */
+enum { UQ_CAUSE, UQ_STATUS, UQ_PC, UQ_PAD, UQ_LR, UQ_CR, UQ_XER, UQ_CTR,
+       UQ_R0, UQ_DAR = 46, UQ_DSISR, UQ_N };
+#define UQ_SIZE		(UQ_N * 4)
+#define PPC32_SI	80		/* the siginfo in the rt frame */
+#define PPC32_UCREGS	(PPC32_SI + 128 + 48)	/* the ucontext's uc_regs */
+#define PPC32_NGREG	48
+
+static int p9_sig_deliver_ppc32(struct abi_ctx *ctx, int lsig,
+				unsigned long handler, unsigned long lframe)
+{
+	struct p9_task *t = p9_task();
+	struct pt_regs *regs = ctx->regs;
+	char note[P9_ERRMAX], buf[P9_ERRMAX];
+	u32 g[PPC32_NGREG], u[UQ_N] = { 0 }, args[3], addr = 0, mc;
+	unsigned long sp, nureg, msg;
+
+	if (!t)
+		return -ENOMEM;
+	if (get_user(mc, (u32 __user *)(lframe + PPC32_UCREGS)) ||
+	    copy_from_user(g, (void __user *)(unsigned long)mc, sizeof(g)))
+		return -EFAULT;
+	get_user(addr, (u32 __user *)(lframe + PPC32_SI + 12));	/* si_addr */
+	memcpy(u + UQ_R0, g, 32 * 4);
+	u[UQ_CAUSE] = g[PT_TRAP];
+	u[UQ_STATUS] = g[PT_MSR];
+	u[UQ_PC] = g[PT_NIP];
+	u[UQ_LR] = g[PT_LNK];
+	u[UQ_CR] = g[PT_CCR];
+	u[UQ_XER] = g[PT_XER];
+	u[UQ_CTR] = g[PT_CTR];
+	u[UQ_DAR] = g[PT_DAR];
+	u[UQ_DSISR] = g[PT_DSISR];
+	strscpy(note, p9_note_name(lsig, buf, addr, u[UQ_PC]), sizeof(note));
+	if ((lsig == SIGSEGV || lsig == SIGBUS) &&
+	    (g[PT_DSISR] & DSISR_ISSTORE) &&
+	    !strncmp(note, "sys: trap: fault read ", 22)) {
+		snprintf(buf, sizeof(buf), "sys: trap: fault write %s",
+			 note + 22);
+		strscpy(note, buf, sizeof(note));
+	}
+
+	sp = (lframe - 256 - UQ_SIZE) & ~7UL;
+	nureg = sp;
+	sp -= 4 + P9_ERRMAX;
+	msg = sp;
+	sp -= 3 * 4;
+	args[0] = 0;
+	args[1] = nureg;
+	args[2] = msg;
+	if (copy_to_user((void __user *)nureg, u, sizeof(u)) ||
+	    copy_to_user((void __user *)msg, note, P9_ERRMAX) ||
+	    copy_to_user((void __user *)sp, args, sizeof(args)) ||
+	    put_user((u32)lframe, (u32 __user *)(nureg + UQ_SIZE)) ||
+	    put_user((u32)t->note_ureg, (u32 __user *)(nureg - 4)))
+		return -EFAULT;
+	t->note_ureg = nureg;
+	t->notified = true;
+	regs->gpr[0] = 0;		/* (ql's r0iszero) */
+	regs->gpr[1] = sp;
+	regs->gpr[3] = nureg;
+	regs->nip = handler;
+	regs->link = 0;
+	return 0;
+}
+
+static long p9_noted_ppc32(struct abi_ctx *ctx, struct p9_task *t,
+			   unsigned long arg)
+{
+	char note[P9_ERRMAX];
+	u32 g[PPC32_NGREG], u[UQ_N], lframe, prev, mc, args[2];
+	unsigned long nureg = t->note_ureg;
+
+	if (!nureg || copy_from_user(u, (void __user *)nureg, sizeof(u)) ||
+	    get_user(lframe, (u32 __user *)(nureg + UQ_SIZE)) ||
+	    get_user(prev, (u32 __user *)(nureg - 4)) ||
+	    get_user(mc, (u32 __user *)((unsigned long)lframe +
+					PPC32_UCREGS)) ||
+	    copy_from_user(g, (void __user *)(unsigned long)mc, sizeof(g))) {
+		p9_exitmsg_put("Suicide");
+		return abi_native1(ctx, __NR_exit_group, 1);
+	}
+	if (arg != P9_NCONT && arg != P9_NSAVE && arg != P9_NRSTR) {
+		if (strncpy_from_user(note, (char __user *)(nureg - 4 -
+							    P9_ERRMAX),
+				      sizeof(note)) < 0)
+			strscpy(note, "note", sizeof(note));
+		note[P9_ERRMAX - 1] = 0;
+		p9_exitmsg_put(note);
+		return abi_native1(ctx, __NR_exit_group, 1);
+	}
+	memcpy(g, u + UQ_R0, 32 * 4);
+	g[PT_NIP] = u[UQ_PC];
+	g[PT_LNK] = u[UQ_LR];
+	g[PT_CCR] = u[UQ_CR];
+	g[PT_XER] = u[UQ_XER];
+	g[PT_CTR] = u[UQ_CTR];
+	if (arg == P9_NSAVE) {
+		g[1] = nureg - 4 * 4 - P9_ERRMAX;
+		g[3] = nureg;
+		args[0] = 0;
+		args[1] = nureg;
+		if (copy_to_user((void __user *)(unsigned long)g[1], args,
+				 sizeof(args)))
+			return -EFAULT;
+	} else {
+		t->note_ureg = prev;
+	}
+	if (copy_to_user((void __user *)(unsigned long)mc, g, sizeof(g)))
+		return -EFAULT;
+	t->notified = false;
+	return abi_sigreturn(ctx, lframe);
+}
+#endif
+
 #ifndef P9_NO64
 static int p9_sig_deliver64(struct abi_ctx *ctx, int lsig,
 			    unsigned long handler, unsigned long lframe)
@@ -712,6 +836,9 @@ int p9_sig_deliver(struct abi_ctx *ctx, int lsig, unsigned long handler,
 #elif defined(ABI_ARCH_ARM64) && defined(CONFIG_COMPAT)
 	if (abi_user32(ctx->regs))
 		return p9_sig_deliver_arm(ctx, lsig, handler, lframe);
+#elif defined(ABI_ARCH_PPC) && defined(CONFIG_COMPAT)
+	if (abi_user32(ctx->regs))
+		return p9_sig_deliver_ppc32(ctx, lsig, handler, lframe);
 #endif
 #ifndef P9_NO64
 	return p9_sig_deliver64(ctx, lsig, handler, lframe);
@@ -892,6 +1019,9 @@ long p9_sys_noted(struct abi_ctx *ctx)
 #elif defined(ABI_ARCH_ARM64) && defined(CONFIG_COMPAT)
 	if (abi_user32(ctx->regs))
 		return p9_noted_arm(ctx, t, arg);
+#elif defined(ABI_ARCH_PPC) && defined(CONFIG_COMPAT)
+	if (abi_user32(ctx->regs))
+		return p9_noted_ppc32(ctx, t, arg);
 #endif
 #ifndef P9_NO64
 	return p9_noted64(ctx, t, arg);

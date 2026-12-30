@@ -134,15 +134,22 @@ static inline long p9_ksys_call(void *fn, const struct pt_regs *r)
  * Little-endian mips (spim, 0l) programs run as o32 tasks on a mips64
  * kernel: text at 16 KB, data rounded to 16 KB, the Tos page at the
  * top of the 2 GB a 32-bit task has.
+ * 32-bit power programs (ql) run as 32-bit tasks on a ppc64 kernel:
+ * text at 1 MB + the header, data rounded to 1 MB (ql's -H2 defaults).
  */
 #define P9_I_MAGIC	0x01eb		/* 386 */
 #define P9_E_MAGIC	0x0647		/* arm */
 #define P9_P_MAGIC	0x0907		/* spim: mips little-endian */
 #define P9_V_MAGIC	0x0407		/* mips: big-endian */
+#define P9_Q_MAGIC	0x06eb		/* power (32-bit) */
 #ifdef ABI_ARCH_MIPS
 #define P9_UTZERO386	0x4000UL
 #define P9_DATARND386	0x4000UL
 #define P9_TOS386_PAGE	((0x7fff8000UL & PAGE_MASK) - PAGE_SIZE)
+#elif defined(ABI_ARCH_PPC)
+#define P9_UTZERO386	0x100000UL
+#define P9_DATARND386	0x100000UL
+#define P9_TOS386_PAGE	0xeffff000UL
 #else
 #define P9_UTZERO386	0x1000UL
 #define P9_DATARND386	PAGE_SIZE
@@ -163,7 +170,7 @@ static inline void p9_set_ret(struct pt_regs *regs, unsigned long v)
 #ifdef ABI_ARCH_MIPS
 	regs->regs[1] = (long)(s32)v;
 #elif defined(ABI_ARCH_PPC)
-	regs->gpr[3] = v;
+	regs->gpr[3] = abi_user32(regs) ? (long)(s32)v : v;
 	regs->ccr &= ~ABI_PPC_SO;
 #else
 	abi_regs_set_ret(regs, v);

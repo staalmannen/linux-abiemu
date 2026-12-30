@@ -47,6 +47,7 @@ void abi_sparc_exit(void);
 #elif defined(CONFIG_PPC64)
 int abi_ppc_init(void);
 void abi_ppc_exit(void);
+void abi_ppc_watch_mm(void);
 #define abi_arch_entry_init	abi_ppc_init
 #define abi_arch_entry_exit	abi_ppc_exit
 #else

@@ -1,12 +1,10 @@
 # SPDX-License-Identifier: GPL-2.0
 obj-m += core/
 obj-m += bsd/
-# (not yet on ppc64: NetBSD has no 64-bit powerpc release, OpenBSD's
-# powerpc64 is little-endian)
-ifndef CONFIG_PPC64
+# (on ppc64 for their 32-bit powerpc programs: NetBSD has no 64-bit
+# powerpc release, and OpenBSD's powerpc64 is little-endian)
 obj-m += netbsd/
 obj-m += openbsd/
-endif
 # (not yet on sparc64)
 ifndef CONFIG_SPARC64
 obj-m += plan9/

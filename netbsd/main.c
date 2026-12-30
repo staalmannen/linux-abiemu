@@ -311,6 +311,20 @@ static void netbsd_exec_setup(struct pt_regs *regs)
 		regs->regs[25] = regs->cp0_epc;
 #elif defined(ABI_ARCH_SPARC)
 		regs->u_regs[UREG_G1] = page;
+#elif defined(ABI_ARCH_PPC)
+		/*
+		 * as setregs(): _start(argc, argv, envp, obj, cleanup,
+		 * ps_strings), r1 rounded down from 8 below argc (a callee
+		 * stores its return address at 4(r1))
+		 */
+		regs->gpr[3] = a;
+		regs->gpr[4] = ps32[0];
+		regs->gpr[5] = ps32[2];
+		regs->gpr[6] = 0;
+		regs->gpr[7] = 0;
+		regs->gpr[8] = page;
+		regs->gpr[1] = (sp - 8) & ~15UL;
+		put_user(0, (u32 __user *)regs->gpr[1]);
 #else
 		regs->regs[0] = page;	/* arm: as NetBSD's setregs() */
 #endif
@@ -347,7 +361,7 @@ static void netbsd_exec_setup(struct pt_regs *regs)
 	regs->u_regs[UREG_I0] = 0;
 	regs->u_regs[UREG_I1] = 0;
 	regs->u_regs[UREG_I2] = 0;
-#else
+#elif defined(ABI_ARCH_X86_64)
 	regs->bx = page;
 	regs->dx = 0;		/* no cleanup function */
 #endif

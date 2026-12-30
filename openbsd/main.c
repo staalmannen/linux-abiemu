@@ -51,6 +51,7 @@ static const struct abi_bsd_wide32 openbsd_wide32[] = {
 };
 
 static const struct abi_bsd_ops openbsd_bsd_ops = {
+	.ppc_r0_err	= true,
 	.wide32		= openbsd_wide32,
 	.time64_32	= true,
 	.oflags		= openbsd_oflags,
@@ -142,6 +143,30 @@ static void openbsd_exec_setup(struct pt_regs *regs)
 	regs->regs[25] = regs->cp0_epc;	/* t9, as setregs(): abicalls */
 #elif defined(ABI_ARCH_SPARC)
 	/* (setregs(): all registers 0 but %sp, as Linux has them) */
+#elif defined(ABI_ARCH_PPC)
+	{
+		/*
+		 * setregs(): __start(argc, argv, envp, nenv), r1 32 below
+		 * where it rounds the stack to (cleanup, from ld.so, is r7)
+		 */
+		unsigned long sp = abi_regs_sp(regs);
+		u32 argc = 0, v, n = 0;
+		unsigned long e;
+
+		get_user(argc, (u32 __user *)sp);
+		e = sp + 4 * (argc + 2);
+		regs->gpr[3] = argc;
+		regs->gpr[4] = sp + 4;
+		regs->gpr[5] = e;
+		while (!get_user(v, (u32 __user *)e) && v) {
+			n++;
+			e += 4;
+		}
+		regs->gpr[6] = n;
+		regs->gpr[7] = 0;
+		regs->gpr[1] = ((sp - 8) & ~15UL) - 32;
+		put_user(0, (u32 __user *)regs->gpr[1]);
+	}
 #else
 	regs->dx = 0;		/* no cleanup function */
 #endif

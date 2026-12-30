@@ -199,6 +199,9 @@ void abi_bsd_set_result(struct abi_ctx *ctx, long ret)
 		}
 		regs->gpr[3] = (u32)regs->gpr[3];
 	}
+	/* OpenBSD's stubs test r0, which holds the errno too */
+	if (abi_bsd_ops(ctx)->ppc_r0_err)
+		regs->gpr[0] = abi_is_error(ret) ? regs->gpr[3] : 0;
 #else
 	if (abi_is_error(ret)) {
 		int err = abi_errno(ctx->pers, ret);
@@ -274,9 +277,12 @@ void abi_bsd_fork_child(struct abi_ctx *parent, struct pt_regs *child)
 	 * r3 0 and r4 1; a new thread starts with its argument in r3, and
 	 * the entry in r12 too (an ELFv2 function computes its TOC from it)
 	 */
+	child->gpr[0] = 0;		/* (OpenBSD: no error) */
 	child->gpr[3] = 0;
 	child->gpr[4] = 1;
 	child->ccr &= ~ABI_PPC_SO;
+	if (parent->sv_hi_ok)		/* r9-r12, see core/ppc.c */
+		memcpy(&child->gpr[9], parent->sv_hi, sizeof(parent->sv_hi));
 	if (parent->flags & BSD_F_THREAD) {
 		child->nip = parent->priv[3];
 		child->gpr[12] = parent->priv[3];
@@ -768,6 +774,11 @@ long abi_bsd_mmap(unsigned long addr, unsigned long len, int prot,
 	} else {
 		ret = vm_mmap(file, addr, len, prot, lflags, off);
 	}
+#ifdef ABI_ARCH_PPC
+	/* its system calls' r9-r12, see core/ppc.c */
+	if (file && (prot & PROT_EXEC) && !IS_ERR_VALUE(ret))
+		abi_ppc_watch_file(file);
+#endif
 out:
 	if (file)
 		fput(file);
