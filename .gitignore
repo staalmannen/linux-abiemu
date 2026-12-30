@@ -4,6 +4,7 @@
 *.mod.c
 *.cmd
 .*.cmd
+.*.d
 *.a
 modules.order
 Module.symvers
