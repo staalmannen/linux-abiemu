@@ -44,9 +44,10 @@
 # bsdsparc64: NetBSD and OpenBSD sparc64, for a sparc64 kernel.  By
 #          name only.
 # illumossparc: an illumos SPARC root (core commands, mostly 32-bit,
-#          some 64-bit; the core libraries; ksh93) from Tribblix's
-#          package repository (pkgs.tribblix.org) with
-#          scripts/fetch-tribblix.py; about 90 MB.  By name only.
+#          some 64-bit; the core libraries; ksh93; ps, the p-tools,
+#          truss and mdb) from Tribblix's package repositories
+#          (pkgs.tribblix.org) with scripts/fetch-tribblix.py; about
+#          110 MB.  By name only.
 set -e
 TOP=$(cd "$(dirname "$0")/.." && pwd)
 DEST=${1:-$TOP/tests/roots}

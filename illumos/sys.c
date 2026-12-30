@@ -1351,6 +1351,39 @@ static long il_pollsys(struct abi_ctx *ctx)
 			   ctx->args[2], (unsigned long)gset, 8);
 }
 
+/*
+ * pause(): ppoll() of no descriptors without a timeout, which sleeps
+ * until a signal just as pause does (sparc64 Linux has no pause for
+ * 64-bit tasks)
+ */
+static long il_pause(struct abi_ctx *ctx)
+{
+	return abi_native(ctx, __NR_ppoll, 0, 0, 0, 0, 8, 0);
+}
+
+/* pread, pwrite: as Linux's, but of /proc/N/as at any address */
+static long il_prw(struct abi_ctx *ctx, int nr, bool write)
+{
+	long ret;
+
+	if ((s64)ctx->args[3] < 0 &&
+	    illumos_as_prw(ctx->args[0], (void __user *)ctx->args[1],
+			   ctx->args[2], ctx->args[3], write, &ret))
+		return ret;
+	return abi_native(ctx, nr, ctx->args[0], ctx->args[1], ctx->args[2],
+			  ctx->args[3], 0, 0);
+}
+
+static long il_pread(struct abi_ctx *ctx)
+{
+	return il_prw(ctx, __NR_pread64, false);
+}
+
+static long il_pwrite(struct abi_ctx *ctx)
+{
+	return il_prw(ctx, __NR_pwrite64, true);
+}
+
 #define S(nr)	[ILLUMOS_SYS_##nr]
 
 const struct abi_sysent illumos_sysent[] = {
@@ -1439,8 +1472,8 @@ const struct abi_sysent illumos_sysent[] = {
 	S(write)	= ABI_PASS("write", 3, __NR_write),
 	S(readv)	= ABI_PASS("readv", 3, __NR_readv),
 	S(writev)	= ABI_PASS("writev", 3, __NR_writev),
-	S(pread)	= ABI_PASS("pread", 4, __NR_pread64),
-	S(pwrite)	= ABI_PASS("pwrite", 4, __NR_pwrite64),
+	S(pread)	= ABI_EMUL("pread", 4, il_pread),
+	S(pwrite)	= ABI_EMUL("pwrite", 4, il_pwrite),
 	S(open)		= ABI_EMUL("open", 3, il_open),
 	S(openat)	= ABI_EMUL("openat", 4, il_openat),
 	S(close)	= ABI_PASS("close", 1, __NR_close),
@@ -1451,7 +1484,7 @@ const struct abi_sysent illumos_sysent[] = {
 	S(fdsync)	= ABI_PASS("fdsync", 1, __NR_fsync),
 	S(stat)		= ABI_EMUL("stat", 2, il_stat),
 	S(statvfs)	= ABI_EMUL("statvfs", 2, il_statvfs),
-	S(pause)	= ABI_PASS("pause", 0, __NR_pause),
+	S(pause)	= ABI_EMUL("pause", 0, il_pause),
 	S(times)	= ABI_PASS("times", 1, __NR_times),
 	S(fstatvfs)	= ABI_EMUL("fstatvfs", 2, il_fstatvfs),
 	S(lstat)	= ABI_EMUL("lstat", 2, il_lstat),

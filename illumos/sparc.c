@@ -29,6 +29,20 @@ int illumos_decode(struct abi_ctx *ctx)
 
 	if (stop == 2)
 		return -EINTR;		/* PCRUN's PRSABORT */
+	if (stop) {
+		/* stopped at the entry: a debugger may have changed them */
+		struct pt_regs *r = ctx->regs;
+		int i;
+
+		for (i = 1; i < 16; i++)
+			ctx->sv_x[i] = r->u_regs[i];
+		ctx->sv_nr = r->u_regs[UREG_G1];
+		ctx->sv_tstate = r->tstate;
+		if (r->tnpc != ctx->sv_tnpc) {	/* where it returns to */
+			ctx->sv_tnpc = r->tnpc;
+			ctx->sv_tpc = r->tnpc - 4;
+		}
+	}
 	abi_decode_sparc(ctx);
 	if (abi_user32(ctx->regs)) {
 		int i;
@@ -107,11 +121,8 @@ int illumos_probe_elf(struct linux_binprm *bprm, const struct elfhdr *eh)
  * is the first 4 bytes of the slot, which ld.so.1 reads with a 32-bit
  * load.  Big endian, that is the high half of Linux's 64-bit type.
  */
-static void il_sparc_auxv(struct abi_auxv *av, unsigned long uaddr, void *arg)
+void illumos_sparc_auxv_fix(struct abi_auxv *av, bool is32)
 {
-	bool is32 = test_thread_flag(TIF_32BIT);
-
-	illumos_auxv(av, uaddr, arg);
 	/*
 	 * ld.so.1 runs a V8+ object only if AT_FLAGS says the processor
 	 * can (EF_SPARC_32PLUS | EF_SPARC_SUN_US1 | EF_SPARC_SUN_US3, as
@@ -123,6 +134,14 @@ static void il_sparc_auxv(struct abi_auxv *av, unsigned long uaddr, void *arg)
 		av->val = 0x100 | 0x200 | 0x800;
 	if (av->type == 2009)			/* AT_SUN_HWCAP */
 		av->val = 0x01 | 0x02 | 0x04 | 0x08 | 0x10 | 0x20;
+}
+
+static void il_sparc_auxv(struct abi_auxv *av, unsigned long uaddr, void *arg)
+{
+	bool is32 = test_thread_flag(TIF_32BIT);
+
+	illumos_auxv(av, uaddr, arg);
+	illumos_sparc_auxv_fix(av, is32);
 	if (!is32)
 		av->type <<= 32;
 }

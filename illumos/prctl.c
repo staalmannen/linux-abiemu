@@ -51,6 +51,13 @@
 #include <abiemu/bsd.h>
 #include "illumos.h"
 
+/* task_work_add(): sparc64 kernels do not export it, the core finds it */
+#ifdef ABI_ARCH_SPARC
+#define il_task_work_add	abi_task_work_add
+#else
+#define il_task_work_add	task_work_add
+#endif
+
 static DEFINE_XARRAY(ilctls);
 static DEFINE_MUTEX(ilctls_lock);		/* creating and removing */
 
@@ -167,15 +174,149 @@ struct ilthr *ilctl_thr(struct ilctl *c, struct task_struct *t, bool create)
  * Stop the calling LWP until PCRUN (or SIGKILL).  Other signals wait:
  * a stopped illumos process does not act on them.
  */
+#ifdef ABI_ARCH_SPARC
+/*
+ * A pc a debugger set while the LWP was stopped in a system call's
+ * exit (or a new LWP's first return) would be lost: the return has read
+ * tnpc already.  It is put in place on the way to user mode, by task
+ * work, as the core does its own (core/sparc.c).  On the relay (in a
+ * call) the pc is tnpc, see procfs.c.
+ */
+struct ilpcw {
+	struct callback_head	cb;
+	unsigned long		tpc, tnpc;
+};
+
+static void il_pc_fn(struct callback_head *cb)
+{
+	struct ilpcw *w = container_of(cb, struct ilpcw, cb);
+	struct pt_regs *regs = current_pt_regs();
+
+	regs->tpc = w->tpc;
+	regs->tnpc = w->tnpc;
+	kfree(w);
+}
+
+/* where the LWP goes on in user mode: on the relay, it is in a call */
+static void il_pc_final(unsigned long *pc, unsigned long *npc)
+{
+	struct pt_regs *regs = current_pt_regs();
+	unsigned long relay = test_thread_flag(TIF_32BIT) ?
+		ABI_TRAMP_ADDR32 + ABI_TRAMP_RELAY32 :
+		ABI_TRAMP_ADDR + ABI_TRAMP_RELAY;
+
+	*pc = regs->tpc == relay ? regs->tnpc : regs->tpc;
+	*npc = regs->tpc == relay ? regs->tnpc + 4 : regs->tnpc;
+}
+
+static void il_pc_keep(unsigned long tpc, unsigned long tnpc)
+{
+	struct pt_regs *regs = current_pt_regs();
+	struct ilpcw *w;
+
+	if (regs->tpc == tpc && regs->tnpc == tnpc)
+		return;			/* not changed */
+	w = kmalloc(sizeof(*w), GFP_KERNEL);
+	if (!w)
+		return;
+	il_pc_final(&w->tpc, &w->tnpc);
+	init_task_work(&w->cb, il_pc_fn);
+	if (abi_task_work_add(current, &w->cb, TWA_RESUME))
+		kfree(w);
+}
+
+/*
+ * PRSTEP.  Linux cannot single-step a sparc64 user task, so the step is
+ * made as a debugger would: a ta 1 at each place the instruction at the
+ * pc can go on to, taken out again at the next stop.  That is the npc,
+ * unless the instruction is a branch with the annul bit, which skips
+ * its delay slot when not taken (npc + 4), or always (ba,a: the target).
+ */
+#define IL_SPARC_BPT	0x91d02001u		/* ta 1 */
+
+static void il_step_remove(struct ilthr *th)
+{
+	u32 cur;
+	int i;
+
+	for (i = 0; i < th->nstep; i++)
+		/* (only if it is still ours: exec gave it a new image) */
+		if (access_process_vm(current, th->stepva[i], &cur, 4,
+				      FOLL_FORCE) == 4 && cur == IL_SPARC_BPT)
+			access_process_vm(current, th->stepva[i],
+					  &th->stepsv[i], 4,
+					  FOLL_FORCE | FOLL_WRITE);
+	th->nstep = 0;
+}
+
+static void il_step_add(struct ilthr *th, unsigned long va)
+{
+	u32 bpt = IL_SPARC_BPT;
+	int i;
+
+	if (test_thread_flag(TIF_32BIT))
+		va = (u32)va;
+	for (i = 0; i < th->nstep; i++)
+		if (th->stepva[i] == va)
+			return;
+	if (th->nstep == ARRAY_SIZE(th->stepva) ||
+	    access_process_vm(current, va, &th->stepsv[th->nstep], 4,
+			      FOLL_FORCE) != 4 ||
+	    access_process_vm(current, va, &bpt, 4,
+			      FOLL_FORCE | FOLL_WRITE) != 4)
+		return;
+	th->stepva[th->nstep++] = va;
+}
+
+static void il_step_plant(struct ilthr *th)
+{
+	unsigned long pc, npc;
+	u32 in;
+
+	il_pc_final(&pc, &npc);
+	il_step_add(th, npc);
+	if (access_process_vm(current, pc, &in, 4, FOLL_FORCE) != 4)
+		return;
+	if ((in >> 30) == 0 && (in & (1u << 29))) {	/* annulled */
+		long d;
+
+		switch ((in >> 22) & 7) {
+		case 2: case 6:		/* Bicc, FBfcc: disp22 */
+			d = sign_extend64(in & 0x3fffff, 21);
+			break;
+		case 1: case 5:		/* BPcc, FBPfcc: disp19 */
+			d = sign_extend64(in & 0x7ffff, 18);
+			break;
+		case 3:			/* BPr: d16 */
+			d = sign_extend64(((in >> 20) & 3) << 14 |
+					  (in & 0x3fff), 15);
+			break;
+		default:
+			return;
+		}
+		il_step_add(th, npc + 4);
+		il_step_add(th, pc + d * 4);
+	}
+}
+#endif
+
 static void il_stop(struct ilctl *c, int why, int what)
 {
 	struct ilthr *th = ilctl_thr(c, current, true);
 	u32 hold[4];
 	bool sethold;
 	int newsig = 0;
+#ifdef ABI_ARCH_SPARC
+	unsigned long tpc = current_pt_regs()->tpc;
+	unsigned long tnpc = current_pt_regs()->tnpc;
+#endif
 
 	if (!th)
 		return;
+#ifdef ABI_ARCH_SPARC
+	if (th->nstep)			/* stopped before the step was done */
+		il_step_remove(th);
+#endif
 	kref_get(&c->ref);
 	spin_lock_irq(&c->lock);
 	th->stopped = true;
@@ -192,6 +333,11 @@ static void il_stop(struct ilctl *c, int why, int what)
 		ilctl_dstop(c, NULL);
 	wake_up_all(&c->wq);
 	wait_event_killable(c->wq, READ_ONCE(th->run));
+#ifdef ABI_ARCH_SPARC
+	il_pc_keep(tpc, tnpc);
+	if (READ_ONCE(th->step) && !fatal_signal_pending(current))
+		il_step_plant(th);
+#endif
 	spin_lock_irq(&c->lock);
 	th->stopped = false;
 	th->run = false;
@@ -226,9 +372,9 @@ static bool set_has(const u32 *set, int words, unsigned int n)
 /* the number of the call starting now (0 is syscall(nr, ...)) */
 static unsigned int entry_nr(struct pt_regs *regs)
 {
-	unsigned int nr = regs->orig_ax;
+	unsigned int nr = abi_regs_nr(regs);
 
-	return nr ? nr : (unsigned int)regs->di;
+	return nr ? nr : (unsigned int)abi_regs_arg0(regs);
 }
 
 /*
@@ -255,6 +401,13 @@ int ilctl_syscall_entry(struct abi_ctx *ctx)
 		u32 a[6];
 		int i;
 
+#ifdef ABI_ARCH_SPARC
+		(void)a;			/* %o0-%o5 */
+		for (i = 0; i < 6; i++)
+			th->args[i] = abi_user32(r) ?
+				(u32)r->u_regs[UREG_I0 + i] :
+				r->u_regs[UREG_I0 + i];
+#else
 		if (abi_user32(r)) {
 			if (copy_from_user(a, (void __user *)(r->sp + 4),
 					   sizeof(a)))
@@ -266,6 +419,7 @@ int ilctl_syscall_entry(struct abi_ctx *ctx)
 			th->args[2] = r->dx; th->args[3] = r->r10;
 			th->args[4] = r->r8; th->args[5] = r->r9;
 		}
+#endif
 		WRITE_ONCE(th->args_nr, nr);
 	}
 	if (th) {
@@ -529,7 +683,7 @@ int ilctl_dstop(struct ilctl *c, struct task_struct *only)
 		w->c = c;
 		kref_get(&c->ref);
 		init_task_work(&w->cb, il_work);
-		if (task_work_add(ts[i], &w->cb, TWA_SIGNAL)) {
+		if (il_task_work_add(ts[i], &w->cb, TWA_SIGNAL)) {
 			th->dstop = false;		/* exiting */
 			kfree(w);
 			ilctl_put(c);
@@ -597,7 +751,9 @@ int ilctl_step(struct ilctl *c, struct task_struct *t)
 		return -EBUSY;
 	}
 	th->step = true;
+#ifndef ABI_ARCH_SPARC		/* (sparc: il_step_plant() when it runs) */
 	task_pt_regs(t)->flags |= X86_EFLAGS_TF;
+#endif
 	spin_unlock_irq(&c->lock);
 	return 0;
 }
@@ -808,10 +964,21 @@ int ilctl_agent_create(struct ilctl *c, const struct pt_regs *regs,
 	memset(th->hold, 0xff, sizeof(th->hold));
 	th->sethold = true;
 	spin_unlock_irq(&c->lock);
-	/* the 32-bit stub (int $0x80) for a 32-bit process */
+	/* the 32-bit stub (int $0x80, ta 0x10) for a 32-bit process */
+#ifdef ABI_ARCH_SPARC
+	{
+		struct pt_regs *rr = task_pt_regs(rep);
+
+		rr->tpc = test_tsk_thread_flag(rep, TIF_32BIT) ?
+			  ABI_TRAMP_CALL32 : ABI_TRAMP_CALL;
+		rr->tnpc = rr->tpc + 4;
+		rr->tstate &= ~TSTATE_SYSCALL;	/* no restart */
+	}
+#else
 	task_pt_regs(rep)->ip = abi_user32(task_pt_regs(rep)) ?
 				ABI_TRAMP_CALL32 : ABI_TRAMP_CALL;
 	task_pt_regs(rep)->orig_ax = -1;
+#endif
 
 	err = ilctl_run(c, rep, 0);
 	if (!err) {
@@ -839,8 +1006,24 @@ static long agent_clone_post(struct abi_ctx *ctx, long ret)
 
 	if (!c)
 		return ret;
+#ifdef ABI_ARCH_SPARC
+	{
+		/*
+		 * back where it stopped, by task work: the pc and npc stay
+		 * the trap's (the core resumes a call at a changed tnpc + 4)
+		 */
+		unsigned long tpc = ctx->regs->tpc, tnpc = ctx->regs->tnpc;
+
+		*ctx->regs = c->ag_saved;
+		ctx->regs->tpc = tpc;
+		ctx->regs->tnpc = tnpc;
+		ctx->regs->tstate &= ~TSTATE_SYSCALL;
+		abi_sparc_resume_at(ctx, c->ag_saved.tpc, c->ag_saved.tnpc);
+	}
+#else
 	*ctx->regs = c->ag_saved;
 	ctx->regs->orig_ax = -1;
+#endif
 	ctx->flags |= ABI_F_NORESULT;
 	sigprocmask(SIG_SETMASK, &c->ag_mask, NULL);
 	spin_lock_irq(&c->lock);
@@ -874,12 +1057,21 @@ long illumos_tramp_call(struct abi_ctx *ctx)
 		ctx->priv[0] = illumos_sigset_to_linux(all);
 		ctx->priv[1] = 0;		/* no id to store */
 		ctx->priv[2] = 0;		/* not held: it stops itself */
-		ctx->priv[5] = c->ag_regs.bp;
 		ctx->flags |= IL_F_AGENT;
 		ctx->post = agent_clone_post;
+#ifdef ABI_ARCH_SPARC
+		ctx->flags |= BSD_F_RA;
+		ctx->priv[5] = c->ag_regs.u_regs[UREG_I7];	/* %o7 */
+		ret = abi_bsd_clone_thread(ctx, c->ag_regs.tpc,
+					   c->ag_regs.u_regs[UREG_I0],
+					   c->ag_regs.u_regs[UREG_FP],
+					   c->ag_fsbase, 0, 0, false);
+#else
+		ctx->priv[5] = c->ag_regs.bp;
 		ret = abi_bsd_clone_thread(ctx, c->ag_regs.ip, c->ag_regs.di,
 					   c->ag_regs.sp, c->ag_fsbase, 0, 0,
 					   false);
+#endif
 	}
 	ilctl_put(c);
 	return ret;
@@ -897,6 +1089,19 @@ bool ilctl_agent_fork_child(struct abi_ctx *parent, struct pt_regs *child)
 	if (!c)
 		return false;
 	a = &c->ag_regs;
+#ifdef ABI_ARCH_SPARC
+	{
+		int i;
+
+		/* %g1-%o7 (%g7 and the stack: clone() set them the same) */
+		for (i = 1; i < 16; i++)
+			child->u_regs[i] = a->u_regs[i];
+		child->y = a->y;
+		child->tstate = (child->tstate & ~(TSTATE_ICC | TSTATE_XCC)) |
+				(a->tstate & (TSTATE_ICC | TSTATE_XCC));
+		abi_regs_set_pc(child, a->tpc);
+	}
+#else
 	child->r15 = a->r15; child->r14 = a->r14; child->r13 = a->r13;
 	child->r12 = a->r12; child->r11 = a->r11; child->r10 = a->r10;
 	child->r9 = a->r9; child->r8 = a->r8; child->di = a->di;
@@ -905,6 +1110,7 @@ bool ilctl_agent_fork_child(struct abi_ctx *parent, struct pt_regs *child)
 	child->ip = a->ip; child->sp = a->sp;
 	child->flags = (child->flags & ~0xcd5UL) | (a->flags & 0xcd5UL);
 	child->orig_ax = -1;
+#endif
 	ilctl_put(c);
 	return true;
 }
@@ -1106,6 +1312,16 @@ bool ilctl_drop_delivery(int lsig)
 	return drop;
 }
 
+/* the pc of the instruction that trapped (on sparc, not where it goes) */
+static unsigned long il_trap_pc(void)
+{
+#ifdef ABI_ARCH_SPARC
+	return task_pt_regs(current)->tpc;
+#else
+	return abi_regs_pc(task_pt_regs(current));
+#endif
+}
+
 static void il_sig_work(struct callback_head *cb)
 {
 	struct ilsigw *w = container_of(cb, struct ilsigw, cb);
@@ -1120,13 +1336,31 @@ static void il_sig_work(struct callback_head *cb)
 	}
 	if (!c || (!taken && !sig_waiting(w->sig)))
 		goto out;
+#ifndef ABI_ARCH_SPARC		/* (sparc: the notifier emulates them) */
 	/* the fast trap is a SIGSEGV that illumos_trap() emulates */
 	if (w->sig == SIGSEGV && w->info.si_code == SI_KERNEL &&
 	    illumos_is_fasttrap(task_pt_regs(current)->ip))
 		goto out;
+#endif
 	th = ilctl_thr(c, current, true);
 	if (!th)
 		goto out;
+#ifdef ABI_ARCH_SPARC
+	if (w->sig == SIGTRAP && th->step && th->nstep) {
+		unsigned long pc = il_trap_pc();
+		int i;
+
+		for (i = 0; i < th->nstep; i++)
+			if (th->stepva[i] == pc)
+				break;
+		if (i < th->nstep) {	/* the step's own ta 1: FLTTRACE */
+			il_step_remove(th);
+			th->step = false;
+			w->flt = FLTTRACE;
+			w->info.si_code = TRAP_TRACE;
+		}
+	}
+#else				/* (sparc: ta 1 leaves the pc on itself) */
 	if (w->sig == SIGTRAP && w->info.si_code == TRAP_TRACE && th->step) {
 		/* the single step we asked for is done */
 		task_pt_regs(current)->flags &= ~X86_EFLAGS_TF;
@@ -1136,6 +1370,7 @@ static void il_sig_work(struct callback_head *cb)
 		/* int3 leaves the pc after itself; illumos moves it back */
 		task_pt_regs(current)->ip--;
 	}
+#endif
 	if (w->flt && set_has(c->flttrace, 4, w->flt)) {
 		kernel_siginfo_t fi = w->info;
 
@@ -1145,7 +1380,7 @@ static void il_sig_work(struct callback_head *cb)
 			fi.si_code = th->wcode;	/* watch.c: si_addr is set */
 		} else if (w->sig == SIGTRAP) {
 			fi.si_code = w->flt == FLTTRACE ? TRAP_TRACE : TRAP_BRKPT;
-			fi.si_addr = (void __user *)task_pt_regs(current)->ip;
+			fi.si_addr = (void __user *)il_trap_pc();
 		}
 		spin_lock_irq(&c->lock);
 		th->curflt = w->flt;
@@ -1222,7 +1457,7 @@ static void il_sig_probe(void *data, int sig, struct kernel_siginfo *info,
 	w->sig = sig;
 	w->flt = flt;
 	w->info = ki;
-	if (task_work_add(t, &w->cb, TWA_SIGNAL))
+	if (il_task_work_add(t, &w->cb, TWA_SIGNAL))
 		kfree(w);
 }
 

@@ -38,8 +38,16 @@
 #include <abiemu/abiemu.h>
 #include "core.h"
 
-static int (*abi_task_work_add)(struct task_struct *, struct callback_head *,
-				enum task_work_notify_mode);
+static int (*abi_task_work_add_p)(struct task_struct *, struct callback_head *,
+				  enum task_work_notify_mode);
+
+/* task_work_add() for the personalities (it is not exported here) */
+int abi_task_work_add(struct task_struct *t, struct callback_head *cb,
+		      enum task_work_notify_mode mode)
+{
+	return abi_task_work_add_p ? abi_task_work_add_p(t, cb, mode) : -ENOSYS;
+}
+EXPORT_SYMBOL_GPL(abi_task_work_add);
 
 static int abi_sparc_die(struct notifier_block *nb, unsigned long val,
 			 void *data)
@@ -106,12 +114,13 @@ void abi_sparc_resume_at(struct abi_ctx *ctx, unsigned long tpc,
 {
 	ctx->sv_newtpc = tpc;
 	ctx->sv_newtnpc = tnpc;
-	if (ctx->sv_cbq || !abi_task_work_add)
+	if (ctx->sv_cbq || !abi_task_work_add_p)
 		return;
 	init_task_work(&ctx->sv_cb, abi_sparc_pc_fn);
-	if (!abi_task_work_add(current, &ctx->sv_cb, TWA_SIGNAL))
+	if (!abi_task_work_add_p(current, &ctx->sv_cb, TWA_SIGNAL))
 		ctx->sv_cbq = true;
 }
+EXPORT_SYMBOL_GPL(abi_sparc_resume_at);
 
 static void *abi_kprobe_lookup(const char *name)
 {
@@ -127,8 +136,8 @@ static void *abi_kprobe_lookup(const char *name)
 
 int abi_sparc_init(void)
 {
-	abi_task_work_add = abi_kprobe_lookup("task_work_add");
-	if (!abi_task_work_add)
+	abi_task_work_add_p = abi_kprobe_lookup("task_work_add");
+	if (!abi_task_work_add_p)
 		pr_warn("task_work_add not found: no restarts\n");
 	return register_die_notifier(&abi_sparc_nb);
 }

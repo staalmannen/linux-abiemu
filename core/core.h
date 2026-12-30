@@ -42,8 +42,6 @@ void abi_mips_entry_exit(void);
 #elif defined(CONFIG_SPARC64)
 int abi_sparc_init(void);
 void abi_sparc_exit(void);
-void abi_sparc_resume_at(struct abi_ctx *ctx, unsigned long tpc,
-			 unsigned long tnpc);
 #define abi_arch_entry_init	abi_sparc_init
 #define abi_arch_entry_exit	abi_sparc_exit
 #else

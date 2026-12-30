@@ -398,20 +398,32 @@ long il_uucopy(struct abi_ctx *ctx)
 
 /*
  * lwp_mutex_t / lwp_cond_t: the kernel side of libc's locks, used when
- * spinning fails and for process-shared ones.  x86 layout: type byte at
- * 4, ownerpid at 8, the lock word at 12 (lock byte in bits 24-31,
- * waiters in 16-23), the owner at 16.  Sleepers wait on a sequence
+ * spinning fails and for process-shared ones: the type at 4, ownerpid
+ * at 8, the lock word at 12 (the lock byte first; where the waiters
+ * byte is, and what is in it, depends on the architecture), the owner
+ * at 16.  Sleepers wait on a sequence
  * number per address (abi_kcv); unlockers that see the waiters byte
  * call lwp_mutex_wakeup().
  */
 #define M_TYPE		4
 #define M_OWNERPID	8
 #define M_LOCKWORD	12
-#define M_WAITERS	14
 #define M_OWNER		16
 #define M_LOCKMASK	0xff000000u
+#ifdef ABI_ARCH_SPARC
+/* (libc's thr_uberdata.h: ldstub sets the lock byte to 0xff, the
+ * waiters byte is the last, lock64.pad[7]; the spinners are in pad[5]) */
+#define M_WAITERS	15
+#define M_LOCKSET	0xff000000u
+#define M_WAITER	0x00000001u
+#define M_WAITERMASK	0x000000ffu
+#else
+/* x86: lock byte 1, the waiters in pad[6], the spinners in pad[5] */
+#define M_WAITERS	14
 #define M_LOCKSET	0x01000000u
 #define M_WAITER	0x00010000u
+#define M_WAITERMASK	0x00ff0000u
+#endif
 #define USYNC_PROCESS	0x1
 #define C_WAITERS_KERNEL 3
 
@@ -431,7 +443,7 @@ static int il_mutex_try(unsigned long mp, unsigned long owner, bool waiter)
 {
 	u32 __user *lw = (u32 __user *)(mp + M_LOCKWORD);
 	u32 v, cur;
-	u8 type;
+	u16 type;			/* (mutex_type, a 16-bit field) */
 	int err;
 
 	if (get_user(v, lw))
@@ -447,7 +459,7 @@ static int il_mutex_try(unsigned long mp, unsigned long owner, bool waiter)
 			break;
 		v = cur;
 	}
-	if (get_user(type, (u8 __user *)(mp + M_TYPE)) ||
+	if (get_user(type, (u16 __user *)(mp + M_TYPE)) ||
 	    put_user((u64)owner, (u64 __user *)(mp + M_OWNER)) ||
 	    put_user((type & USYNC_PROCESS) ? (u32)task_tgid_vnr(current) : 0,
 		     (u32 __user *)(mp + M_OWNERPID)))
@@ -505,7 +517,7 @@ static int il_mutex_release(unsigned long mp)
 			break;
 		v = cur;
 	}
-	if (v & 0x00ff0000u)
+	if (v & M_WAITERMASK)
 		abi_kcv_wake(mp, false);
 	return 0;
 }

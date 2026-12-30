@@ -413,9 +413,7 @@ static struct abi_personality illumos_personality = {
 	.sc_trap32	= 8,
 	.sparc_trap	= illumos_sparc_trap,
 #endif
-#ifdef CONFIG_X86_64
 	.tramp_call	= illumos_tramp_call,
-#endif
 	.probe_elf	= illumos_probe_elf,
 	.exec_setup	= illumos_exec_setup,
 	.sig_deliver	= illumos_sig_deliver,

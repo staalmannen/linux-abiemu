@@ -75,6 +75,13 @@ struct ilthr {
 	u64	args[6];		/* its entry: exec and vfork change them */
 	bool	abort;			/* PRSABORT: it fails with EINTR */
 	bool	step;			/* PRSTEP: we set the trap flag */
+#ifdef ABI_ARCH_SPARC
+	/* PRSTEP on sparc: the ta 1 put where it goes next, and what it
+	 * replaced (prctl.c) */
+	int	nstep;
+	unsigned long stepva[3];
+	u32	stepsv[3];
+#endif
 	/* watchpoints (watch.c): this thread's breakpoints, the last hit */
 	struct perf_event *wbp[4];
 	s16	wcode;			/* TRAP_[RWX]WATCH */
@@ -188,6 +195,7 @@ int illumos_sig_from_linux(int sig);
 #define ILLUMOS_SIGACT_SIZE	(73 * 32)
 size_t illumos_fill_sigact(struct task_struct *t, void *buf);
 void illumos_auxv(struct abi_auxv *av, unsigned long uaddr, void *arg);
+void illumos_sparc_auxv_fix(struct abi_auxv *av, bool is32);
 u64 illumos_sigset_to_linux(const u32 *set);
 void illumos_sigset_from_linux(u64 lset, u32 *set);
 void illumos_siginfo_fill(const kernel_siginfo_t *info, int lsig, void *out);
@@ -218,6 +226,8 @@ long il_so_getsockopt(struct abi_ctx *ctx);
 long il_so_setsockopt(struct abi_ctx *ctx);
 /* procfs.c */
 int illumos_proc_init(void);
+bool illumos_as_prw(unsigned int fd, void __user *buf, size_t n, u64 off,
+		    bool write, long *ret);
 void illumos_proc_exit(void);
 bool illumos_is_proc_dev(dev_t dev);
 /* priv.c */

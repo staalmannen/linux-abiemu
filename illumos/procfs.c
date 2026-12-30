@@ -32,7 +32,9 @@
 #include <linux/ptrace.h>
 #include <linux/regset.h>
 #include <linux/elf.h>
+#ifdef CONFIG_X86_64
 #include <asm/fpu/xcr.h>
+#endif
 #include <linux/sched/cputime.h>
 #include <linux/sched/mm.h>
 #include <linux/sched/signal.h>
@@ -75,6 +77,24 @@ struct il_psinfo {
 	struct il_lwpsinfo pr_lwp;
 };
 
+/*
+ * The ISA's parts of lwpstatus_t: prgregset_t and prfpregset_t (amd64:
+ * 28 registers and the 528-byte fpregset_t; sparcv9: 38 registers, the
+ * 544-byte prfpregset_t), and of lwpstatus32_t (i386: 19 registers and
+ * 380 bytes; sparc: 38 and 400).
+ */
+#ifdef ABI_ARCH_SPARC
+#define IL_NGREG	38
+#define IL_FPREGSZ	544
+#define IL_NGREG32	38
+#define IL_FPREGSZ32	400
+#else
+#define IL_NGREG	28
+#define IL_FPREGSZ	528
+#define IL_NGREG32	19
+#define IL_FPREGSZ32	380
+#endif
+
 struct il_lwpstatus {
 	s32	pr_flags, pr_lwpid;
 	s16	pr_why, pr_what, pr_cursig, pr_pad1;
@@ -92,8 +112,8 @@ struct il_lwpstatus {
 	s32	pr_filler[3];
 	s32	pr_errpriv;
 	u64	pr_ustack, pr_instr;
-	u64	pr_reg[28];
-	u8	pr_fpreg[528] __aligned(16);
+	u64	pr_reg[IL_NGREG];
+	u8	pr_fpreg[IL_FPREGSZ] __aligned(16);
 };
 
 struct il_pstatus {
@@ -122,14 +142,19 @@ static_assert(sizeof(struct il_psinfo) == 416);
 static_assert(offsetof(struct il_psinfo, pr_fname) == 136);
 static_assert(offsetof(struct il_psinfo, pr_dmodel) == 256);
 static_assert(offsetof(struct il_psinfo, pr_lwp) == 288);
-static_assert(sizeof(struct il_lwpstatus) == 1296);
+#ifdef ABI_ARCH_SPARC
+#define IL_SZ(sparc, x86)	(sparc)
+#else
+#define IL_SZ(sparc, x86)	(x86)
+#endif
+static_assert(sizeof(struct il_lwpstatus) == IL_SZ(1392, 1296));
 static_assert(offsetof(struct il_lwpstatus, pr_lwppend) == 272);
 static_assert(offsetof(struct il_lwpstatus, pr_oldcontext) == 360);
 static_assert(offsetof(struct il_lwpstatus, pr_clname) == 456);
 static_assert(offsetof(struct il_lwpstatus, pr_errpriv) == 524);
 static_assert(offsetof(struct il_lwpstatus, pr_reg) == 544);
-static_assert(offsetof(struct il_lwpstatus, pr_fpreg) == 768);
-static_assert(sizeof(struct il_pstatus) == 1680);
+static_assert(offsetof(struct il_lwpstatus, pr_fpreg) == IL_SZ(848, 768));
+static_assert(sizeof(struct il_pstatus) == IL_SZ(1776, 1680));
 static_assert(offsetof(struct il_pstatus, pr_sigtrace) == 144);
 static_assert(offsetof(struct il_pstatus, pr_dmodel) == 304);
 static_assert(offsetof(struct il_pstatus, pr_lwp) == 384);
@@ -143,10 +168,14 @@ static_assert(offsetof(struct il_prmap, pr_offset) == 80);
 #define PR_MODEL_ILP32	1
 #define PR_MODEL_LP64	2
 
-/* a 32-bit (i386) process */
+/* a 32-bit (i386, sparc V8+) process */
 static bool task_is32(struct task_struct *t)
 {
+#ifdef ABI_ARCH_SPARC
+	return test_tsk_thread_flag(t, TIF_32BIT);
+#else
 	return test_tsk_thread_flag(t, TIF_ADDR32);
+#endif
 }
 #define MA_EXEC		0x01
 #define MA_WRITE	0x02
@@ -156,6 +185,16 @@ static bool task_is32(struct task_struct *t)
 #define MA_STACK	0x20
 #define MA_ANON		0x40
 
+#ifdef ABI_ARCH_SPARC
+/*
+ * illumos' sparc register order (prgregset_t): %g0-%g7, %o0-%o7,
+ * %l0-%l7, %i0-%i7, %ccr (%psr for a 32-bit process), pc, npc, %y,
+ * %asi, %fprs.  The thread pointer is %g7.
+ */
+enum { IR_G1 = 1, IR_G7 = 7, IR_O0 = 8, IR_O1, IR_O6 = 14, IR_CCR = 32,
+       IR_PC, IR_NPC, IR_Y, IR_ASI, IR_FPRS };
+#define IR_TLS	IR_G7
+#else
 /* illumos' amd64 register order (prgregset_t, as in a ucontext) */
 enum {
 	IR_R15, IR_R14, IR_R13, IR_R12, IR_R11, IR_R10, IR_R9, IR_R8,
@@ -163,6 +202,8 @@ enum {
 	IR_ERR, IR_RIP, IR_CS, IR_RFL, IR_RSP, IR_SS, IR_FS, IR_GS, IR_ES,
 	IR_DS, IR_FSBASE, IR_GSBASE,
 };
+#define IR_TLS	IR_FSBASE
+#endif
 
 /*
  * Nodes
@@ -530,6 +571,127 @@ static void fill_psinfo(struct task_struct *t, struct il_psinfo *p)
 	fill_lwpsinfo(lead, &p->pr_lwp);
 }
 
+#ifdef ABI_ARCH_SPARC
+/*
+ * sparc: through Linux's regsets, which also read (and write) the
+ * window registers %l0-%i7 where they are, on the user's stack or still
+ * in the kernel: NT_PRSTATUS is %g0-%i7, %tstate, pc, npc, %y for a
+ * 64-bit task, %g0-%i7, %psr, pc, npc, %y, %wim, %tbr in 32 bits for a
+ * 32-bit one.
+ */
+static const struct user_regset *find_regset(struct task_struct *t,
+					     unsigned int type)
+{
+	const struct user_regset_view *view = task_user_regset_view(t);
+	unsigned int i;
+
+	for (i = 0; i < view->n; i++)
+		if (view->regsets[i].core_note_type == type)
+			return &view->regsets[i];
+	return NULL;
+}
+
+/*
+ * In a system call the pc is on the relay (core/sparc.c), the npc after
+ * the program's trap: illumos shows the pc after the trap, where the
+ * call returns to.
+ */
+static unsigned long relay_pc(struct task_struct *t)
+{
+	return task_is32(t) ? ABI_TRAMP_ADDR32 + ABI_TRAMP_RELAY32 :
+			      ABI_TRAMP_ADDR + ABI_TRAMP_RELAY;
+}
+
+static void regs_to_greg(struct task_struct *t, u64 *g)
+{
+	const struct user_regset *rs = find_regset(t, NT_PRSTATUS);
+	int i;
+
+	memset(g, 0, IL_NGREG * sizeof(*g));
+	if (!rs)
+		return;
+	if (task_is32(t)) {
+		u32 r[38] = { };
+
+		regset_get(t, rs, sizeof(r), r);
+		for (i = 0; i < 32; i++)
+			g[i] = r[i];
+		g[IR_CCR] = r[32];		/* %psr */
+		g[IR_PC] = r[33];
+		g[IR_NPC] = r[34];
+		g[IR_Y] = r[35];
+	} else {
+		u64 r[36] = { };
+
+		regset_get(t, rs, sizeof(r), r);
+		for (i = 0; i < 32; i++)
+			g[i] = r[i];
+		g[IR_CCR] = (r[32] >> 32) & 0xff;
+		g[IR_ASI] = (r[32] >> 24) & 0xff;
+		g[IR_PC] = r[33];
+		g[IR_NPC] = r[34];
+		g[IR_Y] = r[35];
+	}
+	g[0] = 0;
+	g[IR_FPRS] = task_thread_info(t)->fpsaved[0] & 7;
+	if (g[IR_PC] == relay_pc(t)) {
+		g[IR_PC] = g[IR_NPC];
+		g[IR_NPC] += 4;
+	}
+}
+
+/* PCAGENT: the registers that are in a pt_regs (the agent's windows
+ * are on its stack) */
+static void greg_to_ptregs(struct pt_regs *r, const u64 *g, bool entry)
+{
+	int i;
+
+	for (i = 1; i < 16; i++)
+		r->u_regs[i] = g[i];
+	r->tpc = g[IR_PC];
+	r->tnpc = g[IR_NPC];
+	r->y = g[IR_Y];
+	r->tstate = (r->tstate & ~(TSTATE_ICC | TSTATE_XCC)) |
+		    ((g[IR_CCR] & 0xff) << 32);
+}
+
+/* PCSREG: all of them, %l0-%i7 through the regset (the condition codes
+ * are the ones a program may change) */
+static void greg_to_regs(struct task_struct *t, const u64 *g, bool entry)
+{
+	const struct user_regset *rs = find_regset(t, NT_PRSTATUS);
+	struct pt_regs *pr = task_pt_regs(t);
+	/* in a call: the return goes to tnpc, the relay stays the pc */
+	bool call = pr->tpc == relay_pc(t);
+	u64 pc = call ? relay_pc(t) : g[IR_PC];
+	u64 npc = call ? g[IR_PC] : g[IR_NPC];
+	int i;
+
+	if (!rs || !rs->set)
+		return;
+	if (task_is32(t)) {
+		u32 r[36];
+
+		for (i = 0; i < 32; i++)
+			r[i] = g[i];
+		r[32] = g[IR_CCR];
+		r[33] = pc;
+		r[34] = npc;
+		r[35] = g[IR_Y];
+		rs->set(t, rs, 0, sizeof(r), r, NULL);
+	} else {
+		u64 r[36];
+
+		for (i = 0; i < 32; i++)
+			r[i] = g[i];
+		r[32] = (g[IR_CCR] & 0xff) << 32;
+		r[33] = pc;
+		r[34] = npc;
+		r[35] = g[IR_Y];
+		rs->set(t, rs, 0, sizeof(r), r, NULL);
+	}
+}
+#else
 static void regs_to_greg(struct task_struct *t, u64 *g)
 {
 	struct pt_regs *r = task_pt_regs(t);
@@ -567,6 +729,7 @@ static void greg_to_regs(struct task_struct *t, const u64 *g, bool entry)
 {
 	greg_to_ptregs(task_pt_regs(t), g, entry);
 }
+#endif
 
 /* lock_task_sighand(), which modules cannot call */
 static struct sighand_struct *sighand_lock(struct task_struct *t,
@@ -588,6 +751,79 @@ static struct sighand_struct *sighand_lock(struct task_struct *t,
 	return sh;
 }
 
+#ifdef ABI_ARCH_SPARC
+/*
+ * The FP registers, as sparcv9's prfpregset_t (FXSAVE bytes): %f0-%f63
+ * as 32 doubles, a filler, %fsr at 264 and pr_en at 274; no queue.
+ * From Linux's NT_PRFPREG: 32 doubles, %fsr, %gsr, %fprs for a 64-bit
+ * task, 32 singles, a pad and %fsr for a 32-bit one.  A 32-bit reader
+ * gets prfpregset32_t (fx_to_fpregset32()).
+ */
+#define FXSAVE	IL_FPREGSZ
+
+static void fpregs_get(struct task_struct *t, u8 *fx)
+{
+	const struct user_regset *rs = find_regset(t, NT_PRFPREG);
+
+	memset(fx, 0, FXSAVE);
+	if (!rs)
+		return;
+	if (task_is32(t)) {
+		u32 r[35] = { };
+
+		regset_get(t, rs, sizeof(r), r);
+		memcpy(fx, r, 128);
+		*(u64 *)(fx + 264) = r[33];
+		fx[274] = (r[34] >> 8) & 1;
+	} else {
+		u64 r[35] = { };
+
+		regset_get(t, rs, sizeof(r), r);
+		memcpy(fx, r, 256);
+		*(u64 *)(fx + 264) = r[32];
+		fx[274] = !!(r[34] & 4);		/* FPRS_FEF */
+	}
+	fx[273] = 16;				/* pr_q_entrysize */
+}
+
+/* PCSFPREG: a prfpregset_t into a stopped @t (%gsr stays) */
+static int fpregs_set(struct task_struct *t, const u8 *in)
+{
+	const struct user_regset *rs = find_regset(t, NT_PRFPREG);
+
+	if (!rs || !rs->set)
+		return -EINVAL;
+	if (task_is32(t)) {
+		u32 r[34];
+
+		memcpy(r, in, 128);
+		r[32] = 0;
+		r[33] = *(const u64 *)(in + 264);
+		return rs->set(t, rs, 0, sizeof(r), r, NULL);
+	} else {
+		u64 r[35];
+		int err = regset_get(t, rs, sizeof(r), r);
+
+		if (err < 0)
+			return err;
+		memcpy(r, in, 256);
+		r[32] = *(const u64 *)(in + 264);
+		r[34] |= 4;				/* FPRS_FEF */
+		return rs->set(t, rs, 0, sizeof(r), r, NULL);
+	}
+}
+
+/* no xregs (the V8+ upper halves) yet: an empty file, as with no XSAVE */
+static ssize_t gen_xregs(struct task_struct *t, void **out)
+{
+	return 0;
+}
+
+static int xregs_set(struct task_struct *t, const u8 *in, u32 len)
+{
+	return -EINVAL;
+}
+#else
 /*
  * The FPU and SSE registers.  illumos' amd64 fpregset_t starts with the
  * fxsave image, which is what Linux's 512-byte regset gives (NT_PRFPREG
@@ -825,6 +1061,7 @@ static int xregs_set(struct task_struct *t, const u8 *in, u32 len)
 	kvfree(xs);
 	return err;
 }
+#endif /* !ABI_ARCH_SPARC: the x86 FPU and XSAVE state */
 
 static void fill_lwpstatus(struct task_struct *t, struct il_lwpstatus *l)
 {
@@ -909,6 +1146,22 @@ static void fill_lwpstatus(struct task_struct *t, struct il_lwpstatus *l)
 		if (sc && ilctl_lwp_args(sc, t, l->pr_syscall, sa)) {
 			for (i = 0; i < 6; i++)
 				l->pr_sysarg[i] = sa[i];
+#ifdef ABI_ARCH_SPARC
+		} else {			/* %o0-%o5 */
+			for (i = 0; i < 6; i++)
+				l->pr_sysarg[i] = task_is32(t) ?
+					(u32)r->u_regs[UREG_I0 + i] :
+					r->u_regs[UREG_I0 + i];
+		}
+		ilctl_put(sc);
+		if (l->pr_why != IL_PR_SYSENTRY) {
+			bool carry = r->tstate & TSTATE_ICARRY;
+
+			l->pr_rval1 = r->u_regs[UREG_I0];
+			l->pr_rval2 = r->u_regs[UREG_I1];
+			l->pr_errno = carry ? r->u_regs[UREG_I0] : 0;
+		}
+#else
 		} else if (task_is32(t)) {	/* on the stack */
 			u32 a[6] = { 0 };
 
@@ -929,6 +1182,7 @@ static void fill_lwpstatus(struct task_struct *t, struct il_lwpstatus *l)
 			l->pr_rval2 = r->dx;
 			l->pr_errno = (r->flags & X86_EFLAGS_CF) ? r->ax : 0;
 		}
+#endif
 	}
 }
 
@@ -1138,6 +1392,12 @@ static ssize_t gen_auxv(struct task_struct *t, void **out)
 		if (v[i].type == AT_NULL)
 			break;
 		illumos_auxv(&v[i], 0, &zero);
+#ifdef ABI_ARCH_SPARC
+		/* as at exec: the V8+ flags, the type in the upper half */
+		illumos_sparc_auxv_fix(&v[i], task_is32(t));
+		if (!task_is32(t))
+			v[i].type <<= 32;
+#endif
 	}
 	mmput(mm);
 	*out = v;
@@ -1483,13 +1743,13 @@ struct il_lwpstatus32 {
 	s32	pr_filler[7];
 	s32	pr_errpriv;
 	u32	pr_ustack, pr_instr;
-	u32	pr_reg[19];		/* prgregset32_t */
-	u8	pr_fpreg[380];		/* fpregset32_t */
+	u32	pr_reg[IL_NGREG32];	/* prgregset32_t */
+	u8	pr_fpreg[IL_FPREGSZ32];	/* fpregset32_t, prfpregset32_t */
 };
 static_assert(offsetof(struct il_lwpstatus32, pr_lwppend) == 144);
 static_assert(offsetof(struct il_lwpstatus32, pr_clname) == 272);
 static_assert(offsetof(struct il_lwpstatus32, pr_reg) == 344);
-static_assert(sizeof(struct il_lwpstatus32) == 800);
+static_assert(sizeof(struct il_lwpstatus32) == IL_SZ(896, 800));
 
 struct il_pstatus32 {
 	s32	pr_flags, pr_nlwp, pr_pid, pr_ppid, pr_pgid, pr_sid;
@@ -1505,7 +1765,7 @@ struct il_pstatus32 {
 };
 static_assert(offsetof(struct il_pstatus32, pr_dmodel) == 256);
 static_assert(offsetof(struct il_pstatus32, pr_lwp) == 336);
-static_assert(sizeof(struct il_pstatus32) == 1136);
+static_assert(sizeof(struct il_pstatus32) == IL_SZ(1232, 1136));
 
 struct il_prmap32 {
 	u32	pr_vaddr, pr_size;
@@ -1515,6 +1775,24 @@ struct il_prmap32 {
 };
 static_assert(sizeof(struct il_prmap32) == 96);
 
+#ifdef ABI_ARCH_SPARC
+/* sparc: the same 38 registers, in 32 bits */
+static void greg_to32(const u64 *g, u32 *r, struct task_struct *t)
+{
+	int i;
+
+	for (i = 0; i < IL_NGREG32; i++)
+		r[i] = g[i];
+}
+
+static void greg_from32(const u32 *r, u64 *g)
+{
+	int i;
+
+	for (i = 0; i < IL_NGREG32; i++)
+		g[i] = r[i];
+}
+#else
 /* i386 gregs: GS FS ES DS EDI ESI EBP ESP EBX EDX ECX EAX TRAPNO ERR EIP
  * CS EFL UESP SS */
 static void greg_to32(const u64 *g, u32 *r, struct task_struct *t)
@@ -1538,6 +1816,7 @@ static void greg_from32(const u32 *r, u64 *g)
 	g[IR_RIP] = r[14]; g[IR_CS] = r[15]; g[IR_RFL] = r[16];
 	g[IR_RSP] = r[17]; g[IR_SS] = r[18];
 }
+#endif
 
 /* the module's 64-bit siginfo_t layout as siginfo32_t */
 static void siginfo_to32(const u8 *in, s32 *o)
@@ -1576,6 +1855,28 @@ static void sigact_to32(const u8 *in, u32 *o)
 	memcpy(&o[2], &a[4], 16);
 }
 
+#ifdef ABI_ARCH_SPARC
+/*
+ * prfpregset32_t: %f0-%f31, a filler, %fsr at 132, pr_q_entrysize at
+ * 137, pr_en at 138 (from and to the module's prfpregset_t)
+ */
+static void fx_to_fpregset32(const u8 *fx, u8 *out)
+{
+	memset(out, 0, IL_FPREGSZ32);
+	memcpy(out, fx, 128);
+	*(u32 *)(out + 132) = *(const u64 *)(fx + 264);
+	out[137] = 8;
+	out[138] = fx[274];
+}
+
+static void fpregset32_to_fx(const u8 *in, u8 *fx)
+{
+	memset(fx, 0, FXSAVE);
+	memcpy(fx, in, 128);
+	*(u64 *)(fx + 264) = *(const u32 *)(in + 132);
+	fx[274] = in[138];
+}
+#else
 /*
  * fpregset32_t: the fnsave image (as illumos' fxsave_to_fnsave() makes
  * it: full tag word, cs and ds), mxcsr, and %xmm0-7.
@@ -1640,6 +1941,7 @@ static void fpregset32_to_fx(const u8 *in, u8 *fx)
 		memcpy(fx + 32 + 16 * i, in + 28 + 10 * i, 10);
 	memcpy(fx + 160, in + 128, 128);
 }
+#endif
 
 static void lwpstatus_to32(const struct il_lwpstatus *s,
 			   struct il_lwpstatus32 *d, struct task_struct *t)
@@ -2036,9 +2338,9 @@ static int ctl_argsize(long code)
 		return 64;
 	case PCSREG:
 	case PCAGENT:
-		return 28 * 8;
+		return IL_NGREG * 8;	/* prgregset_t */
 	case PCSFPREG:
-		return 528;		/* fpregset_t */
+		return IL_FPREGSZ;	/* fpregset_t, prfpregset_t */
 	case PCREAD:
 	case PCWRITE:
 		return sizeof(struct il_priovec);
@@ -2054,10 +2356,14 @@ static int ctl_argsize(long code)
  * libproc's Psyscall() (the agent, pfiles) looks for int $0x91 to run,
  * and mdb shows it.  So in executable mappings of a 32-bit process an
  * int $0x80 reads as int $0x91, and an int $0x91 written is int $0x80.
+ * (x86 only: on sparc 0x91 starts ta, a breakpoint among them.)
  */
 static void text32_view(struct task_struct *t, unsigned long addr, u8 *k,
 			int n, bool write)
 {
+#ifdef ABI_ARCH_SPARC
+	return;
+#endif
 	u8 from = write ? 0x91 : 0x80, to = write ? 0x80 : 0x91;
 	struct mm_struct *mm = NULL;
 	int i;
@@ -2331,7 +2637,7 @@ static int ctl_op(struct ctlfile *cf, long code, const void *arg)
 		r = *task_pt_regs(t);		/* for cs, ss and the rest */
 		put_task_struct(t);
 		greg_to_ptregs(&r, g, false);
-		err = ilctl_agent_create(c, &r, g[IR_FSBASE]);
+		err = ilctl_agent_create(c, &r, g[IR_TLS]);
 		break;
 	}
 	default:
@@ -2352,8 +2658,8 @@ static int ctl_argsize32(long code)
 	case PCSSIG:			return 128;	/* siginfo32_t */
 	case PCTWSTOP: case PCRUN: case PCKILL: case PCUNKILL: case PCSET:
 	case PCUNSET: case PCNICE:	return 4;
-	case PCSREG: case PCAGENT:	return 19 * 4;	/* prgregset32_t */
-	case PCSFPREG:			return 380;	/* fpregset32_t */
+	case PCSREG: case PCAGENT:	return IL_NGREG32 * 4;
+	case PCSFPREG:			return IL_FPREGSZ32;
 	case PCREAD: case PCWRITE:	return 12;	/* priovec32_t */
 	case PCWATCH:			return 16;	/* prwatch32_t */
 	}
@@ -2381,7 +2687,9 @@ static void ctl_widen32(long code, const void *in, void *out)
 		fpregset32_to_fx(in, out);
 		break;
 	case PCREAD: case PCWRITE:
-		o[0] = a[0]; o[1] = a[1]; o[2] = (s64)(s32)a[2];
+		/* (pio_offset is an off32_t, but an address: the libraries
+		 * are above 2 GB) */
+		o[0] = a[0]; o[1] = a[1]; o[2] = a[2];
 		break;
 	case PCWATCH:
 		o[0] = a[0]; o[1] = a[1]; o[2] = (s32)a[2];
@@ -2425,7 +2733,8 @@ static ssize_t ctl_write_iter(struct kiocb *iocb, struct iov_iter *from)
 		return -EFAULT;
 	}
 	if (abi_user32(current_pt_regs())) {
-		u64 wide[66];		/* the largest operand: fpregset_t */
+		/* the largest operand: fpregset_t */
+		u64 wide[IL_FPREGSZ / 8];
 
 		while (!err && off + 4 <= n) {
 			code = *(s32 *)(buf + off);
@@ -2551,6 +2860,29 @@ static ssize_t as_write(struct file *f, const char __user *u, size_t n,
 			loff_t *pos)
 {
 	return as_rw(f, (char __user *)u, n, pos, true);
+}
+
+static const struct file_operations as_fops;
+
+/*
+ * pread()/pwrite() of an as file at an address above LLONG_MAX, where
+ * sparc64 Linux maps a 64-bit process's libraries: Linux's pread64
+ * refuses a negative offset before the file is asked.  True if @fd is
+ * such a file (the result in *@ret).
+ */
+bool illumos_as_prw(unsigned int fd, void __user *buf, size_t n, u64 off,
+		    bool write, long *ret)
+{
+	CLASS(fd, f)(fd);
+	loff_t pos = off;
+
+	if (fd_empty(f) || fd_file(f)->f_op != &as_fops)
+		return false;
+	if (!(fd_file(f)->f_mode & (write ? FMODE_WRITE : FMODE_READ)))
+		*ret = -EBADF;
+	else
+		*ret = as_rw(fd_file(f), buf, n, &pos, write);
+	return true;
 }
 
 static const struct file_operations as_fops = {
