@@ -39,7 +39,9 @@
 #include <asm/gsseg.h>
 #endif
 #include <asm/unistd.h>
+#ifndef CONFIG_SPARC64
 #include <asm/ucontext.h>
+#endif
 #include <asm/sigcontext.h>
 
 #include <abiemu/abiemu.h>
@@ -52,6 +54,58 @@ static const u32 abi_tramp_code[] = {
 	0xd4000001,		/* +8: svc #0	(signal return) */
 	0x00000000,
 	0xd4000001,		/* +16: svc #0	(personality's tramp_call) */
+	0x00000000,
+	0x00000000, 0x00000000,
+	/* AArch32 tasks, at +32 of their page (ABI_TRAMP_ADDR32) */
+	0xef000000,		/* +32: svc #0 */
+	0xe7f000f0,		/*      udf */
+	0xef000000,		/* +40 */
+	0xe7f000f0,
+	0xef000000,		/* +48 */
+	0xe7f000f0,
+};
+#elif defined(ABI_ARCH_MIPS)
+static const u32 abi_tramp_code[] = {
+	0x0000000c,		/* +0: syscall	(signal entry) */
+	0x0000000d,		/*     break */
+	0x0000000c,		/* +8: syscall	(signal return) */
+	0x0000000d,
+	0x0000000c,		/* +16: syscall	(personality's tramp_call) */
+	0x0000000d,
+	0x00000000, 0x00000000,
+	/* n32 and o32 tasks, at +32 of their page (ABI_TRAMP_ADDR32) */
+	0x0000000c,		/* +32 */
+	0x0000000d,
+	0x0000000c,		/* +40 */
+	0x0000000d,
+	0x0000000c,		/* +48 */
+	0x0000000d,
+};
+#elif defined(ABI_ARCH_SPARC)
+#define SPARC_TA_LINUX64	0x91d0206d	/* ta 0x6d */
+#define SPARC_TA_LINUX32	0x91d02010	/* ta 0x10 */
+static const u32 abi_tramp_code[] = {
+	SPARC_TA_LINUX64,	/* +0: signal entry */
+	0x00000000,		/*     illtrap */
+	SPARC_TA_LINUX64,	/* +8: signal return */
+	0x00000000,
+	SPARC_TA_LINUX64,	/* +16: personality's tramp_call */
+	0x00000000,
+	0x00000000, 0x00000000,
+	/* 32-bit tasks, at +32 of their page (ABI_TRAMP_ADDR32) */
+	SPARC_TA_LINUX32,	/* +32 */
+	0x00000000,
+	SPARC_TA_LINUX32,	/* +40 */
+	0x00000000,
+	SPARC_TA_LINUX32,	/* +48 */
+	0x00000000,
+	0x00000000, 0x00000000,
+	/* the relays of foreign system call traps, see sparc.c */
+	SPARC_TA_LINUX64,	/* +64 (ABI_TRAMP_RELAY) */
+	0x00000000,
+	0x00000000, 0x00000000, 0x00000000, 0x00000000,
+	0x00000000, 0x00000000,
+	SPARC_TA_LINUX32,	/* +96 (ABI_TRAMP_RELAY32) */
 	0x00000000,
 };
 #else
@@ -78,14 +132,42 @@ struct abi_tramp_data {
 	u64	flags[_NSIG + 1];	/* SA_* as requested by the program */
 };
 
-/* what the kernel's rt_sigaction() takes on x86_64 (and arm64) */
+#ifdef ABI_ARCH_MIPS
+/* mips: no restorer (handlers return through the vdso), 128 signals */
+struct abi_ksigaction {
+	u32	flags;
+	u32	pad;
+	u64	handler;
+	u64	mask;
+	u64	mask_hi;
+};
+#define SA_RESTORER	0
+#else
+#ifdef ABI_ARCH_SPARC
+/*
+ * sparc: no SA_RESTORER flag; rt_sigaction() takes the restorer as an
+ * argument, and a handler returns to it + 8 (in %o7)
+ */
+#define SA_RESTORER	0
+#define ABI_SPARC_RESTORER	(ABI_TRAMP_RETURN - 8)
+#endif
+/* what the kernel's rt_sigaction() takes on x86_64 (and arm64, sparc) */
 struct abi_ksigaction {
 	u64	handler;
 	u64	flags;
 	u64	restorer;
 	u64	mask;
 };
+#endif
 
+#ifdef ABI_ARCH_MIPS
+/* ... and the n32/o32 one (compat_sigaction) */
+struct abi_ksigaction32 {
+	u32	flags;
+	u32	handler;
+	u32	mask[4];
+};
+#else
 /* ... and the i386 one */
 struct abi_ksigaction32 {
 	u32	handler;
@@ -93,28 +175,41 @@ struct abi_ksigaction32 {
 	u32	restorer;
 	u32	mask[2];
 };
+#endif
 
-/* where the trampoline of the current task is */
-unsigned long abi_tramp_base(const struct abi_personality *p,
-			     struct pt_regs *regs)
+/* the usual page of a 32-bit task */
+#ifdef ABI_TRAMP_ADDR32
+#define TRAMP_BASE32	ABI_TRAMP_ADDR32
+#else
+#define TRAMP_BASE32	ABI_TRAMP_ADDR
+#endif
+#define TRAMP_ENTRY32	(ABI_TRAMP_ENTRY32 - TRAMP_BASE32)	/* offsets */
+#define TRAMP_RETURN32	(ABI_TRAMP_RETURN32 - TRAMP_BASE32)
+
+/* where the trampoline of the current task is, of personality @p */
+unsigned long abi_tramp_of(const struct abi_personality *p,
+			   struct pt_regs *regs)
 {
-	return p->tramp32 && abi_user32(regs) ? p->tramp32 : ABI_TRAMP_ADDR;
+	return p->tramp32 && abi_user32(regs) ? p->tramp32 :
+						abi_tramp_base(regs);
 }
 
 /* the trampoline a kernel handler @h is the entry of, or 0 */
 static unsigned long abi_entry_base(const struct abi_personality *p,
 				    unsigned long h)
 {
-	if (h == ABI_TRAMP_ENTRY || h == ABI_TRAMP_ENTRY32)
+	if (h == ABI_TRAMP_ENTRY)
 		return ABI_TRAMP_ADDR;
-	if (p && p->tramp32 && h == p->tramp32 + 16)
+	if (h == ABI_TRAMP_ENTRY32)
+		return TRAMP_BASE32;
+	if (p && p->tramp32 && h == p->tramp32 + TRAMP_ENTRY32)
 		return p->tramp32;
 	return 0;
 }
 
 static struct file *abi_tramp_file;
 
-static int abi_tramp_map(unsigned long base)
+int abi_tramp_map(unsigned long base)
 {
 	unsigned long addr;
 
@@ -146,7 +241,7 @@ long abi_sigaction(struct abi_ctx *ctx, int lsig,
 		   const struct abi_sigact *act, bool want_old)
 {
 	struct abi_ksigaction __user *gact = NULL, *goact = NULL;
-	unsigned long base = abi_tramp_base(ctx->pers, ctx->regs);
+	unsigned long base = abi_tramp_of(ctx->pers, ctx->regs);
 	u64 ohandler = 0, oflags = 0;
 	int err;
 
@@ -166,7 +261,9 @@ long abi_sigaction(struct abi_ctx *ctx, int lsig,
 		struct abi_ksigaction ka = {
 			.handler = act->handler,
 			.flags = act->flags | SA_RESTORER,
+#ifndef ABI_ARCH_MIPS
 			.restorer = ABI_TRAMP_RETURN,
+#endif
 			.mask = act->mask,
 		};
 
@@ -185,22 +282,21 @@ long abi_sigaction(struct abi_ctx *ctx, int lsig,
 			ka.handler = ABI_TRAMP_ENTRY;
 			ka.flags |= SA_SIGINFO;
 		}
-#ifdef ABI_ARCH_X86_64
 		if (abi_user32(ctx->regs)) {
 			struct abi_ksigaction32 k32 = {
 				.handler = ka.handler == ABI_TRAMP_ENTRY ?
-					   base + 16 : ka.handler,
+					   base + TRAMP_ENTRY32 : ka.handler,
 				.flags = ka.flags,
-				.restorer = base + 20,
+#ifndef ABI_ARCH_MIPS
+				.restorer = base + TRAMP_RETURN32,
+#endif
 				.mask = { ka.mask, ka.mask >> 32 },
 			};
 
 			gact = abi_gap(ctx, sizeof(k32));
 			if (copy_to_user(gact, &k32, sizeof(k32)))
 				return -EFAULT;
-		} else
-#endif
-		{
+		} else {
 			gact = abi_gap(ctx, sizeof(ka));
 			if (copy_to_user(gact, &ka, sizeof(ka)))
 				return -EFAULT;
@@ -209,8 +305,16 @@ long abi_sigaction(struct abi_ctx *ctx, int lsig,
 	if (want_old)
 		goact = abi_gap(ctx, sizeof(*goact));
 	ctx->priv[3] = (unsigned long)goact;
+#ifdef ABI_ARCH_SPARC
+	return abi_native5(ctx, __NR_rt_sigaction, lsig, (unsigned long)gact,
+			   (unsigned long)goact,
+			   abi_user32(ctx->regs) ? ABI_TRAMP_RETURN32 - 8 :
+						   ABI_SPARC_RESTORER,
+			   sizeof(sigset_t));
+#else
 	return abi_native4(ctx, __NR_rt_sigaction, lsig, (unsigned long)gact,
-			   (unsigned long)goact, sizeof(u64));
+			   (unsigned long)goact, sizeof(sigset_t));
+#endif
 }
 EXPORT_SYMBOL_GPL(abi_sigaction);
 
@@ -297,7 +401,7 @@ long abi_sigreturn(struct abi_ctx *ctx, unsigned long lframe)
 	/* rt_sigreturn expects the stack as it is after the handler's ret */
 	ctx->regs->sp = lframe + (abi_user32(ctx->regs) ? 4 : sizeof(u64));
 #else
-	/* ... on arm64, at the frame */
+	/* ... on arm64 and mips, at the frame */
 	abi_regs_set_sp(ctx->regs, lframe);
 #endif
 	ctx->flags |= ABI_F_NORESULT;
@@ -331,7 +435,11 @@ void abi_trap_setup(const struct abi_personality *p)
 		if (ka->sa.sa_handler == SIG_DFL) {
 			ka->sa.sa_handler = (__sighandler_t)ABI_TRAMP_ENTRY;
 			ka->sa.sa_flags = SA_SIGINFO | SA_RESTORER | SA_ONSTACK;
+#if defined(ABI_ARCH_SPARC)
+			ka->ka_restorer = (void __user *)ABI_SPARC_RESTORER;
+#elif !defined(ABI_ARCH_MIPS)
 			ka->sa.sa_restorer = (__sigrestore_t)ABI_TRAMP_RETURN;
+#endif
 			sigemptyset(&ka->sa.sa_mask);
 		}
 		spin_unlock_irq(&current->sighand->siglock);
@@ -379,13 +487,16 @@ long abi_sig_trap(struct abi_ctx *ctx)
 
 	if (ctx->nr == ABI_TRAMP_ENTRY - ABI_TRAMP_ADDR && p->sig_deliver) {
 		/* entered like a Linux handler: (sig, info, uc), sp = frame */
-		unsigned long base = abi_tramp_base(p, regs);
+		unsigned long base = abi_tramp_of(p, regs);
 		bool is32 = abi_user32(regs);
 		int lsig = abi_regs_arg0(regs);
 		u64 handler;
 
+#ifdef ABI_ARCH_X86_64
+		/* (i386: on the stack; arm: in r0, as for 64-bit tasks) */
 		if (is32 && get_user(lsig, (s32 __user *)(abi_regs_sp(regs) + 4)))
 			lsig = 0;
+#endif
 		ret = -EFAULT;
 		if (lsig >= 1 && lsig <= _NSIG &&
 		    !get_user(handler, TRAMP_SLOT(base, handler, lsig))) {

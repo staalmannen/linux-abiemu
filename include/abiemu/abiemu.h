@@ -15,7 +15,10 @@
 #include <linux/sched.h>
 #include <linux/elf.h>
 #include <linux/signal.h>
+#include <linux/task_work.h>
+#ifndef CONFIG_SPARC64		/* (no ucontext in sparc's frame) */
 #include <asm/ucontext.h>
+#endif
 #include <asm/page.h>
 
 #include <abiemu/arch.h>
@@ -113,10 +116,10 @@ static inline bool abi_user32(struct pt_regs *regs)
 	return !user_64bit_mode(regs);
 }
 #else
-/* (no 32-bit programs yet on other architectures) */
+/* arm64: an AArch32 task (abi_native() runs the arm EABI call) */
 static inline bool abi_user32(struct pt_regs *regs)
 {
-	return false;
+	return abi_arch_user32(regs);
 }
 #endif
 
@@ -186,6 +189,19 @@ struct abi_personality {
 	 */
 	unsigned long		tramp32;
 
+	/*
+	 * sparc: the software trap (0 for "t 0") that enters a system
+	 * call of a 64-bit and of a 32-bit program (core/sparc.c)
+	 */
+	unsigned short sc_trap, sc_trap32;
+	/*
+	 * sparc: another software trap @lvl of the personality's tasks
+	 * (illumos' fast traps): emulate it by changing @regs and return
+	 * 1, and the task resumes after the trap; or return 0 (SIGILL).
+	 * Called in atomic context.
+	 */
+	int  (*sparc_trap)(struct pt_regs *regs, unsigned int lvl);
+
 	struct list_head	list;
 };
 
@@ -222,6 +238,13 @@ void *abi_task_priv(size_t size);
 long abi_native_legacy(struct abi_ctx *ctx, int *nr, unsigned long *a);
 #endif
 
+/* the foreign SIGEMT: Linux has one on mips, elsewhere it takes SIGSTKFLT */
+#ifdef SIGEMT
+#define ABI_SIGEMT	SIGEMT
+#else
+#define ABI_SIGEMT	SIGSTKFLT
+#endif
+
 /* Run a native Linux system call in place of the foreign one. */
 long abi_native(struct abi_ctx *ctx, int nr, unsigned long a0,
 		unsigned long a1, unsigned long a2, unsigned long a3,
@@ -232,6 +255,8 @@ long abi_native(struct abi_ctx *ctx, int nr, unsigned long a0,
  * name (-ENOSYS if there is none); ABI_NR_I386 + n names i386 call n.
  */
 #define ABI_NR_I386			0x10000
+/* (the same on arm64: ABI_NR_COMPAT + n names arm EABI call n) */
+#define ABI_NR_COMPAT			ABI_NR_I386
 int abi_nr32(int nr);
 
 #define abi_native0(c, nr)		abi_native(c, nr, 0, 0, 0, 0, 0, 0)
@@ -251,6 +276,18 @@ void __user *abi_gap(struct abi_ctx *ctx, size_t size);
 
 /* Copy a kernel string into the stack gap; returns NULL on fault. */
 char __user *abi_gap_str(struct abi_ctx *ctx, const char *s);
+/*
+ * A Linux sigset_t in the gap, zeroed: 8 bytes, 16 on mips (128
+ * signals).  The personalities only use the first 64 (the first u64).
+ */
+#define ABI_SIGSET_SIZE		sizeof(sigset_t)
+u64 __user *abi_gap_sigset(struct abi_ctx *ctx);
+/*
+ * rt_sigprocmask's how from SIG_BLOCK/SIG_UNBLOCK/SIG_SETMASK = 1/2/3
+ * (Linux has 0/1/2, 1/2/3 on mips and 1/2/4 on sparc)
+ */
+#define ABI_SIG_HOW(how)	((how) == 1 ? SIG_BLOCK : (how) == 2 ? SIG_UNBLOCK : \
+				 (how) == 3 ? SIG_SETMASK : -1)
 
 /* Generic helpers */
 int abi_errno(const struct abi_personality *p, long err);
@@ -295,6 +332,22 @@ int abi_elf_interp(struct linux_binprm *bprm, const struct elfhdr *eh,
 #define ABI_TRAMP_RETURN32	(ABI_TRAMP_ADDR + 20)
 #define ABI_TRAMP_CALL32	(ABI_TRAMP_ADDR + 24)
 #define ABI_TRAMP_END		28	/* bytes of calls from ABI_TRAMP_ADDR */
+#elif defined(ABI_ARCH_MIPS)
+/* mips: a syscall and a break each, ctx->nr is 0, 8, 16; as on arm64 */
+#define ABI_TRAMP_ADDR		((64UL << 30) - 0x40000)
+#define ABI_TRAMP_ENTRY		(ABI_TRAMP_ADDR + 0)
+#define ABI_TRAMP_RETURN	(ABI_TRAMP_ADDR + 8)
+#define ABI_TRAMP_CALL		(ABI_TRAMP_ADDR + 16)
+/*
+ * n32 and o32 tasks: the same code at +32.  Not just under 2 GB: their
+ * stack's top is 0x7fff8000 less at most 8 MB at random.  Here it is
+ * in the gap the kernel keeps between the stack and the mmap area.
+ */
+#define ABI_TRAMP_ADDR32	0x7e000000UL
+#define ABI_TRAMP_ENTRY32	(ABI_TRAMP_ADDR32 + 32)
+#define ABI_TRAMP_RETURN32	(ABI_TRAMP_ADDR32 + 40)
+#define ABI_TRAMP_CALL32	(ABI_TRAMP_ADDR32 + 48)
+#define ABI_TRAMP_END		56
 #else
 /*
  * arm64: an svc and a udf each; ctx->nr is 0, 8, 16.  Not at 1 MB as on
@@ -306,12 +359,56 @@ int abi_elf_interp(struct linux_binprm *bprm, const struct elfhdr *eh,
 #define ABI_TRAMP_ENTRY		(ABI_TRAMP_ADDR + 0)
 #define ABI_TRAMP_RETURN	(ABI_TRAMP_ADDR + 8)
 #define ABI_TRAMP_CALL		(ABI_TRAMP_ADDR + 16)
-#define ABI_TRAMP_ENTRY32	ABI_TRAMP_ENTRY		/* (none) */
-#define ABI_TRAMP_RETURN32	ABI_TRAMP_RETURN
-#define ABI_TRAMP_CALL32	ABI_TRAMP_CALL
-#define ABI_TRAMP_END		24
+/*
+ * AArch32 tasks have their own page below 4 GB, from the same file:
+ * the A32 code at +32 (svc #0 and udf each).  At 2 GB: above the heap
+ * of a program loaded low, below the mappings that the kernel puts
+ * under the stack.
+ */
+#define ABI_TRAMP_ADDR32	0x7ffe0000UL
+#define ABI_TRAMP_ENTRY32	(ABI_TRAMP_ADDR32 + 32)
+#define ABI_TRAMP_RETURN32	(ABI_TRAMP_ADDR32 + 40)
+#define ABI_TRAMP_CALL32	(ABI_TRAMP_ADDR32 + 48)
+#define ABI_TRAMP_END		56
+#ifdef ABI_ARCH_SPARC
+/*
+ * sparc: the Linux system call trap a foreign one is sent through, at
+ * +64 ("ta 0x6d") and +96 for 32-bit tasks ("ta 0x10"), see sparc.c
+ */
+#define ABI_TRAMP_RELAY		64
+#define ABI_TRAMP_RELAY32	96
+/* task_work_add(), which sparc64 kernels do not export */
+int abi_task_work_add(struct task_struct *t, struct callback_head *cb,
+		      enum task_work_notify_mode mode);
+/* resume the current task at @tpc, @tnpc once it leaves the kernel */
+void abi_sparc_resume_at(struct abi_ctx *ctx, unsigned long tpc,
+			 unsigned long tnpc);
+#endif
 #endif
 #define ABI_TRAMP_DATA		(ABI_TRAMP_ADDR + PAGE_SIZE)
+
+/*
+ * Where argc is in a fresh image (exec_setup): at the stack pointer,
+ * but on sparc above the register window save area there
+ */
+static inline unsigned long abi_exec_sp(struct pt_regs *regs)
+{
+#ifdef ABI_ARCH_SPARC
+	return abi_regs_sp(regs) + (abi_user32(regs) ? 64 : 128);
+#else
+	return abi_regs_sp(regs);
+#endif
+}
+
+/* the trampoline page of a task (and its data page after it) */
+static inline unsigned long abi_tramp_base(struct pt_regs *regs)
+{
+#ifndef ABI_ARCH_X86_64
+	if (abi_user32(regs))
+		return ABI_TRAMP_ADDR32;
+#endif
+	return ABI_TRAMP_ADDR;
+}
 
 struct abi_sigact {
 	unsigned long	handler;	/* SIG_DFL, SIG_IGN or user function */
@@ -326,6 +423,78 @@ struct abi_linux_sigframe {
 	struct ucontext		uc;
 	struct siginfo		info;
 };
+#elif defined(ABI_ARCH_MIPS)
+/*
+ * mips (struct rt_sigframe): the handler is entered with sp at the
+ * frame, a0 = sig, a1 = &info, a2 = &uc, ra at the vdso's sigreturn.
+ */
+struct abi_linux_sigframe {
+	u32			rs_ass[4];
+	u32			rs_pad[2];
+	struct siginfo		info;
+	struct ucontext		uc;
+};
+
+/*
+ * ... and an n32 task's (struct rt_sigframe_n32): the same, with the
+ * compat siginfo (128 bytes) and a ucontext of 32-bit words around the
+ * same 64-bit sigcontext.
+ */
+struct abi_linux_ucontext_n32 {
+	u32			uc_flags;
+	s32			uc_link;
+	s32			ss_sp;
+	u32			ss_size;
+	s32			ss_flags;
+	struct sigcontext	uc_mcontext;	/* (8-aligned: at 24) */
+	u32			uc_sigmask[4];
+};
+
+struct abi_linux_sigframe_n32 {
+	u32			rs_ass[4];
+	u32			rs_pad[2];
+	s32			info[32];	/* compat siginfo */
+	struct abi_linux_ucontext_n32 uc;
+};
+#elif defined(ABI_ARCH_SPARC)
+/*
+ * sparc64 (struct rt_signal_frame): the handler is entered with %sp
+ * (less the bias) at the frame, %o0 = sig, %o1 = %o2 = &info, and %o7
+ * at the restorer - 8.  The registers are a pt_regs; the FP state and
+ * any register windows not yet spilled are saved after the frame, with
+ * pointers to them here.
+ */
+struct abi_linux_sigframe {
+	struct sparc_stackf	ss;
+	struct siginfo		info;
+	struct pt_regs		regs;
+	u64			fpu_save;
+	stack_t			stack;
+	sigset_t		mask;
+	u64			rwin_save;
+};
+
+/*
+ * ... and a 32-bit task's (struct rt_signal_frame32): entered with %sp
+ * at the frame (no bias) and the same arguments; the registers are a
+ * pt_regs32 (%psr, pc, npc, %y, %g0-%o7), the upper halves of a V8+
+ * program's globals and outs in v8plus when g_upper[0] is the magic.
+ */
+struct abi_linux_sigframe_sp32 {
+	struct sparc_stackf32	ss;
+	s32			info[32];	/* compat siginfo */
+	u32			psr, pc, npc, y;
+	u32			u_regs[16];
+	u32			mask[2];
+	u32			fpu_save;
+	u32			insns[2];
+	u32			ss_sp;
+	s32			ss_flags;
+	u32			ss_size;
+	u32			extra_size;
+	u32			g_upper[8], o_upper[8], asi;
+	u32			rwin_save;
+} __aligned(8);
 #else
 /*
  * arm64 (struct rt_sigframe): the handler is entered with sp at the
@@ -405,6 +574,45 @@ static inline void abi_decode_arm64(struct abi_ctx *ctx, int nrreg)
 	ctx->nr = ctx->sv_x[nrreg];
 	for (i = 0; i < 8 && i < ABI_MAXARGS; i++)
 		ctx->args[i] = ctx->sv_x[i];
+}
+#elif defined(ABI_ARCH_MIPS)
+/* mips n64: the arguments in a0-a7 ($4-$11), the number in v0 ($2) */
+static inline void abi_decode_mips(struct abi_ctx *ctx)
+{
+	int i;
+
+	ctx->nr = ctx->sv_x[2];
+	for (i = 0; i < 8 && i < ABI_MAXARGS; i++)
+		ctx->args[i] = ctx->sv_x[4 + i];
+}
+#elif defined(ABI_ARCH_SPARC)
+/*
+ * sparc64 (the BSDs, illumos): the number in %g1, the arguments in
+ * %o0-%o5 and then in the caller's argument area on the stack, after
+ * its register window (16 words) and the dump area of the first six
+ */
+static inline void abi_decode_sparc(struct abi_ctx *ctx)
+{
+	unsigned long sp = abi_regs_sp(ctx->regs);
+	int i;
+
+	ctx->nr = ctx->sv_x[UREG_G1];
+	for (i = 0; i < 6; i++)
+		ctx->args[i] = ctx->sv_x[UREG_I0 + i];
+	for (; i < ABI_MAXARGS; i++) {
+		u64 v = 0;
+
+		if (abi_user32(ctx->regs)) {
+			u32 w = 0;
+
+			if (get_user(w, (u32 __user *)(sp + 92 + 4 * (i - 6))))
+				w = 0;
+			v = w;
+		} else if (get_user(v, (u64 __user *)(sp + 176 + 8 * (i - 6)))) {
+			v = 0;
+		}
+		ctx->args[i] = v;
+	}
 }
 #else
 /* x86_64 SysV style calling convention shared by the BSDs and illumos */

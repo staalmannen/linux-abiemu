@@ -38,6 +38,10 @@ struct abi_bsd_ops {
 	bool			time64_32;	/* i386 time_t is 64 bits */
 	/* arm64: where the call number is (BSD_A64_*) */
 	unsigned char		a64_conv;
+	/* 32-bit arm (AArch32 tasks on arm64): the same (BSD_A32_*) */
+	unsigned char		a32_conv;
+	/* and its control message alignment (0: 4) */
+	unsigned char		a32_cmsg_align;
 };
 
 /*
@@ -49,6 +53,54 @@ struct abi_bsd_ops {
 					   and shift the arguments (FreeBSD) */
 #define BSD_A64_SVC_IMM		2	/* "svc #nr"; 0 and 198 take it from
 					   x17 (NetBSD) */
+
+/*
+ * 32-bit arm system calls: the arguments are in r0-r3, then on the
+ * stack from sp; a 64-bit one starts on an even word (EABI).  Errors
+ * set the carry flag, with the errno in r0; a second (or the high
+ * half of a 64-bit) result goes in r1.  The number:
+ */
+#define BSD_A32_R12		0	/* in r12 (OpenBSD) */
+#define BSD_A32_R7		1	/* in r7; 0 and 198 take it from r0
+					   (FreeBSD) */
+#define BSD_A32_SWI_IMM		2	/* "svc #0xa000nn"; in Thumb state
+					   r0, with r0 itself in r12; 0 and
+					   198 take it from r0 (NetBSD) */
+
+/*
+ * 32-bit programs whose 64-bit members are 4-byte aligned: i386 ones.
+ * On 32-bit arm (EABI) they are 8-byte aligned, which on a little
+ * endian machine makes a structure without longs or pointers (stat,
+ * timespec, timeval with a 64-bit time_t, dirent) the same as on a
+ * 64-bit system.
+ */
+static inline bool abi_bsd_i386(struct pt_regs *regs)
+{
+	return IS_ENABLED(CONFIG_X86_64) && abi_user32(regs);
+}
+
+/*
+ * A timespec in the 64-bit layout for a program of either width: a
+ * 32-bit (arm, N32) program's tv_nsec is a 32-bit long at offset 8
+ * followed by padding, so on a big-endian machine it is the upper half
+ * of Linux's 64-bit field.
+ */
+static inline struct __kernel_timespec abi_bsd_kts(s64 sec, long nsec)
+{
+	struct __kernel_timespec t = { sec, nsec };
+
+	if (IS_ENABLED(CONFIG_CPU_BIG_ENDIAN) && abi_user32(current_pt_regs()))
+		t.tv_nsec = (s64)nsec << 32;
+	return t;
+}
+
+/* ... and its tv_nsec going in */
+static inline long abi_bsd_kts_nsec(const struct __kernel_timespec *t)
+{
+	if (IS_ENABLED(CONFIG_CPU_BIG_ENDIAN) && abi_user32(current_pt_regs()))
+		return (s32)(t->tv_nsec >> 32);
+	return (s32)t->tv_nsec;
+}
 
 /*
  * i386 timespecs: FreeBSD's time_t is 32 bits there, NetBSD's and
@@ -80,6 +132,29 @@ struct abi_bsd_regs32 {
 
 int abi_bsd_sig32_get(unsigned long lframe, struct abi_bsd_sig32 *s);
 
+/*
+ * A 32-bit arm signal (AArch32 tasks on arm64), as read from Linux's
+ * compat frame: r0-r12, sp, lr, pc, cpsr, as the BSDs' frames keep them
+ */
+#define ABI_ARM_NREG	17
+struct abi_bsd_sigarm {
+	u32	r[ABI_ARM_NREG];
+	u32	trapno;
+	u64	lmask;		/* Linux blocked mask */
+	u32	ss_sp, ss_size;
+	bool	onstack;
+	/* Linux compat siginfo: signo, errno, code, pid/addr, uid, status/value */
+	s32	info[32];
+};
+
+int abi_bsd_sigarm_get(unsigned long lframe, struct abi_bsd_sigarm *s);
+/* back into the Linux frame (the user-settable cpsr bits only), and return */
+long abi_bsd_sigarm_put(struct abi_ctx *ctx, unsigned long lframe,
+			const u32 *r, u64 lmask);
+/* enter @handler (Thumb if bit 0) on @sp, returning into the trampoline */
+void abi_bsd_sigarm_enter(struct pt_regs *regs, unsigned long handler,
+			  unsigned long sp);
+
 /* a long or pointer in the program's memory: 4 bytes for i386 ones */
 static inline int abi_bsd_put_long(struct abi_ctx *ctx, unsigned long u,
 				   long v)
@@ -103,9 +178,12 @@ static inline int abi_bsd_get_ulong(struct abi_ctx *ctx, unsigned long u,
 }
 
 /* hw.machine, hw.machine_arch */
-static inline const char *abi_bsd_machine(void)
+/* hw.machine, hw.machine_arch; @arm32: the system's name for 32-bit arm */
+static inline const char *abi_bsd_machine(const char *arm32)
 {
-	return abi_user32(current_pt_regs()) ? "i386" : ABI_ARCH_NAME;
+	if (!abi_user32(current_pt_regs()))
+		return ABI_ARCH_NAME;
+	return IS_ENABLED(CONFIG_X86_64) ? "i386" : arm32;
 }
 
 /* a size_t in the calling program's memory (sysctl's *oldlenp) */
@@ -173,9 +251,15 @@ void abi_bsd_fork_child(struct abi_ctx *parent, struct pt_regs *child);
 /* Return a second value in %rdx, x1 on arm64 (pipe(), fork(), ...). */
 static inline void abi_bsd_retval2(struct abi_ctx *ctx, unsigned long v)
 {
-#ifdef ABI_ARCH_ARM64
+#if defined(ABI_ARCH_ARM64)
 	ctx->sv_x[1] = v;
 	ctx->regs->regs[1] = v;
+#elif defined(ABI_ARCH_MIPS)
+	ctx->sv_x[3] = v;		/* v1 */
+	ctx->regs->regs[3] = v;
+#elif defined(ABI_ARCH_SPARC)
+	ctx->sv_x[UREG_I1] = v;		/* %o1 */
+	ctx->regs->u_regs[UREG_I1] = v;
 #else
 	ctx->sv_dx = v;
 	ctx->regs->dx = v;
@@ -189,11 +273,19 @@ static inline unsigned long abi_bsd_stackarg(struct abi_ctx *ctx, int n)
 
 	if (abi_user32(ctx->regs))	/* all of them were on the stack */
 		return n < ABI_MAXARGS ? ctx->args[n] : 0;
-#ifdef ABI_ARCH_ARM64
+#if defined(ABI_ARCH_ARM64) || defined(ABI_ARCH_MIPS)
 	/* eight in registers, the rest from sp up */
 	if (n < 8)
 		return ctx->args[n];
-	if (get_user(v, (unsigned long __user *)(ctx->regs->sp + 8 * (n - 8))))
+	if (get_user(v, (unsigned long __user *)(abi_regs_sp(ctx->regs) +
+						 8 * (n - 8))))
+		v = 0;
+#elif defined(ABI_ARCH_SPARC)
+	/* six in registers, the rest in the caller's argument area */
+	if (n < ABI_MAXARGS)
+		return ctx->args[n];
+	if (get_user(v, (unsigned long __user *)(abi_regs_sp(ctx->regs) +
+						 176 + 8 * (n - 6))))
 		v = 0;
 #else
 	if (get_user(v, (unsigned long __user *)(ctx->regs->sp + 8 * (n - 5))))
@@ -221,6 +313,7 @@ long bsd_sys_zero(struct abi_ctx *ctx);
 long bsd_sys_exit(struct abi_ctx *ctx);
 long bsd_sys_fork(struct abi_ctx *ctx);
 long bsd_sys_vfork(struct abi_ctx *ctx);
+long bsd_sys_obreak(struct abi_ctx *ctx);
 long bsd_sys_open(struct abi_ctx *ctx);
 long bsd_sys_lseek(struct abi_ctx *ctx);
 long bsd_sys_nanosleep(struct abi_ctx *ctx);
@@ -257,6 +350,7 @@ long bsd_sys_getcwd(struct abi_ctx *ctx);
 long bsd_sys_getlogin(struct abi_ctx *ctx);
 long bsd_sys_getdtablesize(struct abi_ctx *ctx);
 long bsd_sys_madvise(struct abi_ctx *ctx);
+long bsd_sys_mprotect(struct abi_ctx *ctx);
 long bsd_sys_sigprocmask_set(struct abi_ctx *ctx);
 long bsd_sys_sigaltstack(struct abi_ctx *ctx);
 long bsd_sys_getrlimit(struct abi_ctx *ctx);
@@ -309,6 +403,7 @@ long bsd_sys_shutdown(struct abi_ctx *ctx);
 /* an i386 call whose 64-bit result goes in %eax:%edx */
 #define BSD_F_RET64	(ABI_F_PERS << 2)
 #define BSD_F_GS	(ABI_F_PERS << 3)	/* 32-bit thread: %gs in priv[5] */
+#define BSD_F_RA	(ABI_F_PERS << 4)	/* mips thread: ra in priv[5] */
 long abi_bsd_clone_thread(struct abi_ctx *ctx, unsigned long ip,
 			  unsigned long arg, unsigned long sp,
 			  unsigned long tls, unsigned long ptid,

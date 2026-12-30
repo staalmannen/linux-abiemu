@@ -133,9 +133,11 @@ if [ "$OS" = plan9 ]; then
 	fi
 	p9setenv sysname "${P9SYSNAME:-$(hostname 2>/dev/null || echo plan9)}"
 	# as Plan 9's boot does (/lib/namespace binds /$cputype/bin)
-	case $(uname -m) in
+	# (P9CPU=arm, 386, ...: for programs of the kernel's 32-bit kind)
+	case ${P9CPU:-$(uname -m)} in
 	aarch64) cpu=arm64 ;;
-	*) cpu=amd64 ;;
+	x86_64) cpu=amd64 ;;
+	*) cpu=$P9CPU ;;
 	esac
 	p9setenv cputype "$cpu"
 	p9setenv objtype "$cpu"

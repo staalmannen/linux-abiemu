@@ -55,6 +55,154 @@ arm64/%-openbsd: %.c start-openbsd-arm64.S
 	   --hash-style=sysv arm64/start-openbsd.o $@.o \
 	   $(wildcard $(OB64)/usr/lib/libpthread.so.*) $(wildcard $(OB64)/usr/lib/libc.so.*)
 
+# little-endian 64-bit mips (n64) against the mips64el roots
+# (fetch-roots.sh bsdmips64el), into mips64el/, for a mips64el guest
+CCM64 ?= mips64el-linux-gnuabi64-gcc
+LDM64 ?= mips64el-linux-gnuabi64-ld
+CFLAGSM64 = -O1 -fno-stack-protector -fno-builtin -mabicalls -fpic -mno-shared
+OBM64 = $(ROOTS)/bsdmips64el/openbsd
+NBM64 = $(ROOTS)/bsdmips64el/netbsd
+PROGSM64 = $(if $(wildcard $(OBM64)/usr/lib/libpthread.so.*),mips64el/pthreads-openbsd) \
+	$(if $(wildcard $(NBM64)/usr/lib/libpthread.so.1),mips64el/pthreads-netbsd mips64el/pshared-netbsd)
+
+mips64el: $(PROGSM64)
+
+# NetBSD's mips64el userland is N32
+mips64el/%-netbsd: %.c start-netbsd-n32.S
+	@mkdir -p mips64el
+	$(CCM64) -mabi=n32 $(subst -mno-shared,-mno-plt,$(CFLAGSM64)) -DOS_NETBSD -c $*.c -o $@.o
+	$(CCM64) -mabi=n32 -c start-netbsd-n32.S -o mips64el/start-netbsd.o
+	$(LDM64) -m elf32ltsmipn32 -o $@ -no-pie -e _start --dynamic-linker=/usr/libexec/ld.elf_so \
+	   --hash-style=sysv mips64el/start-netbsd.o $@.o \
+	   $(NBM64)/usr/lib/libpthread.so.1 $(NBM64)/usr/lib/libc.so.12
+
+mips64el/%-openbsd: %.c start-openbsd-mips64.S
+	@mkdir -p mips64el
+	$(CCM64) $(CFLAGSM64) -DOS_OPENBSD -c $*.c -o $@.o
+	$(CCM64) -c start-openbsd-mips64.S -o mips64el/start-openbsd.o
+	$(LDM64) -o $@ -no-pie -e _start --dynamic-linker=/usr/libexec/ld.so \
+	   --hash-style=sysv mips64el/start-openbsd.o $@.o \
+	   $(wildcard $(OBM64)/usr/lib/libpthread.so.*) $(wildcard $(OBM64)/usr/lib/libc.so.*)
+
+# the same for big-endian 64-bit mips against the mips64 roots
+# (fetch-roots.sh bsdmips64), into mips64/, for a big-endian guest
+CCM64B ?= mips64-linux-gnuabi64-gcc
+LDM64B ?= mips64-linux-gnuabi64-ld
+OBM64B = $(ROOTS)/bsdmips64/openbsd
+NBM64B = $(ROOTS)/bsdmips64/netbsd
+PROGSM64B = $(if $(wildcard $(OBM64B)/usr/lib/libpthread.so.*),mips64/pthreads-openbsd) \
+	$(if $(wildcard $(NBM64B)/usr/lib/libpthread.so.1),mips64/pthreads-netbsd mips64/pshared-netbsd)
+
+mips64: $(PROGSM64B)
+
+mips64/%-netbsd: %.c start-netbsd-n32.S
+	@mkdir -p mips64
+	$(CCM64B) -mabi=n32 $(subst -mno-shared,-mno-plt,$(CFLAGSM64)) -DOS_NETBSD -c $*.c -o $@.o
+	$(CCM64B) -mabi=n32 -c start-netbsd-n32.S -o mips64/start-netbsd.o
+	$(LDM64B) -m elf32btsmipn32 -o $@ -no-pie -e _start --dynamic-linker=/usr/libexec/ld.elf_so \
+	   --hash-style=sysv mips64/start-netbsd.o $@.o \
+	   $(NBM64B)/usr/lib/libpthread.so.1 $(NBM64B)/usr/lib/libc.so.12
+
+mips64/%-openbsd: %.c start-openbsd-mips64.S
+	@mkdir -p mips64
+	$(CCM64B) $(CFLAGSM64) -DOS_OPENBSD -c $*.c -o $@.o
+	$(CCM64B) -c start-openbsd-mips64.S -o mips64/start-openbsd.o
+	$(LDM64B) -o $@ -no-pie -e _start --dynamic-linker=/usr/libexec/ld.so \
+	   --hash-style=sysv mips64/start-openbsd.o $@.o \
+	   $(wildcard $(OBM64B)/usr/lib/libpthread.so.*) $(wildcard $(OBM64B)/usr/lib/libc.so.*)
+
+# sparc64 against the sparc64 roots (fetch-roots.sh bsdsparc64), into
+# sparc64/, for a sparc64 guest
+CCS64 ?= sparc64-linux-gnu-gcc
+LDS64 ?= sparc64-linux-gnu-ld
+CFLAGSS64 = -O1 -fno-stack-protector -fno-pie -fno-pic -fno-builtin -mcmodel=medlow
+OBS64 = $(ROOTS)/bsdsparc64/openbsd
+NBS64 = $(ROOTS)/bsdsparc64/netbsd
+PROGSS64 = $(if $(wildcard $(OBS64)/usr/lib/libpthread.so.*),sparc64/pthreads-openbsd) \
+	$(if $(wildcard $(NBS64)/usr/lib/libpthread.so.1),sparc64/pthreads-netbsd sparc64/pshared-netbsd)
+
+ILS64 = $(ROOTS)/illumossparc
+PROGSS64 += $(if $(wildcard $(ILS64)/lib/sparcv9/libc.so.1),$(foreach p,pthreads sockets doors,sparc64/$(p)-illumos))
+PROGSS64 += $(if $(wildcard $(ILS64)/lib/libc.so.1),$(foreach p,pthreads sockets doors,sparc64/$(p)32-illumos))
+sparc64: $(PROGSS64)
+
+# illumos sparcv9 (fetch-roots.sh roots illumossparc): ld.so.1 as the
+# interpreter, OSABI Solaris
+sparc64/%-illumos: %.c start-illumos-sparcv9.S
+	@mkdir -p sparc64
+	$(CCS64) $(CFLAGSS64) -DOS_ILLUMOS -c $*.c -o $@.o
+	$(CCS64) -c start-illumos-sparcv9.S -o sparc64/start-illumos.o
+	$(LDS64) -o $@ -no-pie -e _start --dynamic-linker=/usr/lib/sparcv9/ld.so.1 \
+	   --hash-style=sysv -rpath-link=$(ILS64)/lib/sparcv9 --allow-shlib-undefined \
+	   sparc64/start-illumos.o $@.o $(ILS64)/lib/sparcv9/libsocket.so.1 \
+	   $(ILS64)/lib/sparcv9/libc.so.1
+	printf '\006' | dd of=$@ bs=1 seek=7 conv=notrunc status=none
+
+# ... and 32-bit (V8+) ones, against /lib
+sparc64/%32-illumos: %.c start-illumos-sparc.S
+	@mkdir -p sparc64
+	$(CCS64) -m32 -mcpu=ultrasparc $(filter-out -mcmodel=%,$(CFLAGSS64)) -DOS_ILLUMOS -c $*.c -o $@.o
+	$(CCS64) -m32 -mcpu=ultrasparc -c start-illumos-sparc.S -o sparc64/start-illumos32.o
+	$(LDS64) -m elf32_sparc -o $@ -no-pie -e _start --dynamic-linker=/usr/lib/ld.so.1 \
+	   --hash-style=sysv -rpath-link=$(ILS64)/lib --allow-shlib-undefined \
+	   sparc64/start-illumos32.o $@.o $(ILS64)/lib/libsocket.so.1 \
+	   $(ILS64)/lib/libc.so.1
+	printf '\006' | dd of=$@ bs=1 seek=7 conv=notrunc status=none
+
+sparc64/%-netbsd: %.c start-netbsd-sparc64.S
+	@mkdir -p sparc64
+	$(CCS64) $(CFLAGSS64) -DOS_NETBSD -c $*.c -o $@.o
+	$(CCS64) -c start-netbsd-sparc64.S -o sparc64/start-netbsd.o
+	$(LDS64) -o $@ -no-pie -e _start --dynamic-linker=/usr/libexec/ld.elf_so \
+	   --hash-style=sysv sparc64/start-netbsd.o $@.o \
+	   $(NBS64)/usr/lib/libpthread.so.1 $(NBS64)/usr/lib/libc.so.12
+
+sparc64/%-openbsd: %.c start-openbsd-sparc64.S
+	@mkdir -p sparc64
+	$(CCS64) $(CFLAGSS64) -DOS_OPENBSD -c $*.c -o $@.o
+	$(CCS64) -c start-openbsd-sparc64.S -o sparc64/start-openbsd.o
+	$(LDS64) -o $@ -no-pie -e _start --dynamic-linker=/usr/libexec/ld.so \
+	   --hash-style=sysv sparc64/start-openbsd.o $@.o \
+	   $(wildcard $(OBS64)/usr/lib/libpthread.so.*) $(wildcard $(OBS64)/usr/lib/libc.so.*)
+
+# 32-bit arm builds against the armv7 roots (fetch-roots.sh bsdarmv7),
+# into armv7/, run as AArch32 tasks in an arm64 guest (make armv7)
+CC32A ?= arm-linux-gnueabihf-gcc
+LD32A ?= arm-linux-gnueabihf-ld
+CFLAGS32A = -O1 -fno-stack-protector -fno-pie -fno-builtin -marm -march=armv7-a+fp -mfloat-abi=hard
+FB32A = $(ROOTS)/bsdarmv7/freebsd
+NB32A = $(ROOTS)/bsdarmv7/netbsd
+OB32A = $(ROOTS)/bsdarmv7/openbsd
+PROGS32A = $(if $(wildcard $(FB32A)/lib/libthr.so.3),armv7/pthreads-freebsd armv7/kqueue-freebsd armv7/pshared-freebsd armv7/robust-freebsd) \
+	$(if $(wildcard $(NB32A)/usr/lib/libpthread.so.1),armv7/pthreads-netbsd armv7/pshared-netbsd) \
+	$(if $(wildcard $(OB32A)/usr/lib/libpthread.so.*),armv7/pthreads-openbsd)
+
+armv7: $(PROGS32A)
+
+armv7/%-freebsd: %.c start-freebsd-armv7.S
+	@mkdir -p armv7
+	$(CC32A) $(CFLAGS32A) -DOS_FREEBSD -c $*.c -o $@.o
+	$(CC32A) -c start-freebsd-armv7.S -o armv7/start-freebsd.o
+	$(LD32A) -o $@ -no-pie --dynamic-linker=/libexec/ld-elf.so.1 -rpath-link=$(FB32A)/lib \
+	   armv7/start-freebsd.o $@.o $(FB32A)/lib/libthr.so.3 $(FB32A)/lib/libc.so.7
+	printf '\011' | dd of=$@ bs=1 seek=7 conv=notrunc status=none
+
+armv7/%-netbsd: %.c start-netbsd-armv7.S
+	@mkdir -p armv7
+	$(CC32A) $(CFLAGS32A) -DOS_NETBSD -c $*.c -o $@.o
+	$(CC32A) -c start-netbsd-armv7.S -o armv7/start-netbsd.o
+	$(LD32A) -o $@ -no-pie --dynamic-linker=/usr/libexec/ld.elf_so \
+	   --hash-style=sysv armv7/start-netbsd.o $@.o \
+	   $(NB32A)/usr/lib/libpthread.so.1 $(NB32A)/usr/lib/libc.so.12
+
+armv7/%-openbsd: %.c start-openbsd-armv7.S
+	@mkdir -p armv7
+	$(CC32A) $(CFLAGS32A) -DOS_OPENBSD -c $*.c -o $@.o
+	$(CC32A) -c start-openbsd-armv7.S -o armv7/start-openbsd.o
+	$(LD32A) -o $@ -no-pie --dynamic-linker=/usr/libexec/ld.so \
+	   --hash-style=sysv armv7/start-openbsd.o $@.o \
+	   $(wildcard $(OB32A)/usr/lib/libpthread.so.*) $(wildcard $(OB32A)/usr/lib/libc.so.*)
+
 pthreads-freebsd: pthreads.c start-freebsd.S
 	$(CC) $(CFLAGS) -DOS_FREEBSD -c pthreads.c -o $@.o
 	$(CC) -c start-freebsd.S -o start-freebsd.o

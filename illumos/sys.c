@@ -3,6 +3,7 @@
  * abi_illumos - system call table
  */
 #include <linux/kernel.h>
+#include <linux/module.h>
 #include <linux/uaccess.h>
 #include <linux/fs.h>
 #include <linux/file.h>
@@ -20,8 +21,10 @@
 #include <linux/resource.h>
 #include <linux/sched/signal.h>
 #include <asm/unistd.h>
+#ifdef CONFIG_X86_64
 #include <asm/unistd_32_ia32.h>
 #include <asm/prctl.h>
+#endif
 #include <asm/ioctls.h>
 
 #include "illumos.h"
@@ -155,6 +158,7 @@ static long il_pgrpsys(struct abi_ctx *ctx)
 }
 
 /* lwp_private(int op, int which, uintptr_t base) */
+#ifdef CONFIG_X86_64
 static long il_lwp_private_post(struct abi_ctx *ctx, long ret)
 {
 	unsigned long v;
@@ -163,9 +167,11 @@ static long il_lwp_private_post(struct abi_ctx *ctx, long ret)
 		return ret;
 	return get_user(v, (unsigned long __user *)ctx->priv[0]) ? -EFAULT : v;
 }
+#endif
 
 static long il_lwp_private(struct abi_ctx *ctx)
 {
+#ifdef CONFIG_X86_64
 	bool gs = ctx->args[1] == 1;
 
 	if (ctx->args[0] == 0)
@@ -180,6 +186,8 @@ static long il_lwp_private(struct abi_ctx *ctx)
 				   gs ? ARCH_GET_GS : ARCH_GET_FS,
 				   (unsigned long)g);
 	}
+#endif
+	/* sparc: libc keeps the thread pointer in %g7 itself */
 	return -EINVAL;
 }
 
@@ -258,12 +266,43 @@ static long il_put_str(void __user *buf, size_t len, const char *s)
 	return n;
 }
 
+/* the machine, as an illumos kernel names it */
+#ifdef ABI_ARCH_SPARC
+#define IL_MACHINE	"sun4u"
+#define IL_ARCH32	"sparc"
+#define IL_ARCH64	"sparcv9"
+#define IL_ISALIST	"sparcv9+vis sparcv9 sparcv8plus+vis sparcv8plus " \
+			"sparcv8 sparcv8-fsmuld sparcv7 sparc"
+#else
+#define IL_MACHINE	"i86pc"
+#define IL_ARCH32	"i386"
+#define IL_ARCH64	"amd64"
+#define IL_ISALIST	"amd64 pentium_pro+mmx pentium_pro pentium+mmx " \
+			"pentium i486 i386 i86"
+#endif
+
+/*
+ * machine=: the machine (and platform) name to report.  ld.so.1 picks
+ * libc's machine-specific routines by it; on sparc64 QEMU, whose
+ * guests lose the VIS %gsr register now and then (native Linux
+ * programs too), the sun4u ones copy memory wrongly, and a name with
+ * no such routines ("sun4") makes libc use its generic ones.
+ */
+static char *machine = IL_MACHINE;
+module_param(machine, charp, 0444);
+MODULE_PARM_DESC(machine, "machine name for uname and systeminfo (default " IL_MACHINE ")");
+
+const char *illumos_machine(void)
+{
+	return machine;
+}
+
 /* uname(struct utsname *): five fields of 257 bytes */
 static long il_uname(struct abi_ctx *ctx)
 {
 	char __user *u = (char __user *)ctx->args[0];
 	const char *f[5] = { "SunOS", utsname()->nodename, IL_RELEASE,
-			     IL_VERSION, "i86pc" };
+			     IL_VERSION, machine };
 	int i;
 
 	for (i = 0; i < 5; i++)
@@ -284,17 +323,19 @@ static long il_systeminfo(struct abi_ctx *ctx)
 	case 2:		s = utsname()->nodename; break;
 	case 3:		s = IL_RELEASE; break;
 	case 4:		s = IL_VERSION; break;
-	case 5:		s = "i86pc"; break;
-	case 6:		s = "i386"; break;
+	case 5:		s = machine; break;	/* SI_MACHINE */
+	case 6:		s = IL_ARCH32; break;	/* SI_ARCHITECTURE */
 	case 7:		s = "0"; break;
 	case 8:		s = "abiemu"; break;
 	case 9:		s = utsname()->domainname; break;
-	case 513:	s = "i86pc"; break;
-	case 514:	s = "amd64 pentium_pro+mmx pentium_pro pentium+mmx pentium i486 i386 i86"; break;
-	case 516:	s = "i386"; break;
+	case 513:	s = machine; break;	/* SI_PLATFORM */
+	case 514:	s = IL_ISALIST; break;
+	case 516:	s = IL_ARCH32; break;
 	case 517:
-	case 518:
-	case 519:	s = "amd64"; break;
+	case 518:	s = IL_ARCH64; break;
+	case 519:	/* SI_ARCHITECTURE_NATIVE: the caller's own */
+		s = abi_user32(ctx->regs) ? IL_ARCH32 : IL_ARCH64;
+		break;
 	case 520:	s = "64"; break;
 	default:	return -EINVAL;
 	}
@@ -531,14 +572,15 @@ static_assert(sizeof(struct il_statvfs32) == 156);
 
 struct il_statvfs64_32 {
 	u32	f_bsize, f_frsize;
-	u32	f_cnt[12];	/* blocks bfree bavail files ffree favail */
+	u64	f_cnt[6];	/* blocks bfree bavail files ffree favail */
 	u32	f_fsid;
 	char	f_basetype[16];
 	u32	f_flag, f_namemax;
 	char	f_fstr[32];
 	u32	f_filler[16];
-} __packed;
-static_assert(sizeof(struct il_statvfs64_32) == 180);
+} IL_PACK32;
+static_assert(sizeof(struct il_statvfs64_32) ==
+	      (IS_ENABLED(CONFIG_X86_64) ? 180 : 184));
 
 static long il32_put_statvfs(const struct path *path, void __user *u,
 			     bool wide)
@@ -555,10 +597,8 @@ static long il32_put_statvfs(const struct path *path, void __user *u,
 		struct il_statvfs64_32 w = { };
 
 		w.f_bsize = sv.f_bsize; w.f_frsize = sv.f_frsize;
-		for (i = 0; i < 6; i++) {
-			w.f_cnt[2 * i] = c[i];
-			w.f_cnt[2 * i + 1] = c[i] >> 32;
-		}
+		for (i = 0; i < 6; i++)
+			w.f_cnt[i] = c[i];
 		w.f_fsid = sv.f_fsid; w.f_flag = sv.f_flag;
 		w.f_namemax = sv.f_namemax;
 		memcpy(w.f_basetype, sv.f_basetype, 16);
@@ -776,7 +816,12 @@ static long il_utimesys(struct abi_ctx *ctx)
 		if (copy_to_user(g, ts, sizeof(ts)))
 			return -EFAULT;
 	}
+#ifdef CONFIG_X86_64
 	nr = is32 ? ABI_NR_I386 + __NR_ia32_utimensat_time64 : __NR_utimensat;
+#else
+	/* (sparc: 412 is utimensat_time64 in the 32-bit table) */
+	nr = is32 ? 412 : __NR_utimensat;
+#endif
 	return abi_native4(ctx, nr, dfd, path, (unsigned long)g, flag);
 }
 
@@ -1306,6 +1351,39 @@ static long il_pollsys(struct abi_ctx *ctx)
 			   ctx->args[2], (unsigned long)gset, 8);
 }
 
+/*
+ * pause(): ppoll() of no descriptors without a timeout, which sleeps
+ * until a signal just as pause does (sparc64 Linux has no pause for
+ * 64-bit tasks)
+ */
+static long il_pause(struct abi_ctx *ctx)
+{
+	return abi_native(ctx, __NR_ppoll, 0, 0, 0, 0, 8, 0);
+}
+
+/* pread, pwrite: as Linux's, but of /proc/N/as at any address */
+static long il_prw(struct abi_ctx *ctx, int nr, bool write)
+{
+	long ret;
+
+	if ((s64)ctx->args[3] < 0 &&
+	    illumos_as_prw(ctx->args[0], (void __user *)ctx->args[1],
+			   ctx->args[2], ctx->args[3], write, &ret))
+		return ret;
+	return abi_native(ctx, nr, ctx->args[0], ctx->args[1], ctx->args[2],
+			  ctx->args[3], 0, 0);
+}
+
+static long il_pread(struct abi_ctx *ctx)
+{
+	return il_prw(ctx, __NR_pread64, false);
+}
+
+static long il_pwrite(struct abi_ctx *ctx)
+{
+	return il_prw(ctx, __NR_pwrite64, true);
+}
+
 #define S(nr)	[ILLUMOS_SYS_##nr]
 
 const struct abi_sysent illumos_sysent[] = {
@@ -1394,8 +1472,8 @@ const struct abi_sysent illumos_sysent[] = {
 	S(write)	= ABI_PASS("write", 3, __NR_write),
 	S(readv)	= ABI_PASS("readv", 3, __NR_readv),
 	S(writev)	= ABI_PASS("writev", 3, __NR_writev),
-	S(pread)	= ABI_PASS("pread", 4, __NR_pread64),
-	S(pwrite)	= ABI_PASS("pwrite", 4, __NR_pwrite64),
+	S(pread)	= ABI_EMUL("pread", 4, il_pread),
+	S(pwrite)	= ABI_EMUL("pwrite", 4, il_pwrite),
 	S(open)		= ABI_EMUL("open", 3, il_open),
 	S(openat)	= ABI_EMUL("openat", 4, il_openat),
 	S(close)	= ABI_PASS("close", 1, __NR_close),
@@ -1406,7 +1484,7 @@ const struct abi_sysent illumos_sysent[] = {
 	S(fdsync)	= ABI_PASS("fdsync", 1, __NR_fsync),
 	S(stat)		= ABI_EMUL("stat", 2, il_stat),
 	S(statvfs)	= ABI_EMUL("statvfs", 2, il_statvfs),
-	S(pause)	= ABI_PASS("pause", 0, __NR_pause),
+	S(pause)	= ABI_EMUL("pause", 0, il_pause),
 	S(times)	= ABI_PASS("times", 1, __NR_times),
 	S(fstatvfs)	= ABI_EMUL("fstatvfs", 2, il_fstatvfs),
 	S(lstat)	= ABI_EMUL("lstat", 2, il_lstat),
@@ -1462,11 +1540,23 @@ const struct abi_sysent illumos_sysent[] = {
 const unsigned int illumos_nsysent = ARRAY_SIZE(illumos_sysent);
 
 /*
- * 32-bit programs (see compat32.c).  The calls whose arguments mean the
- * same in both models share the handlers above; these are the ones that
- * pass 32-bit structures or split 64-bit values in two words.
+ * 32-bit programs (see compat32.c and sparc.c).  The calls whose
+ * arguments mean the same in both models share the handlers above;
+ * these are the ones that pass 32-bit structures or split 64-bit values
+ * in two words.  I386(n): Linux's 32-bit call n (on sparc64 the 32-bit
+ * table has the same numbers as the 64-bit one).
  */
+#ifdef CONFIG_X86_64
 #define I386(n)		(ABI_NR_I386 + __NR_ia32_##n)
+#else
+#define I386(n)		(__NR_##n)
+#endif
+/* a 64-bit value as two arguments of a Linux 32-bit call */
+#ifdef ABI_ARCH_SPARC
+#define IL32_NPAIR(v)	(u32)((u64)(v) >> 32), (u32)(v)
+#else
+#define IL32_NPAIR(v)	(u32)(v), (u32)((u64)(v) >> 32)
+#endif
 #define IL_RLIM32_INFINITY	0x7fffffffU
 
 /* illumos' 32-bit dev_t: major << 18 | minor */
@@ -1486,7 +1576,7 @@ struct il_stat32 {
 	s32	st_pad4[8];
 };
 
-/* struct stat64 of a 32-bit program: 64-bit members 4-byte aligned */
+/* struct stat64 of a 32-bit program (64-bit members 4-byte aligned on i386) */
 struct il_stat64_32 {
 	u32	st_dev, st_pad1[3];
 	u64	st_ino;
@@ -1497,7 +1587,9 @@ struct il_stat64_32 {
 	s64	st_blocks;
 	char	st_fstype[16];
 	s32	st_pad4[8];
-} __packed;
+} IL_PACK32;
+static_assert(sizeof(struct il_stat64_32) ==
+	      (IS_ENABLED(CONFIG_X86_64) ? 144 : 152));
 
 static long il32_put_stat(const struct kstat *k, void __user *u, bool big)
 {
@@ -1647,10 +1739,10 @@ static long il32_openat(struct abi_ctx *ctx)
 			   ctx->args[3]);
 }
 
-/* llseek(fd, off_lo, off_hi, whence): the offset in %eax:%edx */
+/* llseek(fd, off (two words), whence): the offset in two registers */
 static long il32_llseek(struct abi_ctx *ctx)
 {
-	loff_t off = (loff_t)((u64)ctx->args[2] << 32 | (u32)ctx->args[1]);
+	loff_t off = (loff_t)il32_arg64(ctx, 1);
 	CLASS(fd, f)(ctx->args[0]);
 	loff_t r;
 
@@ -1659,8 +1751,7 @@ static long il32_llseek(struct abi_ctx *ctx)
 	r = vfs_llseek(fd_file(f), off, ctx->args[3]);
 	if (r < 0)
 		return r;
-	illumos_retval2(ctx, (u64)r >> 32);
-	return (u32)r;
+	return il32_ret64(ctx, r);
 }
 
 /* lseek(fd, off32, whence) */
@@ -1670,17 +1761,20 @@ static long il32_lseek(struct abi_ctx *ctx)
 			   ctx->args[2]);
 }
 
-/* pread(fd, buf, n, off32), pread64(fd, buf, n, off_lo, off_hi) */
+/*
+ * pread(fd, buf, n, off32), pread64(fd, buf, n, off (two words)): the
+ * words come in the order Linux's 32-bit pread64 takes them
+ */
 static long il32_pread(struct abi_ctx *ctx)
 {
-	return abi_native5(ctx, I386(pread64), ctx->args[0], ctx->args[1],
-			   ctx->args[2], ctx->args[3], 0);
+	return abi_native(ctx, I386(pread64), ctx->args[0], ctx->args[1],
+			  ctx->args[2], IL32_NPAIR((u32)ctx->args[3]), 0);
 }
 
 static long il32_pwrite(struct abi_ctx *ctx)
 {
-	return abi_native5(ctx, I386(pwrite64), ctx->args[0], ctx->args[1],
-			   ctx->args[2], ctx->args[3], 0);
+	return abi_native(ctx, I386(pwrite64), ctx->args[0], ctx->args[1],
+			  ctx->args[2], IL32_NPAIR((u32)ctx->args[3]), 0);
 }
 
 static long il32_pread64(struct abi_ctx *ctx)
@@ -1695,10 +1789,10 @@ static long il32_pwrite64(struct abi_ctx *ctx)
 			   ctx->args[2], ctx->args[3], ctx->args[4]);
 }
 
-/* mmap(..., off32), mmap64(addr, len, prot, flags, fd, off_lo, off_hi) */
+/* mmap(..., off32), mmap64(addr, len, prot, flags, fd, off (two words)) */
 static long il32_mmap64(struct abi_ctx *ctx)
 {
-	ctx->args[5] = (u64)ctx->args[6] << 32 | (u32)ctx->args[5];
+	ctx->args[5] = il32_arg64(ctx, 5);
 	return il_mmap(ctx);
 }
 
@@ -1801,6 +1895,7 @@ static long il32_setrlimit64(struct abi_ctx *ctx)
 	return il32_setrlimit_common(ctx, true);
 }
 
+#ifdef CONFIG_X86_64
 /* lwp_private(op, which, base): %gs is the 32-bit thread pointer */
 static long il32_lwp_private(struct abi_ctx *ctx)
 {
@@ -1813,6 +1908,8 @@ static long il32_lwp_private(struct abi_ctx *ctx)
 				(u32 __user *)ctx->args[2]) ? -EFAULT : 0;
 	return -EINVAL;
 }
+
+#endif
 
 static long il32_getpagesizes(struct abi_ctx *ctx)
 {
@@ -1827,12 +1924,14 @@ static long il32_getpagesizes(struct abi_ctx *ctx)
  * asks for the FPU kind (FP_387) and whether there is SSE (1), and must
  * get an answer.  The control words it asks for are Linux's defaults.
  */
+#ifdef CONFIG_X86_64
 static long il32_sysi86(struct abi_ctx *ctx)
 {
 	if (ctx->args[0] != 0x29)		/* SI86FPSTART */
 		return il_sysi86(ctx);
 	return put_user(3, (u32 __user *)ctx->args[1]) ? -EFAULT : 1;
 }
+#endif
 
 const struct abi_sysent illumos_sysent32[] = {
 	/* the same in both models */
@@ -1953,7 +2052,9 @@ const struct abi_sysent illumos_sysent32[] = {
 	S(chroot)	= ABI_PASS("chroot", 1, __NR_chroot),
 	S(times)	= ABI_PASS("times", 1, __NR_times),
 	S(pause)	= ABI_PASS("pause", 0, __NR_pause),
+#ifdef CONFIG_X86_64
 	S(sysi86)	= ABI_EMUL("sysi86", 4, il32_sysi86),
+#endif
 	S(schedctl)	= ABI_EMUL("schedctl", 0, il_schedctl),
 	S(lwp_park)	= ABI_EMUL("lwp_park", 3, il_lwp_park),
 	S(lwp_cond_signal) = ABI_EMUL("lwp_cond_signal", 1, il_lwp_cond_signal),
@@ -1989,7 +2090,9 @@ const struct abi_sysent illumos_sysent32[] = {
 	S(setrlimit)	= ABI_EMUL("setrlimit", 2, il32_setrlimit),
 	S(getrlimit64)	= ABI_EMUL("getrlimit64", 2, il32_getrlimit64),
 	S(setrlimit64)	= ABI_EMUL("setrlimit64", 2, il32_setrlimit64),
+#ifdef CONFIG_X86_64
 	S(lwp_private)	= ABI_EMUL("lwp_private", 3, il32_lwp_private),
+#endif
 	S(getpagesizes)	= ABI_EMUL("getpagesizes", 2, il32_getpagesizes),
 	S(sigaction)	= ABI_EMUL("sigaction", 3, il32_sys_sigaction),
 };

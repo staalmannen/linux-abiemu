@@ -14,11 +14,12 @@
 # 9front:  the amd64 root archive of https://github.com/staalmannen/nativix;
 #          /bin is made of symlinks (Linux has no union directories).
 #          FULL9=1 keeps the whole tree instead of the test subset.
-# 9front386: from the same archive, a root to build and run 386 and
-#          arm64 programs: the compilers (8c, 8l, 8a, 7c, 7l, 7a, mk,
-#          yacc) and the sources of libc, libbio, rc, the compilers and
-#          a few commands; tests/9front386 and tests/9frontarm64 build
-#          them there.  About 30 MB.
+# 9front386: from the same archive, a root to build and run 386, arm64,
+#          arm and spim (little-endian mips) programs: the compilers (8c,
+#          7c, 5c, vc and their linkers
+#          and assemblers, mk, yacc) and the sources of libc, libbio, rc,
+#          the compilers and a few commands; tests/9front386 and
+#          tests/9frontcross build them there.  About 30 MB.
 # illumos: the 64-bit libraries of the illumos sysroot release (ld.so.1,
 #          libc, libsocket, ...); enough to run programs linked against
 #          them, no commands.  The test programs are cross-linked.
@@ -32,6 +33,21 @@
 #          500 MB of downloads.  Not fetched unless asked for by name.
 # bsdarm64: the same for arm64 (bsdarm64/freebsd, ...), for an arm64
 #          kernel (tests/run-qemu.sh with ARCH=arm64).  By name only.
+# bsdarmv7: the same for 32-bit arm (bsdarmv7/freebsd, bsdarmv7/netbsd,
+#          bsdarmv7/openbsd), whose programs run on an arm64 kernel as
+#          AArch32 tasks; FreeBSD's from its pkgbase packages (it has
+#          no armv7 base set).  By name only.
+# bsdmips64el: little-endian 64-bit mips roots of NetBSD (evbmips) and
+#          OpenBSD (loongson), for a mips64el kernel.  By name only.
+# bsdmips64: the big-endian ones (NetBSD evbmips-mips64eb, OpenBSD
+#          octeon), for a big-endian mips64 kernel.  By name only.
+# bsdsparc64: NetBSD and OpenBSD sparc64, for a sparc64 kernel.  By
+#          name only.
+# illumossparc: an illumos SPARC root (core commands, mostly 32-bit,
+#          some 64-bit; the core libraries; ksh93; ps, the p-tools,
+#          truss and mdb) from Tribblix's package repositories
+#          (pkgs.tribblix.org) with scripts/fetch-tribblix.py; about
+#          110 MB.  By name only.
 set -e
 TOP=$(cd "$(dirname "$0")/.." && pwd)
 DEST=${1:-$TOP/tests/roots}
@@ -151,7 +167,7 @@ if want 9front && [ ! -e "$DEST/9front/bin/rc" ]; then
 	fi
 	rm -rf "$TMP"
 fi
-if want 9front386 && [ ! -e "$DEST/9front386/amd64/bin/7c" ]; then
+if want 9front386 && [ ! -e "$DEST/9front386/amd64/bin/vc" ]; then
 	echo "== 9front386 (nativix root archive: compilers and sources)"
 	TMP=$(mktemp -d)
 	git clone -q --depth 1 https://github.com/staalmannen/nativix "$TMP/nativix"
@@ -163,13 +179,15 @@ if want 9front386 && [ ! -e "$DEST/9front386/amd64/bin/7c" ]; then
 		 $T/bin $T/env $T/tmp $T/dev $T/net $T/mnt $T/srv $T/proc \
 		 $T/fd $T/n $T/usr/glenda
 	cp -a $N/rc $N/386 $T/
-	mkdir -p $T/arm64/bin $T/arm64/lib
-	cp -a $N/arm64/include $N/arm64/mkfile $T/arm64/
+	for a in arm64 arm spim mips; do
+		mkdir -p $T/$a/bin $T/$a/lib
+		cp -a $N/$a/include $N/$a/mkfile $T/$a/
+	done
 	cp -a $N/adm/timezone $T/adm/ 2>/dev/null || true
 	mkdir -p $T/386/lib $T/386/bin
 	for b in rc ls cat echo date mkdir rm mv cp wc sed awk grep sort \
 		 test tr uniq basename cmp touch tail xd mk ar yacc \
-		 8c 8l 8a 7c 7l 7a; do
+		 8c 8l 8a 7c 7l 7a 5c 5l 5a vc vl va; do
 		cp $N/amd64/bin/$b $T/amd64/bin/
 	done
 	cp -a $N/sys/include $T/sys/
@@ -177,14 +195,14 @@ if want 9front386 && [ ! -e "$DEST/9front386/amd64/bin/7c" ]; then
 	cp -a $N/lib/ucd $T/lib/
 	cp -a $N/sys/src/mkfile.proto $N/sys/src/libc $N/sys/src/libbio \
 	      $T/sys/src/
-	for f in mksyslib mkone mkmany mklib rc cc 8c 8l 7c 7l \
+	for f in mksyslib mkone mkmany mklib rc cc 8c 8l 7c 7l 5c 5l vc vl \
 		 cat.c echo.c ls.c wc.c; do
 		cp -a $N/sys/src/cmd/$f $T/sys/src/cmd/
 	done
 	chmod -R a+x $T/amd64/bin $T/rc/bin
 	for f in $T/amd64/bin/* $T/rc/bin/*; do
 		[ -f "$f" ] || continue
-		ln -s ..${f#$T} $T/bin/$(basename $f)
+		ln -sf ..${f#$T} $T/bin/$(basename $f)
 	done
 	chmod 1777 $T/tmp
 	rm -rf "$TMP"
@@ -209,13 +227,45 @@ if want illumos && [ ! -e "$DEST/illumos/lib/amd64/ld.so.1" ]; then
 	rm -rf "$TMP"
 fi
 # bsdset <set> <name> <url>: the parts of a base set that run its commands
+# A FreeBSD pkgbase repository's packages as a base set, in $2:
+# pkgbase REPO-URL FILE PACKAGE...
+pkgbase() {
+	repo=$1 out=$2
+	shift 2
+	PT=$(mktemp -d)
+	curl -sSfL -o "$PT/site.pkg" "$repo/packagesite.pkg"
+	mkdir "$PT/site" "$PT/root"
+	tar -xf "$PT/site.pkg" -C "$PT/site"
+	python3 -I -c '
+import json, sys
+want = set(sys.argv[2:])
+for line in open(sys.argv[1]):
+    d = json.loads(line)
+    if d["name"] in want:
+        print(d["repopath"])
+' "$PT/site/packagesite.yaml" "$@" | while read -r p; do
+		curl -sSfL -o "$PT/p.pkg" "$repo/$p"
+		tar -xf "$PT/p.pkg" -C "$PT/root" --no-same-owner
+	done
+	rm -f "$PT"/root/+*
+	tar -cf "$out" -C "$PT/root" .
+	rm -rf "$PT"
+}
+
 bsdset() {
 	T=$DEST/$1/$2
 	[ -x "$T/bin/sh" ] && return 0
 	shift
 	echo "== $1 ($2)"
 	TMP=$(mktemp -d)
-	curl -sSfL -o "$TMP/base" "$2"
+	case $2 in
+	*pkg.freebsd.org*)
+		pkgbase "$2" "$TMP/base" FreeBSD-runtime FreeBSD-clibs \
+		    FreeBSD-utilities FreeBSD-libcasper FreeBSD-libexecinfo \
+		    FreeBSD-libbsm FreeBSD-zoneinfo ;;
+	*)
+		curl -sSfL -o "$TMP/base" "$2" ;;
+	esac
 	mkdir -p "$T"
 	tar -xf "$TMP/base" -C "$T" --no-same-owner \
 	    --wildcards './bin' './lib' './libexec' './etc' './usr/libexec' \
@@ -230,7 +280,8 @@ bsdset() {
 	done
 	rm -rf "$TMP" "$T/usr/libexec/cc1"* "$T/usr/libexec/lto"*
 	find "$T/usr/lib" "$T/usr/libexec" -type f -size +3M \
-	    ! -name 'libc.so*' ! -name 'libcrypto.so*' -exec rm -f {} +
+	    ! -name 'libc.so*' ! -name 'libcrypto.so*' ! -name 'ld.so' \
+	    -exec rm -f {} +
 	# NetBSD's programs name /usr/libexec/ld.elf_so, a link to
 	# /libexec/ld.elf_so; made relative in case tar would not make
 	# a link that leaves the tree
@@ -255,6 +306,32 @@ if want bsdarm64; then
 	bsdset bsdarm64 netbsd https://cdn.netbsd.org/pub/NetBSD/NetBSD-10.2/evbarm-aarch64/binary/sets/base.tar.xz
 	bsdset bsdarm64 openbsd https://cdn.openbsd.org/pub/OpenBSD/7.9/arm64/base79.tgz
 	chmod a+x "$DEST/bsdarm64/openbsd/usr/libexec/ld.so" 2>/dev/null || true
+fi
+
+if want bsdarmv7; then
+	bsdset bsdarmv7 freebsd https://pkg.freebsd.org/FreeBSD:14:armv7/base_release_5
+	bsdset bsdarmv7 netbsd https://cdn.netbsd.org/pub/NetBSD/NetBSD-10.2/evbarm-earmv7hf/binary/sets/base.tgz
+	bsdset bsdarmv7 openbsd https://cdn.openbsd.org/pub/OpenBSD/7.9/armv7/base79.tgz
+	chmod a+x "$DEST/bsdarmv7/openbsd/usr/libexec/ld.so" 2>/dev/null || true
+fi
+if want bsdmips64el; then
+	bsdset bsdmips64el netbsd https://cdn.netbsd.org/pub/NetBSD/NetBSD-10.2/evbmips-mips64el/binary/sets/base.tgz
+	bsdset bsdmips64el openbsd https://cdn.openbsd.org/pub/OpenBSD/7.9/loongson/base79.tgz
+	chmod a+x "$DEST/bsdmips64el/openbsd/usr/libexec/ld.so" 2>/dev/null || true
+fi
+if want bsdmips64; then
+	bsdset bsdmips64 netbsd https://cdn.netbsd.org/pub/NetBSD/NetBSD-10.2/evbmips-mips64eb/binary/sets/base.tgz
+	bsdset bsdmips64 openbsd https://cdn.openbsd.org/pub/OpenBSD/7.9/octeon/base79.tgz
+	chmod a+x "$DEST/bsdmips64/openbsd/usr/libexec/ld.so" 2>/dev/null || true
+fi
+if want bsdsparc64; then
+	bsdset bsdsparc64 netbsd https://cdn.netbsd.org/pub/NetBSD/NetBSD-10.2/sparc64/binary/sets/base.tar.xz
+	bsdset bsdsparc64 openbsd https://cdn.openbsd.org/pub/OpenBSD/7.9/sparc64/base79.tgz
+	chmod a+x "$DEST/bsdsparc64/openbsd/usr/libexec/ld.so" 2>/dev/null || true
+fi
+if want illumossparc && [ ! -e "$DEST/illumossparc/lib/sparcv9/libc.so.1" ]; then
+	echo "== illumos SPARC (Tribblix packages)"
+	python3 "$TOP/scripts/fetch-tribblix.py" "$DEST/illumossparc"
 fi
 if want omnios && [ ! -x "$DEST/omnios/usr/bin/ksh93" ]; then
 	echo "== omnios (IPS packages)"

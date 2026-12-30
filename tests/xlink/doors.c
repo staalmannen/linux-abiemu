@@ -13,7 +13,10 @@ typedef unsigned int uid_t;
 typedef unsigned long long door_ptr_t, door_id_t;
 typedef unsigned int door_attr_t;
 
+/* (as in illumos' door.h: packed on amd64 only, to match i386) */
+#ifdef __x86_64__
 #pragma pack(4)
+#endif
 typedef struct door_desc {
 	door_attr_t d_attributes;
 	union {
@@ -29,7 +32,9 @@ typedef struct door_info {
 	door_id_t di_uniquifier;
 	int di_resv[4];
 } door_info_t;
+#ifdef __x86_64__
 #pragma pack()
+#endif
 
 typedef struct door_arg {
 	char *data_ptr;

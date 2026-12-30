@@ -32,6 +32,8 @@ int abi_bsd_decode(struct abi_ctx *ctx)
 	u32 insn;
 
 	abi_decode_arm64(ctx, 8);
+	if (abi_user32(ctx->regs))
+		return abi_bsd_decode32(ctx);
 	switch (abi_bsd_ops(ctx)->a64_conv) {
 	case BSD_A64_SVC_IMM:
 		if (get_user(insn, (u32 __user *)(ctx->regs->pc - 4)))
@@ -47,6 +49,41 @@ int abi_bsd_decode(struct abi_ctx *ctx)
 			ctx->args[7] = 0;
 		}
 		break;
+	}
+	return 0;
+#elif defined(ABI_ARCH_MIPS)
+	/* n64: v0 the number, a0-a7; 0 and 198 take it from a0 */
+	abi_decode_mips(ctx);
+	if (abi_user32(ctx->regs))
+		return abi_bsd_decode32(ctx);
+	if (ctx->nr == 0 || ctx->nr == 198) {
+		ctx->nr = ctx->args[0];
+		memmove(&ctx->args[0], &ctx->args[1], 7 * sizeof(long));
+		ctx->args[7] = 0;
+	}
+	return 0;
+#elif defined(ABI_ARCH_SPARC)
+	/*
+	 * %g1 the number, %o0-%o5 and the stack; 0 and 198 take it from
+	 * %o0.  Flags in the number ask for a return, on success, to the
+	 * address in %g2 (0x400), %g7 (0x800) or %g5 (both); the libc stubs
+	 * put the caller's return address there and the error path after
+	 * the trap.
+	 */
+	unsigned int rflag;
+
+	abi_decode_sparc(ctx);
+	if (abi_user32(ctx->regs))
+		return abi_bsd_decode32(ctx);
+	rflag = ctx->nr & 0xc00;
+	ctx->nr &= ~0xc00UL;
+	if (rflag)
+		ctx->sv_gret = ctx->sv_x[rflag == 0x400 ? UREG_G2 :
+					 rflag == 0x800 ? UREG_G7 : UREG_G5];
+	if (ctx->nr == 0 || ctx->nr == 198) {
+		ctx->nr = ctx->args[0];
+		memmove(&ctx->args[0], &ctx->args[1], 7 * sizeof(long));
+		ctx->args[7] = abi_bsd_stackarg(ctx, 8);
 	}
 	return 0;
 #else
@@ -85,6 +122,51 @@ void abi_bsd_set_result(struct abi_ctx *ctx, long ret)
 		regs->regs[0] = ret;
 		regs->pstate &= ~ABI_PSR_C;
 	}
+	if (abi_user32(regs)) {		/* arm: r0, and r1 for 64 bits */
+		if ((ctx->flags & BSD_F_RET64) && !abi_is_error(ret))
+			regs->regs[1] = (u32)((u64)ret >> 32);
+		regs->regs[0] = (u32)regs->regs[0];
+	}
+#elif defined(ABI_ARCH_MIPS)
+	/* v0, with a3 set for an error (and v1 a second value) */
+	if (abi_is_error(ret)) {
+		int err = abi_errno(ctx->pers, ret);
+
+		if (err == -ret && err >= 35)
+			err = EIO;
+		regs->regs[2] = err;
+		regs->regs[7] = 1;
+	} else {
+		regs->regs[2] = ret;
+		regs->regs[7] = 0;
+	}
+	if (abi_user32(regs)) {
+		/* n32: 32-bit values sign-extended, a 64-bit one in v0 */
+		if (!(ctx->flags & BSD_F_RET64) || abi_is_error(ret))
+			regs->regs[2] = (s32)regs->regs[2];
+		regs->regs[3] = (s32)regs->regs[3];
+	}
+#elif defined(ABI_ARCH_SPARC)
+	/* %o0, with the carry set for an error (and %o1 a second value) */
+	if (abi_is_error(ret)) {
+		int err = abi_errno(ctx->pers, ret);
+
+		if (err == -ret && err >= 35)
+			err = EIO;
+		regs->u_regs[UREG_I0] = err;
+		regs->tstate |= ABI_TSTATE_CARRY;
+	} else {
+		regs->u_regs[UREG_I0] = ret;
+		regs->tstate &= ~ABI_TSTATE_CARRY;
+	}
+	if (abi_user32(regs)) {
+		if ((ctx->flags & BSD_F_RET64) && !abi_is_error(ret)) {
+			/* a 64-bit value: the high word in %o0 */
+			regs->u_regs[UREG_I1] = (u32)ret;
+			regs->u_regs[UREG_I0] = (u32)((u64)ret >> 32);
+		}
+		regs->u_regs[UREG_I0] = (u32)regs->u_regs[UREG_I0];
+	}
 #else
 	if (abi_is_error(ret)) {
 		int err = abi_errno(ctx->pers, ret);
@@ -114,7 +196,7 @@ EXPORT_SYMBOL_GPL(abi_bsd_set_result);
 void abi_bsd_fork_child(struct abi_ctx *parent, struct pt_regs *child)
 {
 #ifdef ABI_ARCH_ARM64
-	/* x0 0 and x1 1, as in NetBSD's libc fork() */
+	/* x0 0 and x1 1, as in NetBSD's libc fork() (r0 and r1 on arm) */
 	child->regs[0] = 0;
 	child->regs[1] = 1;
 	child->pstate &= ~ABI_PSR_C;
@@ -122,6 +204,38 @@ void abi_bsd_fork_child(struct abi_ctx *parent, struct pt_regs *child)
 		child->pc = parent->priv[3];
 		child->regs[0] = parent->priv[4];
 		child->regs[1] = 0;
+		/* arm: Thumb state from bit 0 of the start address */
+		if (abi_user32(child)) {
+			child->pstate &= ~PSR_AA32_T_BIT;
+			if (child->pc & 1)
+				child->pstate |= PSR_AA32_T_BIT;
+			child->pc &= ~1UL;
+		}
+	}
+#elif defined(ABI_ARCH_MIPS)
+	/* v0 0 and v1 1; a new thread starts with its argument in a0 */
+	child->regs[2] = 0;
+	child->regs[3] = 1;
+	child->regs[7] = 0;
+	if (parent->flags & BSD_F_THREAD) {
+		child->cp0_epc = parent->priv[3];
+		child->regs[25] = parent->priv[3];	/* t9: PIC entry */
+		child->regs[4] = parent->priv[4];
+		child->regs[3] = 0;
+		if (parent->flags & BSD_F_RA)
+			child->regs[31] = parent->priv[5];
+	}
+#elif defined(ABI_ARCH_SPARC)
+	/* %o0 0 and %o1 1; a new thread starts with its argument in %o0 */
+	child->u_regs[UREG_I0] = 0;
+	child->u_regs[UREG_I1] = 1;
+	child->tstate &= ~ABI_TSTATE_CARRY;
+	if (parent->flags & BSD_F_THREAD) {
+		abi_regs_set_pc(child, parent->priv[3]);
+		child->u_regs[UREG_I0] = parent->priv[4];
+		child->u_regs[UREG_I1] = 0;
+		if (parent->flags & BSD_F_RA)
+			child->u_regs[UREG_I7] = parent->priv[5];
 	}
 #else
 	child->ax = 0;
@@ -153,7 +267,7 @@ EXPORT_SYMBOL_GPL(abi_bsd_fork_task);
  */
 static const unsigned char bsd_to_linux_sig[BSD_NSIG + 1] = {
 	[1] = SIGHUP, [2] = SIGINT, [3] = SIGQUIT, [4] = SIGILL,
-	[5] = SIGTRAP, [6] = SIGABRT, [7] = SIGSTKFLT /* SIGEMT */,
+	[5] = SIGTRAP, [6] = SIGABRT, [7] = ABI_SIGEMT,
 	[8] = SIGFPE, [9] = SIGKILL, [10] = SIGBUS, [11] = SIGSEGV,
 	[12] = SIGSYS, [13] = SIGPIPE, [14] = SIGALRM, [15] = SIGTERM,
 	[16] = SIGURG, [17] = SIGSTOP, [18] = SIGTSTP, [19] = SIGCONT,
@@ -292,6 +406,19 @@ long bsd_sys_vfork(struct abi_ctx *ctx)
 }
 EXPORT_SYMBOL_GPL(bsd_sys_vfork);
 
+/* break(char *nsize): 32-bit arm libcs' sbrk; 0, or ENOMEM if short */
+static long bsd_obreak_post(struct abi_ctx *ctx, long ret)
+{
+	return (unsigned long)ret < ctx->args[0] ? -ENOMEM : 0;
+}
+
+long bsd_sys_obreak(struct abi_ctx *ctx)
+{
+	ctx->post = bsd_obreak_post;
+	return abi_native1(ctx, __NR_brk, ctx->args[0]);
+}
+EXPORT_SYMBOL_GPL(bsd_sys_obreak);
+
 static long bsd_wait4_post(struct abi_ctx *ctx, long ret)
 {
 	int __user *ustatus = (int __user *)ctx->args[1];
@@ -357,17 +484,18 @@ long bsd_sys_sigprocmask_set(struct abi_ctx *ctx)
 			return -EINVAL;
 		if (copy_from_user(set, (void __user *)ctx->args[1], sizeof(set)))
 			return -EFAULT;
-		gset = abi_gap(ctx, sizeof(u64));
+		gset = abi_gap_sigset(ctx);
 		if (put_user(abi_bsd_sigset_to_linux(set), gset))
 			return -EFAULT;
 	}
 	if (ctx->args[2])
-		goset = abi_gap(ctx, sizeof(u64));
+		goset = abi_gap_sigset(ctx);
 	ctx->priv[0] = (unsigned long)goset;
 	ctx->post = bsd_sigprocmask_post;
 	/* SIG_BLOCK/SIG_UNBLOCK/SIG_SETMASK are 1/2/3 here, 0/1/2 on Linux */
-	return abi_native4(ctx, __NR_rt_sigprocmask, how - 1,
-			   (unsigned long)gset, (unsigned long)goset, 8);
+	return abi_native4(ctx, __NR_rt_sigprocmask, ABI_SIG_HOW(how),
+			   (unsigned long)gset, (unsigned long)goset,
+			   ABI_SIGSET_SIZE);
 }
 EXPORT_SYMBOL_GPL(bsd_sys_sigprocmask_set);
 
@@ -523,6 +651,20 @@ long bsd_sys_madvise(struct abi_ctx *ctx)
 			   ctx->args[2]);
 }
 EXPORT_SYMBOL_GPL(bsd_sys_madvise);
+
+/*
+ * The BSDs take an address inside a page and protect from its start;
+ * Linux wants it page aligned (OpenBSD's static programs protect their
+ * RELRO data from where it starts, which need not be a page).
+ */
+long bsd_sys_mprotect(struct abi_ctx *ctx)
+{
+	unsigned long addr = ctx->args[0], off = offset_in_page(addr);
+
+	return abi_native3(ctx, __NR_mprotect, addr - off, ctx->args[1] + off,
+			   ctx->args[2]);
+}
+EXPORT_SYMBOL_GPL(bsd_sys_mprotect);
 
 long abi_bsd_mmap(unsigned long addr, unsigned long len, int prot,
 		  unsigned long lflags, int fd, loff_t off,

@@ -27,19 +27,93 @@
 
 #define NWORDS	(2 * ABI_MAXARGS + 2)
 
+#if defined(ABI_ARCH_ARM64) && defined(CONFIG_COMPAT)
+/*
+ * 32-bit arm: the words are r0-r3, then the stack from sp.  Returns
+ * the call number.
+ */
+static unsigned int bsd_arm32_words(struct abi_ctx *ctx, u32 *word)
+{
+	unsigned int conv = abi_bsd_ops(ctx)->a32_conv, i, nr;
+	unsigned long sp = (u32)ctx->regs->regs[13];
+	u32 insn;
+
+	for (i = 0; i < 4; i++)
+		word[i] = ctx->sv_x[i];
+	for (i = 4; i < NWORDS; i++)
+		if (get_user(word[i], (u32 __user *)(sp + 4 * (i - 4))))
+			break;
+	switch (conv) {
+	case BSD_A32_R12:
+		return (u32)ctx->sv_x[12];
+	case BSD_A32_R7:
+		return (u32)ctx->sv_x[7];
+	}
+	/* NetBSD: in the svc instruction ("svc #0xa000nn") */
+	if (abi_arch_thumb(ctx->regs)) {
+		nr = word[0];
+		word[0] = ctx->sv_x[12];
+		return nr & 0xfffff;
+	}
+	if (get_user(insn, (u32 __user *)(ctx->regs->pc - 4)))
+		return 0xfffff;
+	nr = insn & 0xfffff;
+	return nr;
+}
+#endif
+
 int abi_bsd_decode32(struct abi_ctx *ctx)
 {
 	const struct abi_bsd_ops *ops = abi_bsd_ops(ctx);
 	const struct abi_bsd_wide32 *w;
 	u32 word[NWORDS] = { 0 };
 	unsigned int i, k = 0, mask = 0;
-	unsigned long sp = (u32)ctx->regs->sp + 4;
+	bool arm = !IS_ENABLED(CONFIG_X86_64);
+
+#if defined(ABI_ARCH_MIPS)
+	/*
+	 * n32: v0 the number, eight arguments in a0-a7 and the rest in
+	 * 64-bit slots from sp; a 64-bit argument in one of them.  0 and
+	 * 198 take the number from a0.
+	 */
+	u64 slot[ABI_MAXARGS + 1];
+	unsigned long sp = (u32)abi_regs_sp(ctx->regs);
+
+	for (i = 0; i < ABI_MAXARGS + 1; i++)
+		if (i < 8)
+			slot[i] = ctx->sv_x[4 + i];
+		else if (get_user(slot[i], (u64 __user *)(sp + 8 * (i - 8))))
+			slot[i] = 0;
+	ctx->nr = (u32)ctx->sv_x[2];
+	ctx->flags &= ~BSD_F_RET64;
+	if (ctx->nr == 0 || ctx->nr == 198) {
+		ctx->nr = (u32)slot[0];
+		k = 1;
+		if (ctx->nr == 198)
+			ctx->flags |= BSD_F_RET64;
+	}
+	for (w = ops->wide32; w && w->nr; w++) {
+		if (w->nr == ctx->nr) {
+			mask = w->args;
+			if (w->ret)
+				ctx->flags |= BSD_F_RET64;
+			break;
+		}
+	}
+	for (i = 0; i < ABI_MAXARGS; i++, k++)
+		ctx->args[i] = mask & (1 << i) ? slot[k] : (u32)slot[k];
+	return 0;
+#elif defined(ABI_ARCH_ARM64) && defined(CONFIG_COMPAT)
+	ctx->nr = bsd_arm32_words(ctx, word);
+#else
+	unsigned long sp = (u32)abi_regs_sp(ctx->regs) + 4;
 
 	/* as many words as are readable: the stack may end close above */
 	for (i = 0; i < NWORDS; i++)
 		if (get_user(word[i], (u32 __user *)(sp + 4 * i)))
 			break;
 	ctx->nr = (u32)abi_regs_nr(ctx->regs);
+#endif
 	ctx->flags &= ~BSD_F_RET64;
 	if (ctx->nr == 0) {
 		ctx->nr = word[0];
@@ -58,6 +132,9 @@ int abi_bsd_decode32(struct abi_ctx *ctx)
 		}
 	}
 	for (i = 0; i < ABI_MAXARGS; i++) {
+		/* arm (EABI): a 64-bit argument starts on an even word */
+		if (arm && (mask & (1 << i)))
+			k = ALIGN(k, 2);
 		if (k >= NWORDS) {
 			ctx->args[i] = 0;
 		} else if ((mask & (1 << i)) && k + 1 < NWORDS) {
@@ -132,6 +209,79 @@ int abi_bsd_sig32_get(unsigned long lframe, struct abi_bsd_sig32 *s)
 }
 EXPORT_SYMBOL_GPL(abi_bsd_sig32_get);
 
+#if defined(ABI_ARCH_ARM64) && defined(CONFIG_COMPAT)
+/*
+ * Linux's compat rt frame: the siginfo (128 bytes), then the ucontext:
+ * uc_flags, uc_link, uc_stack (ss_sp, ss_flags, ss_size), the
+ * sigcontext and the blocked mask.
+ */
+#define ARM_UC_STACK	(128 + 8)
+#define ARM_UC_SC	(128 + 20)
+#define ARM_UC_MASK	(128 + 104)
+#define ARM_PSR_USER	(0xf8000000U | PSR_AA32_T_BIT)	/* NZCVQ, Thumb */
+
+struct arm_sc {
+	u32	trap_no, error_code, oldmask;
+	u32	r[ABI_ARM_NREG];
+	u32	fault_address;
+};
+
+int abi_bsd_sigarm_get(unsigned long lframe, struct abi_bsd_sigarm *s)
+{
+	struct arm_sc sc;
+	u32 st[3], m[2];
+
+	if (copy_from_user(&sc, (void __user *)(lframe + ARM_UC_SC),
+			   sizeof(sc)) ||
+	    copy_from_user(st, (void __user *)(lframe + ARM_UC_STACK),
+			   sizeof(st)) ||
+	    copy_from_user(m, (void __user *)(lframe + ARM_UC_MASK),
+			   sizeof(m)) ||
+	    copy_from_user(s->info, (void __user *)lframe, sizeof(s->info)))
+		return -EFAULT;
+	memcpy(s->r, sc.r, sizeof(s->r));
+	s->trapno = sc.trap_no;
+	s->lmask = (u64)m[1] << 32 | m[0];
+	s->ss_sp = st[0];
+	s->onstack = st[1] & SS_ONSTACK;
+	s->ss_size = st[2];
+	return 0;
+}
+EXPORT_SYMBOL_GPL(abi_bsd_sigarm_get);
+
+long abi_bsd_sigarm_put(struct abi_ctx *ctx, unsigned long lframe,
+			const u32 *r, u64 lmask)
+{
+	void __user *usc = (void __user *)(lframe + ARM_UC_SC);
+	u32 m[2] = { lmask, lmask >> 32 };
+	struct arm_sc sc;
+	u32 cpsr;
+
+	if (copy_from_user(&sc, usc, sizeof(sc)))
+		return -EFAULT;
+	cpsr = (sc.r[16] & ~ARM_PSR_USER) | (r[16] & ARM_PSR_USER);
+	memcpy(sc.r, r, 16 * sizeof(u32));
+	sc.r[16] = cpsr;
+	if (copy_to_user(usc, &sc, sizeof(sc)) ||
+	    copy_to_user((void __user *)(lframe + ARM_UC_MASK), m, sizeof(m)))
+		return -EFAULT;
+	return abi_sigreturn(ctx, lframe);
+}
+EXPORT_SYMBOL_GPL(abi_bsd_sigarm_put);
+
+void abi_bsd_sigarm_enter(struct pt_regs *regs, unsigned long handler,
+			  unsigned long sp)
+{
+	regs->regs[13] = sp;
+	regs->regs[14] = ABI_TRAMP_RETURN32;	/* A32 code */
+	regs->pc = handler & ~1UL;
+	regs->pstate &= ~(PSR_AA32_T_BIT | PSR_AA32_IT_MASK);
+	if (handler & 1)
+		regs->pstate |= PSR_AA32_T_BIT;
+}
+EXPORT_SYMBOL_GPL(abi_bsd_sigarm_enter);
+#endif
+
 long abi_bsd_sig32_put(struct abi_ctx *ctx, u32 lframe,
 		       const struct abi_bsd_regs32 *r, u64 lmask)
 {
@@ -160,11 +310,13 @@ EXPORT_SYMBOL_GPL(abi_bsd_sig32_put);
 /*
  * struct timespec: 16 bytes for x86-64 programs; for i386 ones 8 bytes
  * (FreeBSD's 32-bit time_t) or 12 (NetBSD's and OpenBSD's 64-bit
- * time_t, 4-byte aligned).
+ * time_t, 4-byte aligned).  32-bit arm ones (every BSD's time_t is 64
+ * bits there) have 16: the 64-bit layout, tv_nsec a 32-bit long
+ * followed by padding, which is ignored going in.
  */
 size_t abi_bsd_timespec_size(struct abi_ctx *ctx)
 {
-	if (!abi_user32(ctx->regs))
+	if (!abi_bsd_i386(ctx->regs))
 		return sizeof(struct __kernel_timespec);
 	return abi_bsd_ops(ctx)->time64_32 ? sizeof(struct abi_bsd_ts64_32) :
 					     sizeof(struct abi_bsd_ts32);
@@ -176,6 +328,15 @@ int abi_bsd_get_timespec(struct abi_ctx *ctx, const void __user *u,
 {
 	if (!abi_user32(ctx->regs))
 		return get_timespec64(ts, u);
+	if (!abi_bsd_i386(ctx->regs)) {
+		struct __kernel_timespec t;
+
+		if (copy_from_user(&t, u, sizeof(t)))
+			return -EFAULT;
+		ts->tv_sec = t.tv_sec;
+		ts->tv_nsec = abi_bsd_kts_nsec(&t);
+		return 0;
+	}
 	if (abi_bsd_ops(ctx)->time64_32) {
 		struct abi_bsd_ts64_32 t;
 
@@ -198,8 +359,11 @@ EXPORT_SYMBOL_GPL(abi_bsd_get_timespec);
 static int abi_bsd_put_timespec(struct abi_ctx *ctx, void __user *u,
 				const struct timespec64 *ts)
 {
-	if (!abi_user32(ctx->regs))
-		return put_timespec64(ts, u);
+	if (!abi_bsd_i386(ctx->regs)) {		/* (arm: as for 64 bits) */
+		struct __kernel_timespec t = abi_bsd_kts(ts->tv_sec, ts->tv_nsec);
+
+		return copy_to_user(u, &t, sizeof(t)) ? -EFAULT : 0;
+	}
 	if (abi_bsd_ops(ctx)->time64_32) {
 		struct abi_bsd_ts64_32 t = { ts->tv_sec, ts->tv_nsec };
 
@@ -248,11 +412,33 @@ EXPORT_SYMBOL_GPL(bsd_sys_nanosleep);
 long abi_bsd_set_tls(struct abi_ctx *ctx, unsigned long base)
 {
 #ifdef ABI_ARCH_ARM64
+#ifdef CONFIG_COMPAT
+	if (abi_user32(ctx->regs)) {
+		/*
+		 * arm's TPIDRURO: TPIDRRO_EL0, which the context switch
+		 * loads from tp_value for a compat task (as Linux's compat
+		 * set_tls; tp2_value is TPIDRURW there)
+		 */
+		preempt_disable();
+		current->thread.uw.tp_value = (u32)base;
+		write_sysreg((u32)base, tpidrro_el0);
+		preempt_enable();
+		return 0;
+	}
+#endif
 	/* TPIDR_EL0, and the copy the context switch loads it from */
 	preempt_disable();
 	current->thread.uw.tp_value = base;
 	write_sysreg(base, tpidr_el0);
 	preempt_enable();
+	return 0;
+#elif defined(ABI_ARCH_MIPS)
+	/* UserLocal (rdhwr $29), as Linux's own set_thread_area */
+	return abi_native1(ctx, __NR_set_thread_area, base);
+#elif defined(ABI_ARCH_SPARC)
+	/* the thread pointer is %g7, which the core does not restore */
+	ctx->regs->u_regs[UREG_G7] = abi_user32(ctx->regs) ? (u32)base : base;
+	ctx->sv_x[UREG_G7] = ctx->regs->u_regs[UREG_G7];
 	return 0;
 #else
 	if (abi_user32(ctx->regs)) {
@@ -268,7 +454,12 @@ EXPORT_SYMBOL_GPL(abi_bsd_set_tls);
 long abi_bsd_get_tls(struct abi_ctx *ctx, unsigned long *base)
 {
 #ifdef ABI_ARCH_ARM64
-	*base = read_sysreg(tpidr_el0);
+	*base = abi_user32(ctx->regs) ? current->thread.uw.tp_value :
+					read_sysreg(tpidr_el0);
+#elif defined(ABI_ARCH_MIPS)
+	*base = current_thread_info()->tp_value;
+#elif defined(ABI_ARCH_SPARC)
+	*base = ctx->regs->u_regs[UREG_G7];
 #else
 	*base = current->thread.gsbase;
 #endif
@@ -334,7 +525,8 @@ long abi_bsd_ppoll(struct abi_ctx *ctx, void __user *gset)
 
 	if (!abi_user32(ctx->regs))
 		return abi_native5(ctx, __NR_ppoll, ctx->args[0], ctx->args[1],
-				   ctx->args[2], (unsigned long)gset, 8);
+				   ctx->args[2], (unsigned long)gset,
+				   ABI_SIGSET_SIZE);
 	/* a copy: the BSD timeout is const, Linux writes the rest back */
 	g = abi_bsd_ts_in(ctx, ctx->args[2]);
 	if (IS_ERR(g))
@@ -346,18 +538,29 @@ EXPORT_SYMBOL_GPL(abi_bsd_ppoll);
 
 /*
  * The calls below only need help when time_t is 64 bits in a 32-bit
- * program (NetBSD, OpenBSD): there struct timeval is { s64; s32 },
- * 12 bytes, where Linux's i386 calls use { s32; s32 }.
+ * program (NetBSD and OpenBSD on i386, every BSD on arm): there struct
+ * timeval is { s64; s32 }, 12 bytes on i386 and 16 on arm (aligned),
+ * where Linux's 32-bit calls use { s32; s32 }.
  */
 static bool bsd_t64_32(struct abi_ctx *ctx)
 {
-	return abi_user32(ctx->regs) && abi_bsd_ops(ctx)->time64_32;
+	return abi_user32(ctx->regs) &&
+	       (!IS_ENABLED(CONFIG_X86_64) || abi_bsd_ops(ctx)->time64_32);
 }
 
+#ifdef CONFIG_X86_64
 struct bsd_tv64_32 {
 	s64	tv_sec;
 	s32	tv_usec;
 } __packed __aligned(4);
+#else
+struct bsd_tv64_32 {
+	s64	tv_sec;
+	s32	tv_usec;
+	u32	pad;
+};
+#endif
+#define TV	sizeof(struct bsd_tv64_32)
 
 static int tv_in(const void __user *u, struct old_timeval32 *tv)
 {
@@ -399,8 +602,9 @@ long bsd_sys_gettimeofday(struct abi_ctx *ctx)
 EXPORT_SYMBOL_GPL(bsd_sys_gettimeofday);
 
 /*
- * struct rusage: two timevals and 14 longs; the Linux i386 one
- * (72 bytes) in the gap at priv[1] -> the program's (80) at priv[0].
+ * struct rusage: two timevals and 14 longs; the Linux 32-bit one
+ * (72 bytes) in the gap at priv[1] -> the program's (80 on i386, 88
+ * on arm) at priv[0].
  */
 static int bsd_rusage_out(unsigned long g, unsigned long u)
 {
@@ -408,8 +612,8 @@ static int bsd_rusage_out(unsigned long g, unsigned long u)
 
 	if (copy_from_user(&l, (void __user *)g, sizeof(l)) ||
 	    tv_out((void __user *)u, &l.ut) ||
-	    tv_out((void __user *)u + 12, &l.st) ||
-	    copy_to_user((void __user *)u + 24, l.rest, sizeof(l.rest)))
+	    tv_out((void __user *)u + TV, &l.st) ||
+	    copy_to_user((void __user *)u + 2 * TV, l.rest, sizeof(l.rest)))
 		return -EFAULT;
 	return 0;
 }
@@ -501,7 +705,7 @@ static long bsd_itimer_post(struct abi_ctx *ctx, long ret)
 		return ret;
 	if (copy_from_user(tv, (void __user *)ctx->priv[1], sizeof(tv)) ||
 	    tv_out((void __user *)u, &tv[0]) ||
-	    tv_out((void __user *)u + 12, &tv[1]))
+	    tv_out((void __user *)u + TV, &tv[1]))
 		return -EFAULT;
 	return ret;
 }
@@ -531,7 +735,7 @@ long bsd_sys_setitimer(struct abi_ctx *ctx)
 				   ctx->args[1], ctx->args[2]);
 	if (ctx->args[1]) {
 		if (tv_in((void __user *)ctx->args[1], &tv[0]) ||
-		    tv_in((void __user *)ctx->args[1] + 12, &tv[1]))
+		    tv_in((void __user *)ctx->args[1] + TV, &tv[1]))
 			return -EFAULT;
 		gn = abi_gap(ctx, sizeof(tv));
 		if (copy_to_user(gn, tv, sizeof(tv)))

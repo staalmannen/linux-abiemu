@@ -3,6 +3,7 @@
  * abi_openbsd - system call table and OpenBSD specific calls
  */
 #include <linux/kernel.h>
+#include <linux/termios.h>	/* (sparc's ioctl numbers) */
 #include <linux/random.h>
 #include <linux/uaccess.h>
 #include <linux/fs.h>
@@ -97,7 +98,8 @@ static long openbsd_put_stat(const struct kstat *k, void __user *ubuf)
 {
 	struct openbsd_stat st;
 
-	if (abi_user32(current_pt_regs()))
+	/* (arm: the 64-bit layout, see abi_bsd_i386()) */
+	if (abi_bsd_i386(current_pt_regs()))
 		return openbsd_put_stat32(k, ubuf);
 
 	memset(&st, 0, sizeof(st));
@@ -221,18 +223,46 @@ static long openbsd_sys_mkfifo(struct abi_ctx *ctx)
 }
 
 /*
+ * The first free range of @len bytes at or above @addr, below the
+ * task's address space limit, or 0.
+ */
+static unsigned long openbsd_free_above(unsigned long addr,
+					unsigned long len)
+{
+	struct mm_struct *mm = current->mm;
+	struct vm_area_struct *vma;
+	unsigned long limit = TASK_SIZE, found = 0;
+
+	mmap_read_lock(mm);
+	while (addr && addr <= limit - len) {
+		vma = find_vma(mm, addr);
+		if (!vma || addr + len <= vma->vm_start) {
+			found = addr;
+			break;
+		}
+		addr = vma->vm_end;
+	}
+	mmap_read_unlock(mm);
+	return found;
+}
+
+/*
  * mquery(addr, len, prot, flags, fd, off): where a mapping of @len
- * bytes could go, @addr if it is free; with MAP_FIXED only @addr.  ld.so
- * asks before it maps each library.  Found by mapping and unmapping a
- * placeholder.
+ * bytes could go: @addr if it is free, else the first free range above
+ * it, as OpenBSD's uvm does (with MAP_FIXED only @addr).  ld.so asks
+ * before it maps each library and, if the library does not fit there
+ * after all, asks again with the same hint: an answer below the hint,
+ * which Linux's top-down search can give, would loop for ever.  Each
+ * answer is checked by mapping and unmapping a placeholder.
  */
 static long openbsd_sys_mquery(struct abi_ctx *ctx)
 {
 	unsigned long addr = ctx->args[0] & PAGE_MASK;
 	unsigned long len = PAGE_ALIGN(ctx->args[1]);
 	unsigned long r;
+	int tries;
 
-	if (!len)
+	if (!len || len > TASK_SIZE)
 		return -EINVAL;
 	if (addr) {
 		r = abi_map_anon(addr, len, PROT_NONE, MAP_FIXED_NOREPLACE);
@@ -242,6 +272,19 @@ static long openbsd_sys_mquery(struct abi_ctx *ctx)
 		}
 		if (ctx->args[3] & MAP_FIXED)
 			return -ENOMEM;
+		/* (another thread may map in between: look again) */
+		for (tries = 0; tries < 8; tries++) {
+			unsigned long a = openbsd_free_above(addr, len);
+
+			if (!a)
+				break;
+			r = abi_map_anon(a, len, PROT_NONE,
+					 MAP_FIXED_NOREPLACE);
+			if (!IS_ERR_VALUE(r)) {
+				vm_munmap(r, len);
+				return r;
+			}
+		}
 	}
 	r = abi_map_anon(addr, len, PROT_NONE, 0);
 	if (IS_ERR_VALUE(r))
@@ -341,6 +384,22 @@ long openbsd_sys_tfork(struct abi_ctx *ctx)
 		return -EINVAL;
 	if (copy_from_user(&p, (void __user *)ctx->args[0], sizeof(p)))
 		return -EFAULT;
+#ifdef ABI_ARCH_MIPS
+	/*
+	 * libc's __tfork_thread keeps the thread's argument in t1 across
+	 * the call, which OpenBSD's kernel preserves; Linux's entry code
+	 * uses t0-t2 as scratch.  The argument is still in a3 here.
+	 */
+	ctx->sv_x[13] = ctx->sv_x[7];
+#elif defined(ABI_ARCH_SPARC)
+	/*
+	 * The stack is its top; OpenBSD's cpu_fork() makes the thread's
+	 * %sp of it as a biased pointer below a caller's frame (which
+	 * Linux's clone() takes as it is).
+	 */
+	if (p.stack)
+		p.stack -= 2047 + 176;
+#endif
 	/*
 	 * The child returns 0 from the call on the new stack; the tid is
 	 * stored for both and cleared with a futex wakeup at exit, which
@@ -406,10 +465,35 @@ static long openbsd_sys_kbind(struct abi_ctx *ctx)
 
 	if (!ctx->args[0])
 		return 0;
-	if (psize < sizeof(*kb) || psize > sizeof(buf))
-		return -EINVAL;
-	if (copy_from_user(buf, (void __user *)ctx->args[0], psize))
-		return -EFAULT;
+	if (abi_user32(current_pt_regs())) {
+		/* 32-bit: { void *kb_addr; size_t kb_size; } blocks: widen */
+		u8 in[KBIND_BLOCK_MAX * 8 + KBIND_DATA_MAX];
+		u32 *k32 = (u32 *)in;
+
+		if (psize < 8 || psize > sizeof(in))
+			return -EINVAL;
+		if (copy_from_user(in, (void __user *)ctx->args[0], psize))
+			return -EFAULT;
+		for (s = psize, count = 0; s >= 8 && count < KBIND_BLOCK_MAX; ) {
+			u32 sz = k32[2 * count + 1];
+
+			kb[count].kb_addr = k32[2 * count];
+			kb[count].kb_size = sz;
+			count++;
+			s -= 8;
+			if (sz > s)
+				return -EINVAL;
+			s -= sz;
+		}
+		/* the data follows the blocks */
+		memcpy(&kb[count], in + 8 * count, psize - 8 * count);
+		psize += 8 * count;
+	} else {
+		if (psize < sizeof(*kb) || psize > sizeof(buf))
+			return -EINVAL;
+		if (copy_from_user(buf, (void __user *)ctx->args[0], psize))
+			return -EFAULT;
+	}
 	for (s = psize, count = 0; s > 0 && count < KBIND_BLOCK_MAX; count++) {
 		if (s < sizeof(*kb))
 			return -EINVAL;
@@ -508,7 +592,7 @@ static long openbsd_sys_ppoll(struct abi_ctx *ctx)
 	if (ctx->args[3]) {
 		if (get_user(mask, (u32 __user *)ctx->args[3]))
 			return -EFAULT;
-		gset = abi_gap(ctx, sizeof(u64));
+		gset = abi_gap_sigset(ctx);
 		if (put_user(openbsd_sigset_to_linux(mask), gset))
 			return -EFAULT;
 	}
@@ -539,11 +623,15 @@ static int openbsd_sysctl_value(const int *mib, unsigned int len, void *buf,
 	case 1 << 16 | 10:	return abi_sysctl_str(buf, utsname()->nodename);
 	case 1 << 16 | 18:	return abi_sysctl_int(buf, NGROUPS_MAX);
 	case 1 << 16 | 22:	return abi_sysctl_str(buf, utsname()->domainname);
-	case 6 << 16 | 1:	return abi_sysctl_str(buf, abi_bsd_machine());
+	case 6 << 16 | 1:	/* hw.machine: the platform on mips */
+		return abi_sysctl_str(buf, !IS_ENABLED(CONFIG_MIPS) ?
+				      abi_bsd_machine("armv7") :
+				      IS_ENABLED(CONFIG_CPU_BIG_ENDIAN) ?
+				      "octeon" : "loongson");
 	case 6 << 16 | 2:	return abi_sysctl_str(buf, "Linux abiemu virtual CPU");
 	case 6 << 16 | 3:
 	case 6 << 16 | 25:	return abi_sysctl_int(buf, num_online_cpus());
-	case 6 << 16 | 4:	return abi_sysctl_int(buf, 1234);
+	case 6 << 16 | 4:	return abi_sysctl_int(buf, IS_ENABLED(CONFIG_CPU_BIG_ENDIAN) ? 4321 : 1234);
 	case 6 << 16 | 5:
 	case 6 << 16 | 6:	return abi_sysctl_int(buf, min_t(u64, INT_MAX, mem));
 	case 6 << 16 | 19:
@@ -641,6 +729,9 @@ const struct abi_sysent openbsd_sysent[] = {
 	S(pread)	= ABI_PASS("pread", 4, __NR_pread64),
 	S(pwrite)	= ABI_PASS("pwrite", 4, __NR_pwrite64),
 	S(open)		= ABI_EMUL("open", 3, bsd_sys_open),
+	S(obreak)	= ABI_EMUL("break", 1, bsd_sys_obreak),
+	/* 7.9: libc's opens of files pledge allows anyway */
+	S(__pledge_open) = ABI_EMUL("__pledge_open", 3, bsd_sys_open),
 	S(openat)	= ABI_EMUL("openat", 4, bsd_sys_openat),
 	S(close)	= ABI_EMUL("close", 1, bsd_sys_close),
 	S(kqueue)	= ABI_EMUL("kqueue", 0, openbsd_sys_kqueue),
@@ -702,7 +793,7 @@ const struct abi_sysent openbsd_sysent[] = {
 	S(mmap)		= ABI_EMUL("mmap", 6, openbsd_sys_mmap),
 	S(mquery)	= ABI_EMUL("mquery", 6, openbsd_sys_mquery),
 	S(munmap)	= ABI_EMUL("munmap", 2, abi_bsd_sys_munmap),
-	S(mprotect)	= ABI_PASS("mprotect", 3, __NR_mprotect),
+	S(mprotect)	= ABI_EMUL("mprotect", 3, bsd_sys_mprotect),
 	S(madvise)	= ABI_EMUL("madvise", 3, bsd_sys_madvise),
 	S(msync)	= ABI_EMUL("msync", 3, openbsd_sys_msync),
 	S(minherit)	= ABI_EMUL("minherit", 3, bsd_sys_zero),

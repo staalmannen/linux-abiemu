@@ -1,0 +1,24 @@
+#!/bin/rc
+# Runs in the 9front root on arm64, with only $objtype commands in /bin:
+# rc, cat, echo, ls, wc and the compiler built by build.rc.  guest.sh
+# checks the output (there is no grep for $objtype here).
+. /usr/glenda/env.rc
+cd /usr/glenda
+ref/tcross a b
+
+x=(a b c)
+echo $#x words: $x
+fn f { echo in f $* }
+f 1 2
+for(i in 1 2 3) echo -n $i
+echo
+echo piped | cat
+echo hello there | wc -w
+wc run.rc
+ls -d /usr/glenda
+if(~ $x(2) b) echo match
+
+# the compiler: the same object and binary as the amd64 cross compiler
+cd o	# (guest.sh made it: no mkdir here)
+if($O^c ../tcross.c && $O^l -o tcross tcross.$O) echo ok compiler runs
+if not echo not ok compiler runs

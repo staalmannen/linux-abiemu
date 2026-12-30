@@ -29,6 +29,10 @@
 #ifdef CONFIG_X86_64
 #include <asm/segment.h>
 #endif
+#ifdef CONFIG_MIPS
+#include <asm/fpu.h>
+#include <asm/dsemul.h>
+#endif
 
 #include "plan9.h"
 
@@ -212,7 +216,6 @@ static const char *const p9_argtypes[] = {
 	[PLAN9_SYS_pwrite] = "ipiv",	[PLAN9_SYS_tsemacquire] = "pu",
 };
 
-#ifdef ABI_ARCH_X86_64
 /*
  * A 386 call (int $64, rewritten): the number in AX, the arguments in
  * 4 byte slots above the return address, a vlong in two (va_arg, as the
@@ -220,7 +223,13 @@ static const char *const p9_argtypes[] = {
  */
 static int p9_decode386(struct abi_ctx *ctx, const char *types)
 {
-	u32 __user *ap = (u32 __user *)(ctx->regs->sp + 4);
+	/*
+	 * The arguments are at 0(FP), sp + 4; but spim's stubs add 4 to sp
+	 * around the syscall (big-endian mips ones do not)
+	 */
+	u32 __user *ap = (u32 __user *)(abi_regs_sp(ctx->regs) +
+					(IS_ENABLED(ABI_ARCH_MIPS) &&
+					 IS_ENABLED(CONFIG_CPU_LITTLE_ENDIAN) ? 0 : 4));
 	int i, slot = 0;
 
 	for (i = 0; i < 6; i++) {
@@ -234,6 +243,9 @@ static int p9_decode386(struct abi_ctx *ctx, const char *types)
 			if (get_user(hi, ap + slot))
 				hi = 0;
 			slot++;
+			/* a vlong in memory order: big-endian has the high word first */
+			if (IS_ENABLED(CONFIG_CPU_BIG_ENDIAN))
+				swap(lo, hi);
 			ctx->args[i] = ((u64)hi << 32) | lo;
 		} else if (ty == 'i') {
 			ctx->args[i] = (long)(s32)lo;
@@ -249,11 +261,10 @@ static int p9_decode386(struct abi_ctx *ctx, const char *types)
 	}
 	return 0;
 }
-#endif
 
 static int p9_decode(struct abi_ctx *ctx)
 {
-	unsigned long __user *ap = (unsigned long __user *)(ctx->regs->sp + 8);
+	unsigned long __user *ap = (unsigned long __user *)(abi_regs_sp(ctx->regs) + 8);
 	const char *types = NULL;
 	int i;
 
@@ -268,7 +279,25 @@ static int p9_decode(struct abi_ctx *ctx)
 		return p9_decode386(ctx, types);
 	}
 	ctx->nr = ctx->regs->bp;
+#elif defined(ABI_ARCH_MIPS)
+	/* spim: the number in R1, the arguments on the stack as on 386 */
+	ctx->nr = (u32)ctx->sv_x[1];
+	p9_errsave_take(NULL, 0);
+	if (p9_mlock_prologue(ctx))
+		return 0;
+	if (ctx->nr < ARRAY_SIZE(p9_argtypes))
+		types = p9_argtypes[ctx->nr];
+	return p9_decode386(ctx, types);
 #else
+	if (abi_user32(ctx->regs)) {	/* arm: SWI 0, the same as 386 */
+		ctx->nr = (u32)ctx->sv_x[0];
+		p9_errsave_take(NULL, 0);
+		if (p9_mlock_prologue(ctx))
+			return 0;
+		if (ctx->nr < ARRAY_SIZE(p9_argtypes))
+			types = p9_argtypes[ctx->nr];
+		return p9_decode386(ctx, types);
+	}
 	ctx->nr = ctx->sv_x[0];		/* svc #0 with the number in R0 */
 #endif
 	p9_errsave_take(NULL, 0);
@@ -310,13 +339,13 @@ static void p9_set_result(struct abi_ctx *ctx, long ret)
 		}
 		ret = -1;
 	}
-	abi_regs_set_ret(ctx->regs, ret);
+	p9_set_ret(ctx->regs, ret);
 }
 
 /* rfork() child: returns 0 */
 static void p9_fork_child(struct abi_ctx *parent, struct pt_regs *child)
 {
-	abi_regs_set_ret(child, 0);
+	p9_set_ret(child, 0);
 }
 
 /* The child's Tos still holds the parent's pid. */
@@ -486,6 +515,21 @@ static int p9_patch386(struct file *file, unsigned long text)
 }
 #endif
 
+#ifdef ABI_ARCH_MIPS
+/*
+ * The kernel's o32 ABI (signal frames, restarts), which the ELF loader
+ * puts in thread.abi for an o32 program: not exported, so found by name.
+ */
+static void *p9_mips_abi32(void)
+{
+	static void *abi32;
+
+	if (!abi32)
+		abi32 = p9_ksym_data("mips_abi_32");
+	return abi32;
+}
+#endif
+
 /* the process in 32-bit (compat) or 64-bit mode, for the new image */
 static void p9_set_model(bool is386)
 {
@@ -499,6 +543,23 @@ static void p9_set_model(bool is386)
 #ifdef TS_COMPAT
 	current_thread_info()->status &= ~TS_COMPAT;
 #endif
+#elif defined(ABI_ARCH_MIPS)
+	/*
+	 * as the ELF loader's __SET_PERSONALITY32_O32(): o32 registers and
+	 * addresses, 32-bit FP registers (FR=0), and its ABI for signal
+	 * frames and restarts (p9_load_binary() checked it is there)
+	 */
+	set_thread_flag(TIF_32BIT_REGS);
+	set_thread_flag(TIF_32BIT_ADDR);
+	clear_thread_flag(TIF_HYBRID_FPREGS);
+	set_thread_flag(TIF_32BIT_FPREGS);
+	current->thread.abi = p9_mips_abi32();
+#elif defined(CONFIG_COMPAT)
+	/* as the ELF loader's COMPAT_SET_PERSONALITY(), or its undoing */
+	if (is386)
+		set_thread_flag(TIF_32BIT);
+	else
+		clear_thread_flag(TIF_32BIT);
 #endif
 }
 
@@ -510,10 +571,20 @@ static int p9_load_binary(struct linux_binprm *bprm)
 	bool is386;
 	int err;
 
-	if (be32(h) == P9_MAGIC)
+	if (be32(h) == P9_MAGIC && !IS_ENABLED(P9_NO64))
 		is386 = false;
 #ifdef ABI_ARCH_X86_64
 	else if (be32(h) == P9_I_MAGIC && IS_ENABLED(CONFIG_IA32_EMULATION))
+		is386 = true;
+#elif defined(ABI_ARCH_MIPS)
+	else if (be32(h) == (IS_ENABLED(CONFIG_CPU_BIG_ENDIAN) ? P9_V_MAGIC :
+							 P9_P_MAGIC) &&
+		 IS_ENABLED(CONFIG_MIPS32_O32))
+		is386 = true;
+#elif defined(CONFIG_COMPAT)
+	else if (be32(h) == P9_E_MAGIC &&
+		 /* system_supports_32bit_el0() but for asymmetric systems */
+		 id_aa64pfr0_32bit_el0(read_sanitised_ftr_reg(SYS_ID_AA64PFR0_EL1)))
 		is386 = true;
 #endif
 	else
@@ -529,13 +600,19 @@ static int p9_load_binary(struct linux_binprm *bprm)
 	textend = utzero + hdrsz + text;
 	if (entry < utzero + hdrsz || entry >= textend)
 		return -ENOEXEC;
-	adata = is386 ? PAGE_ALIGN(textend) : ALIGN(textend, P9_DATARND);
+	adata = ALIGN(textend, is386 ? P9_DATARND386 : P9_DATARND);
 	abss = PAGE_ALIGN(adata + data);
 	ebss = PAGE_ALIGN(adata + data + bss);
 	if (is386 && ebss > tospage)
 		return -ENOEXEC;
 	if (i_size_read(file_inode(bprm->file)) < hdrsz + text + data)
 		return -ENOEXEC;
+#ifdef ABI_ARCH_MIPS
+	if (!p9_mips_abi32()) {
+		pr_warn_once("abi_plan9: mips_abi_32 not found (needs kallsyms through kprobes): no spim programs\n");
+		return -ENOEXEC;
+	}
+#endif
 
 	/* finalize_exec() makes this the limit of the process */
 	if (bprm->rlim_stack.rlim_cur < P9_USTKSIZE)
@@ -557,7 +634,8 @@ static int p9_load_binary(struct linux_binprm *bprm)
 		       PROT_READ | PROT_EXEC, MAP_PRIVATE | MAP_FIXED, 0);
 	if (IS_ERR_VALUE(addr)) {
 		if (is386 && (addr == -EPERM || addr == -EACCES))
-			pr_warn_once("abi_plan9: a 386 program's text is at 0x1000: needs CAP_SYS_RAWIO or vm.mmap_min_addr=4096\n");
+			pr_warn_once("abi_plan9: a 32-bit program's text is at %#lx: needs CAP_SYS_RAWIO or vm.mmap_min_addr=%lu\n",
+				     utzero, utzero);
 		return addr;
 	}
 #ifdef ABI_ARCH_X86_64
@@ -605,11 +683,33 @@ static int p9_load_binary(struct linux_binprm *bprm)
 	finalize_exec(bprm);
 #ifdef ABI_ARCH_ARM64
 	/*
-	 * start_thread() without its Spectre v4 hook, which is not
-	 * exported: SSBS stays clear, the safe setting.
+	 * start_thread() (or compat_start_thread()) without its Spectre v4
+	 * hook, which is not exported: SSBS stays clear, the safe setting.
 	 */
-	start_thread_common(current_pt_regs(), entry, PSR_MODE_EL0t);
-	current_pt_regs()->sp = sp;
+	if (is386) {
+		start_thread_common(current_pt_regs(), entry,
+				    PSR_AA32_MODE_USR);
+		current_pt_regs()->regs[13] = sp;
+	} else {
+		start_thread_common(current_pt_regs(), entry, PSR_MODE_EL0t);
+		current_pt_regs()->sp = sp;
+	}
+#elif defined(ABI_ARCH_MIPS)
+	/* what start_thread() (not exported) does, but for the DSP state */
+	{
+		struct pt_regs *r = current_pt_regs();
+
+		r->cp0_status = (r->cp0_status & ~(ST0_CU0 | ST0_CU1 | ST0_CU2 |
+						   ST0_FR | KU_MASK)) | KU_USER;
+		lose_fpu(0);
+		clear_thread_flag(TIF_MSA_CTX_LIVE);
+		clear_used_math();
+#ifdef CONFIG_MIPS_FP_SUPPORT
+		atomic_set(&current->thread.bd_emu_frame, BD_EMUFRAME_NONE);
+#endif
+		r->cp0_epc = entry;
+		r->regs[29] = sp;
+	}
 #else
 	start_thread(current_pt_regs(), entry, sp);
 #endif
@@ -632,8 +732,22 @@ static void p9_exec_setup(struct pt_regs *regs)
 
 	put_user(pid, (u32 __user *)p9_tos_pid(regs));
 #ifdef ABI_ARCH_ARM64
-	memset(regs->regs, 0, sizeof(regs->regs));
+	{
+		unsigned long sp32 = regs->regs[13];	/* an arm task's sp */
+
+		memset(regs->regs, 0, sizeof(regs->regs));
+		if (abi_user32(regs))
+			regs->regs[13] = sp32;
+	}
 	regs->regs[0] = p9_tos(regs);	/* execregs() returns the Tos */
+#elif defined(ABI_ARCH_MIPS)
+	{
+		unsigned long sp = regs->regs[29];
+
+		memset(regs->regs, 0, sizeof(regs->regs));
+		regs->regs[29] = sp;
+		regs->regs[1] = p9_tos(regs);	/* _main takes the Tos in R1 */
+	}
 #else
 	regs->ax = p9_tos(regs);
 	regs->bx = regs->cx = regs->dx = regs->si = regs->di = regs->bp = 0;

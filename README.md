@@ -102,6 +102,11 @@ sudo scripts/abiemu-chroot plan9 /srv/roots/9front     # rc
 sudo scripts/abiemu-chroot illumos /srv/roots/omnios /usr/bin/ksh93
 scripts/fetch-roots.sh /srv/roots bsd386    # i386 FreeBSD, NetBSD and OpenBSD
 sudo scripts/abiemu-chroot openbsd /srv/roots/bsd386/openbsd
+scripts/fetch-roots.sh /srv/roots bsdarmv7  # armv7 FreeBSD, NetBSD and OpenBSD (on arm64)
+scripts/fetch-roots.sh /srv/roots bsdmips64el  # mips64el NetBSD and OpenBSD
+scripts/fetch-roots.sh /srv/roots bsdmips64    # big-endian mips64 NetBSD and OpenBSD
+scripts/fetch-roots.sh /srv/roots bsdsparc64   # sparc64 NetBSD and OpenBSD
+scripts/fetch-roots.sh /srv/roots illumossparc # illumos SPARC (Tribblix packages)
 ```
 
 For BSD and illumos roots, `abiemu-chroot` also gives `/dev/fd` and
@@ -311,10 +316,15 @@ the arm64 FreeBSD, NetBSD and OpenBSD base sets
 (`fetch-roots.sh tests/roots bsdarm64`), and the pthreads, kqueue and
 process-shared tests built for arm64 against their libraries. For Plan
 9 it runs the `plan9` test programs built for arm64 (with
-`aarch64-linux-gnu-gcc`), and `tests/9frontarm64`: an x86 guest first
-builds arm64 libraries, rc, a few commands, `7c`/`7l` and a test program
-with the compilers of `tests/roots/9front386`; the arm64 guest then runs
-them, the compiler included. It needs an arm64 kernel image with its
+`aarch64-linux-gnu-gcc`), and `tests/9frontcross`, once for arm64 and
+once for 32-bit arm: an x86 guest first builds the libraries, rc, a few
+commands, the compiler (`7c`/`7l` or `5c`/`5l`) and a test program with
+the compilers of `tests/roots/9front386`; the arm64 guest then runs
+them, the compiler included (the arm ones as AArch32 tasks). It also
+runs the workload and the pthreads, kqueue, process-shared and robust
+mutex tests on the armv7 FreeBSD, NetBSD and OpenBSD roots
+(`fetch-roots.sh tests/roots bsdarmv7`; FreeBSD's from its pkgbase
+packages on pkg.freebsd.org), as AArch32 tasks. It needs an arm64 kernel image with its
 modules, a static arm64 busybox, and the modules from
 `scripts/cross-build.sh`:
 
@@ -331,6 +341,36 @@ packages; `gcc-aarch64-linux-gnu` and `qemu-system-arm` do the rest.
 The arm64 headers package has arm64 helper programs, so copy
 `scripts/basic/fixdep`, `scripts/mod/modpost` and the other programs in
 `scripts/` from the same kernel's x86 headers over them first.
+
+`make -C tests run-mips64el` runs the workload and the threads tests on
+the NetBSD evbmips (N32) and OpenBSD loongson roots
+(`fetch-roots.sh tests/roots bsdmips64el`) in
+`qemu-system-mips64el -M malta`. No distribution has a mips64el kernel
+package that QEMU's Malta boots, so build one: `malta_defconfig` with
+`64BIT`, `CPU_MIPS64_R2`, `CPU_LITTLE_ENDIAN`, `MIPS32_O32`,
+`MIPS32_N32`, `MODULES` and `FTRACE_SYSCALLS`, made with
+`gcc-mips64el-linux-gnuabi64` (`KPROBES` too, for the Plan 9 module);
+the modules are built against that tree, and busybox statically with
+the same compiler:
+
+```
+scripts/cross-build.sh build-mips /path/to/linux mips mips64el-linux-gnuabi64-
+make -C tests run-mips64el KERNEL=/path/to/linux/vmlinux \
+	BUSYBOX=/path/to/mips64el/busybox MODTOP=$PWD/build-mips
+```
+
+`make -C tests run-sparc64` does the same on the NetBSD and OpenBSD
+sparc64 roots (`fetch-roots.sh tests/roots bsdsparc64`) in
+`qemu-system-sparc64 -M sun4u`, with a kernel built from
+`sparc64_defconfig` plus `MODULES`, `FTRACE_SYSCALLS` and `KPROBES`
+(the core finds `task_work_add` through kallsyms), made with
+`gcc-sparc64-linux-gnu`, and a static sparc64 busybox:
+
+```
+scripts/cross-build.sh build-sparc /path/to/linux sparc sparc64-linux-gnu-
+make -C tests run-sparc64 KERNEL=/path/to/linux/vmlinux \
+	BUSYBOX=/path/to/sparc64/busybox MODTOP=$PWD/build-sparc
+```
 
 ## Status and limitations
 
@@ -504,6 +544,80 @@ Working (tested):
   and the compiler itself built by 9front's own compilers: the arm64
   `7c`/`7l`, running here, make the same object and binary as the
   amd64 cross compiler (`make run-arm64`).
+* Plan 9 arm programs (`5c`/`5l`) on an arm64 kernel, as 32-bit AArch32
+  tasks (where the CPU runs AArch32 code at EL0): their a.out
+  (`E_MAGIC`, text at 4 KB, so `vm.mmap_min_addr` must be 4096 as for
+  386), `SWI 0` with the number in `R0` and 4-byte arguments on the
+  stack, the 386 Tos, and notes with the arm `Ureg`. Tested as for
+  arm64: rc, cat, ls, wc and `5c`/`5l` built by 9front's compilers,
+  the arm compiler making the same object and binary as the amd64 one.
+  Not done yet for arm programs: `/proc` registers for acid.
+* armv7 FreeBSD 14.5, NetBSD 10.1 and OpenBSD 7.9 programs on an arm64
+  kernel, as AArch32 tasks: their call conventions (FreeBSD's number
+  in `r7`, NetBSD's in the `svc` immediate, OpenBSD's in `r12`), the
+  EABI layout of their structures, their own arm signal frames,
+  threads (`thr_new`, `_lwp_create`, `__tfork`) and TLS in `TPIDRURO`
+  (FreeBSD's `sysarch(ARM_SET_TP)`). Their shells, `ls`, `date`,
+  signals, pipelines, kqueue, pthreads and FreeBSD's robust mutexes
+  work (`make run-arm64`).
+* OpenBSD 7.9 loongson (64-bit little-endian mips, n64) programs on a
+  mips64el kernel: the number in `v0` and the error flag in `a3`, the
+  mips64 signal frame, `__tfork` threads and TLS in UserLocal. The
+  shared workload and pthreads pass (`make run-mips64el`).
+* NetBSD 10.1 evbmips-mips64el programs, which are N32 (32-bit
+  pointers, 64-bit registers), as 32-bit tasks on the same kernel:
+  their native calls issued again as n32 ones, the N32 signal frame
+  and `ucontext`, `_lwp_create` threads and TLS. The shared workload,
+  pthreads and process-shared objects pass.
+* Plan 9 spim programs (little-endian 32-bit mips, `0c`/`0l`) on the
+  same kernel, as o32 tasks: their a.out (`P_MAGIC`, text at 16 KB,
+  so `vm.mmap_min_addr` must be at most 16384), `syscall` with the
+  number in `R1` and 4-byte arguments on the stack, the 386 Tos,
+  notes with the mips `Ureg`, and `/proc` registers for acid. Tested
+  as for arm: rc, cat, ls, wc and `vc`/`vl` built by 9front's
+  compilers, the spim compiler making the same object and binary as
+  the amd64 one (`make run-mips64el`). The modules find two kernel
+  symbols through kallsyms, which needs `KPROBES`. 9front's own spim
+  libc takes the big-endian `strcpy` and `memmove` from `mips/`; the
+  test build puts in the portable C ones.
+* The same on a big-endian mips64 kernel (`CPU_BIG_ENDIAN`): OpenBSD
+  7.9 octeon (n64) and NetBSD 10.2 evbmips-mips64eb (N32) programs, and
+  Plan 9's own mips programs (`vc`/`vl`, `V_MAGIC`), whose stubs, unlike
+  spim's, leave sp alone around `syscall`. Byte order shows in a few
+  places: OpenBSD's auxv entries are `{int; long}`, so the type is
+  moved to the upper half; a 32-bit (N32) program's `tv_nsec` is the
+  upper half of Linux's 64-bit field; an o32 64-bit argument pair has
+  its high word first; Plan 9's vlongs are big-endian; and
+  `hw.byteorder` says 4321. The workload, pthreads, the process-shared
+  test and the 28 Plan 9 checks pass (`make run-mips64`).
+* NetBSD 10.2 and OpenBSD 7.9 sparc64 programs on a sparc64 kernel.
+  Their `ta 0` reaches Linux's `bad_trap`; a die notifier moves the
+  task to a trampoline that makes it an ordinary Linux call (`ta 0x6d`),
+  which the tracepoints then see. Interception is on from boot there,
+  because the entry code decides on tracing from flags read before the
+  call. Errors come back with the carry flag and a positive errno,
+  where the BSD stubs continue at `%g2`/`%g5` on success; each system's
+  own signal frames (NetBSD's `ucontext`, which its `longjmp` also
+  goes through, and OpenBSD's short `sigcontext`) are made from and
+  returned into the Linux frame, so that Linux flushes the register
+  windows; threads (`_lwp_create`, `__tfork`) and TLS in `%g7`.
+  NetBSD's `ld.elf_so` is moved below 4 GB at exec and the executable
+  parts of its libraries are mapped there, since its PLT code cannot
+  reach code above. The workload, pthreads and the process-shared test
+  pass (`make run-sparc64`).
+* illumos SPARC programs on a sparc64 kernel, from Tribblix's packages
+  (`fetch-roots.sh tests/roots illumossparc`): `ld.so.1`, libc and the
+  commands, both the 64-bit (sparcv9) ones (`ls`, `wc`, `cut`, `uniq`,
+  `cksum`, `uptime`, ...) and the 32-bit (V8+) ones, the shell (ksh93)
+  among them, with pipelines, traps, background jobs, threads, doors
+  and sockets in both models, and `/proc` with its tools: `ps`, the
+  p-tools (`pfiles`, `pstack`, `pmap`, `pldd`, ...), `truss` (`-f`,
+  `-p`) and `mdb` (breakpoints, `::step`, `-p`) on 32- and 64-bit
+  targets (`make run-sparc64`). Not yet on sparc: watchpoints.
+  Under QEMU load the module with `machine=sun4`: with the real name
+  (`sun4u`) libc picks its VIS routines, which need the `%gsr`
+  register, and QEMU's sparc64 guests lose it now and then (native
+  Linux programs too).
 * OpenBSD's dynamic linker: `mquery` to find room for a library, maps
   with `__MAP_NOREPLACE`, the executable's base in `AT_BASE` for a
   static PIE, and binaries marked `ELFOSABI_OPENBSD`.
@@ -559,7 +673,10 @@ Not done yet (roughly in order of importance):
 
 Everything runs on x86-64, with 32-bit x86 programs of illumos, Plan 9
 and the BSDs on the same kernel. FreeBSD, NetBSD, OpenBSD and Plan 9
-also run on arm64. The plan for other architectures, in this order:
+also run on arm64, NetBSD, OpenBSD and Plan 9 on mips64 of either
+byte order, and NetBSD, OpenBSD and illumos (64- and 32-bit) on
+sparc64. The plan for other
+architectures, in this order:
 
 1. **386** (32-bit x86 on an x86-64 kernel): illumos, Plan 9 and the
    BSDs done, each with its real i386 userland.
@@ -571,16 +688,31 @@ also run on arm64. The plan for other architectures, in this order:
    compiler, built for arm64 by 9front's amd64 compilers (kencc is a
    cross compiler) in an x86 guest, run in the arm64 one. Still to do:
    illumos (an unofficial arm64 port only); the `illumos` module is
-   only built on x86 for now.
-3. **arm** (32-bit): on an arm kernel, or on arm64 where the CPU still
-   runs AArch32 code (`5c`/`5l` for Plan 9).
-4. **mips64**, then **mips** (9front has `vc`/`vl` for 32-bit mips, and
-   no mips64 compiler).
-5. **sparc64**: illumos/OpenSolaris and, for older programs, Solaris
-   itself, whose system calls and ELF files are close to illumos' (and
-   the 32-bit sparc programs of the same systems; Linux had a Solaris
-   layer for sparc until 2.6.25). 9front's `kc`/`kl` build sparc Plan 9
-   programs. Other old
+   built on x86 and sparc64 only.
+3. **arm** (32-bit): Plan 9 done on arm64, as AArch32 tasks: rc, the
+   commands and `5c`/`5l`, cross-built by 9front's amd64 compilers, run
+   there. The core turns a personality's Linux calls into the arm EABI
+   ones for those tasks (`core/nrarm.h`). The armv7 NetBSD and OpenBSD
+   work the same way, with their own call conventions, structure
+   layout, signal frames and threads, and so does FreeBSD armv7 (from
+   its pkgbase packages). Still to do: arm kernels themselves (a 32-bit
+   host).
+4. **mips64**: OpenBSD loongson (n64, little-endian) and NetBSD
+   evbmips (N32, as 32-bit tasks) done, on a 64-bit Malta kernel;
+   NetBSD and OpenBSD build without FreeBSD (no mips port since 14)
+   and illumos. **mips**: Plan 9 spim programs (`0c`/`0l`) done, as
+   o32 tasks (9front has no mips64 compiler). Big-endian done too:
+   OpenBSD octeon, NetBSD mips64eb and Plan 9's `vc`/`vl` programs.
+   Still to do: mips kernels themselves (a 32-bit host).
+5. **sparc64**: NetBSD and OpenBSD done (FreeBSD dropped sparc64 after
+   12). illumos done too, its 64-bit and 32-bit (V8+) programs, on a
+   Tribblix root. Plan 9 sparc
+   programs (9front's `kc`/`kl`) are left out: they cannot run
+   correctly on a Linux sparc64 kernel (see "sparc64" in
+   `docs/DESIGN.md`). Still to do: watchpoints for illumos on sparc;
+   then, for older programs, Solaris itself, whose system calls and ELF files
+   are close to illumos' (Linux had a Solaris layer for sparc until
+   2.6.25), for which no root is at hand. Other old
    Unix systems become possible where Linux still runs on their
    hardware: HP-UX on PA-RISC (Linux once had an HP-UX layer there, in
    `arch/parisc/hpux`, removed in 4.14) and AIX on POWER (XCOFF
@@ -605,9 +737,10 @@ What a port needs (arm64 shows how):
   `svc` instruction's immediate (`svc #n`), which the decoder reads back
   from the instruction. Errors are flagged with PSTATE.C, as with the
   carry flag on x86. Plan 9 puts the number in `R0` and the arguments
-  on the stack; Solaris on sparc uses trap numbers that Linux no longer
-  routes to its system calls, so they must be rewritten as `INT $64` is
-  for Plan 9 386.
+  on the stack. On sparc64 the BSDs trap with `ta 0` and Solaris with
+  `ta 8`, which Linux no longer routes to its system calls: a die
+  notifier sends the task through a trampoline (`core/sparc.c`), as
+  `INT $64` is rewritten for Plan 9 386.
 * Each personality's signal frames, `ucontext` and register files
   (illumos `/proc`, Plan 9's `Ureg`, `/proc/N/regs`) are per
   architecture; most of the 13 000 lines of the illumos module and the
@@ -617,7 +750,10 @@ What a port needs (arm64 shows how):
   `HDR_MAGIC` and a 64-bit entry after the header, as amd64 does).
 * Tests: `tests/run-qemu.sh` boots `qemu-system-x86_64`, or with
   `ARCH=arm64` `qemu-system-aarch64 -M virt`, using a distribution kernel
-  and the foreign roots of that architecture.
+  and the foreign roots of that architecture; with `ARCH=mips64el` or
+  `ARCH=mips64`, `qemu-system-mips64el` or `qemu-system-mips64`
+  `-M malta` with a kernel built for it, and with `ARCH=sparc64`
+  `qemu-system-sparc64 -M sun4u`.
 
 ## History and references
 

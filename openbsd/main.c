@@ -63,6 +63,8 @@ static const struct abi_bsd_ops openbsd_bsd_ops = {
 	.msg_nosignal	= 0x400,
 	.f_dupfd_cloexec = 10,
 	.a64_conv	= BSD_A64_X8,	/* number in x8 */
+	.a32_conv	= BSD_A32_R12,	/* number in r12 */
+	.a32_cmsg_align	= 8,
 };
 
 #define NT_OPENBSD_IDENT	1
@@ -115,13 +117,31 @@ static void openbsd_auxv(struct abi_auxv *av, unsigned long uaddr, void *arg)
 	}
 }
 
+/*
+ * OpenBSD's AuxInfo is { int au_id; long au_v; }: on a big-endian
+ * 64-bit machine the id is the upper half of Linux's 64-bit type.
+ */
+static void __maybe_unused openbsd_auxv_be(struct abi_auxv *av,
+					   unsigned long uaddr, void *arg)
+{
+	av->type <<= 32;
+}
+
 static void openbsd_exec_setup(struct pt_regs *regs)
 {
 	unsigned long phdr = 0;
 
-	abi_auxv_rewrite(regs->sp, openbsd_auxv, &phdr);
-#ifdef ABI_ARCH_ARM64
+	abi_auxv_rewrite(abi_exec_sp(regs), openbsd_auxv, &phdr);
+#if defined(CONFIG_64BIT) && defined(CONFIG_CPU_BIG_ENDIAN)
+	if (!abi_user32(regs))
+		abi_auxv_rewrite(abi_exec_sp(regs), openbsd_auxv_be, NULL);
+#endif
+#if defined(ABI_ARCH_ARM64)
 	regs->regs[2] = 0;	/* no cleanup function */
+#elif defined(ABI_ARCH_MIPS)
+	regs->regs[25] = regs->cp0_epc;	/* t9, as setregs(): abicalls */
+#elif defined(ABI_ARCH_SPARC)
+	/* (setregs(): all registers 0 but %sp, as Linux has them) */
 #else
 	regs->dx = 0;		/* no cleanup function */
 #endif

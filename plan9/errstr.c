@@ -66,6 +66,11 @@ static void p9_errsave_put(const char *s, int len)
 	spin_unlock_irqrestore(&p9_errtab_lock, flags);
 }
 
+/* the first arguments of a probed kernel function (mips has no helper) */
+#ifdef CONFIG_MIPS
+#define regs_get_kernel_argument(regs, n)	((regs)->regs[4 + (n)])
+#endif
+
 /* p9_errstr2errno(char *errstr, int len) */
 static int p9_errprobe_pre(struct kprobe *p, struct pt_regs *regs)
 {

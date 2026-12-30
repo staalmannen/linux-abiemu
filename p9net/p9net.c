@@ -946,6 +946,8 @@ static int cs_lookup(const char *req, char *out, size_t n)
 		ndb_free(db);
 	}
 	/* ask the kernel DNS resolver (needs a request-key helper) */
+	if (!IS_REACHABLE(CONFIG_DNS_RESOLVER))
+		return -EHOSTUNREACH;
 	err = dns_query(current->nsproxy->net_ns, NULL, host, strlen(host),
 			NULL, &addr, NULL, false);
 	if (err < 0)

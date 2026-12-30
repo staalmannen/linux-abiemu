@@ -14,3 +14,7 @@ doors-illumos
 procfs-illumos
 procctl-illumos
 arm64/
+armv7/
+mips64el/
+mips64/
+sparc64/

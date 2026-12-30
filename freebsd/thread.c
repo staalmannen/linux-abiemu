@@ -55,6 +55,12 @@ static long freebsd_thr_new32(struct abi_ctx *ctx)
 	if ((p[CTID] && put_user(0U, (u32 __user *)(unsigned long)p[CTID])) ||
 	    (p[PTID] && put_user(0U, (u32 __user *)(unsigned long)p[PTID])))
 		return -EFAULT;
+	if (!abi_bsd_i386(ctx->regs)) {
+		/* arm: the argument in r0, sp the 8-aligned stack top */
+		sp = ((unsigned long)p[STACK] + p[SSIZE]) & ~7UL;
+		return abi_bsd_clone_thread(ctx, p[START], p[ARG], sp, p[TLS],
+					    p[PTID], p[CTID], false);
+	}
 	sp = (((unsigned long)p[STACK] + p[SSIZE] - 4) & ~15UL) - 4;
 	if (put_user(0U, (u32 __user *)sp) ||
 	    put_user(p[ARG], (u32 __user *)(sp + 4)))

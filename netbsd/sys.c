@@ -95,7 +95,8 @@ static long netbsd_put_stat(const struct kstat *k, void __user *ubuf)
 {
 	struct netbsd_stat st;
 
-	if (abi_user32(current_pt_regs()))
+	/* (arm: the 64-bit layout, see abi_bsd_i386()) */
+	if (abi_bsd_i386(current_pt_regs()))
 		return netbsd_put_stat32(k, ubuf);
 
 	memset(&st, 0, sizeof(st));
@@ -106,11 +107,11 @@ static long netbsd_put_stat(const struct kstat *k, void __user *ubuf)
 	st.st_uid = from_kuid_munged(current_user_ns(), k->uid);
 	st.st_gid = from_kgid_munged(current_user_ns(), k->gid);
 	st.st_rdev = netbsd_dev(k->rdev);
-	st.st_atim = (struct __kernel_timespec){ k->atime.tv_sec, k->atime.tv_nsec };
-	st.st_mtim = (struct __kernel_timespec){ k->mtime.tv_sec, k->mtime.tv_nsec };
-	st.st_ctim = (struct __kernel_timespec){ k->ctime.tv_sec, k->ctime.tv_nsec };
+	st.st_atim = abi_bsd_kts(k->atime.tv_sec, k->atime.tv_nsec);
+	st.st_mtim = abi_bsd_kts(k->mtime.tv_sec, k->mtime.tv_nsec);
+	st.st_ctim = abi_bsd_kts(k->ctime.tv_sec, k->ctime.tv_nsec);
 	st.st_birthtim = (k->result_mask & STATX_BTIME) ?
-		(struct __kernel_timespec){ k->btime.tv_sec, k->btime.tv_nsec } :
+		abi_bsd_kts(k->btime.tv_sec, k->btime.tv_nsec) :
 		st.st_ctim;
 	st.st_size = k->size;
 	st.st_blocks = k->blocks;
@@ -177,7 +178,16 @@ struct netbsd_statvfs {
 	char	f_mntfromlabel[1024];
 };
 
-/* i386: the unsigned longs are 4 bytes, the u64s 4-byte aligned */
+/*
+ * 32-bit: the unsigned longs are 4 bytes; the u64s 4-byte aligned on
+ * i386 (packed), 8-byte aligned on arm, where 4 bytes of padding come
+ * before f_spare.
+ */
+#ifdef CONFIG_X86_64
+#define NETBSD_STATVFS32_ATTR	__packed
+#else
+#define NETBSD_STATVFS32_ATTR
+#endif
 struct netbsd_statvfs32 {
 	u32	f_flag, f_bsize, f_frsize, f_iosize;
 	u64	f_cnt[12];		/* f_blocks .. f_asyncwrites */
@@ -187,7 +197,7 @@ struct netbsd_statvfs32 {
 	u32	f_owner;
 	u64	f_spare[4];
 	char	f_names[32 + 3 * 1024];
-} __packed;
+} NETBSD_STATVFS32_ATTR;
 
 static int netbsd_put_statvfs(const struct netbsd_statvfs *v, void __user *u)
 {
@@ -196,7 +206,8 @@ static int netbsd_put_statvfs(const struct netbsd_statvfs *v, void __user *u)
 
 	if (!abi_user32(current_pt_regs()))
 		return copy_to_user(u, v, sizeof(*v)) ? -EFAULT : 0;
-	BUILD_BUG_ON(sizeof(struct netbsd_statvfs32) != 164 + 32 + 3 * 1024);
+	BUILD_BUG_ON(sizeof(struct netbsd_statvfs32) !=
+		     (IS_ENABLED(CONFIG_X86_64) ? 164 : 168) + 32 + 3 * 1024);
 	w = kzalloc(sizeof(*w), GFP_KERNEL);
 	if (!w)
 		return -ENOMEM;
@@ -407,6 +418,45 @@ static long netbsd_sys_pathconf(struct abi_ctx *ctx)
 #define NETBSD_MAP_STACK	0x2000
 #define NETBSD_MAP_ALIGN_SHIFT	24
 
+#ifdef ABI_ARCH_SPARC
+/*
+ * sparc64: NetBSD's ld.elf_so writes each PLT entry for the distance
+ * and address of its target (sparc_write_branch()), and its sequence
+ * for targets within 2GB above 4GB has the call's displacement wrong:
+ * NetBSD's own address space never needs it.  So code goes below 4GB
+ * here, as there, rather than at Linux's 0xfffff801...: ld.elf_so
+ * (main.c) and the objects it maps, whose first mapping is executable.
+ */
+#define NETBSD_LOW_START	0x10000000UL
+#define NETBSD_LOW_END		0x100000000UL
+
+/* a free range of len bytes below 4GB, or 0 */
+unsigned long netbsd_low_area(unsigned long len, unsigned long align)
+{
+	struct mm_struct *mm = current->mm;
+	struct vm_area_struct *vma;
+	unsigned long a = NETBSD_LOW_START;
+
+	len = PAGE_ALIGN(len);
+	if (align < PAGE_SIZE)
+		align = PAGE_SIZE;
+	mmap_read_lock(mm);
+	for (;;) {
+		a = ALIGN(a, align);
+		if (a + len > NETBSD_LOW_END || a + len < a) {
+			a = 0;
+			break;
+		}
+		vma = find_vma(mm, a);
+		if (!vma || a + len <= vma->vm_start)
+			break;
+		a = vma->vm_end;
+	}
+	mmap_read_unlock(mm);
+	return a;
+}
+#endif
+
 /* mmap(addr, len, prot, flags, fd, PAD, pos): pos is on the stack */
 static long netbsd_sys_mmap(struct abi_ctx *ctx)
 {
@@ -425,6 +475,21 @@ static long netbsd_sys_mmap(struct abi_ctx *ctx)
 		pos = abi_bsd_stackarg(ctx, 6);	/* only read when needed */
 	if (shift >= PAGE_SHIFT && shift < 40)
 		align = 1UL << shift;
+#ifdef ABI_ARCH_SPARC
+	if (!ctx->args[0] && !(lflags & (MAP_FIXED | MAP_ANONYMOUS)) &&
+	    (prot & PROT_EXEC) && !offset_in_page(pos) && !abi_user32(ctx->regs)) {
+		unsigned long a = netbsd_low_area(ctx->args[1], align);
+		long ret;
+
+		if (a) {
+			ret = abi_bsd_mmap(a, ctx->args[1], prot,
+					   lflags | MAP_FIXED_NOREPLACE,
+					   ctx->args[4], pos, 0);
+			if (ret != -EEXIST)
+				return ret;
+		}
+	}
+#endif
 	return abi_bsd_mmap(ctx->args[0], ctx->args[1], prot, lflags,
 			    ctx->args[4], pos, align);
 }
@@ -477,6 +542,16 @@ static long netbsd_sys_seteuid(struct abi_ctx *ctx)
 static long netbsd_sys_setegid(struct abi_ctx *ctx)
 {
 	return abi_native3(ctx, __NR_setresgid, -1, ctx->args[0], -1);
+}
+
+/*
+ * rasctl: restartable atomic sequences, which a kernel restarts when
+ * it preempts a thread inside one.  Not offered: libpthread then uses
+ * its ll/sc locks.
+ */
+static long netbsd_sys_rasctl(struct abi_ctx *ctx)
+{
+	return -EOPNOTSUPP;
 }
 
 static long netbsd_sys_lwp_self(struct abi_ctx *ctx)
@@ -582,12 +657,16 @@ static long netbsd_clock_nanosleep_post(struct abi_ctx *ctx, long ret)
 {
 	struct timespec64 rem;
 
-	/* i386: the time left, from the gap to the 12-byte timespec */
+	/* 32-bit: the time left, from the gap to the program's timespec */
 	if (ret == -EINTR && ctx->priv[1] && ctx->args[3] &&
 	    !get_timespec64(&rem, (void __user *)ctx->priv[1])) {
 		struct abi_bsd_ts64_32 t = { rem.tv_sec, rem.tv_nsec };
+		struct __kernel_timespec t64 = abi_bsd_kts(rem.tv_sec, rem.tv_nsec);
+		bool i386 = abi_bsd_i386(ctx->regs);
 
-		if (copy_to_user((void __user *)ctx->args[3], &t, sizeof(t)))
+		if (copy_to_user((void __user *)ctx->args[3],
+				 i386 ? (void *)&t : (void *)&t64,
+				 i386 ? sizeof(t) : sizeof(t64)))
 			ret = -EFAULT;
 	}
 	return abi_is_error(ret) ? abi_errno(ctx->pers, ret) : 0;
@@ -627,7 +706,7 @@ static long netbsd_sys_pollts(struct abi_ctx *ctx)
 	if (ctx->args[3]) {
 		if (copy_from_user(set, (void __user *)ctx->args[3], sizeof(set)))
 			return -EFAULT;
-		gset = abi_gap(ctx, sizeof(u64));
+		gset = abi_gap_sigset(ctx);
 		if (put_user(abi_bsd_sigset_to_linux(set), gset))
 			return -EFAULT;
 	}
@@ -674,6 +753,7 @@ const struct abi_sysent netbsd_sysent[] = {
 	S(sysarch)	= ABI_EMUL("sysarch", 2, netbsd_sys_sysarch),
 	S(__sysctl)	= ABI_EMUL("__sysctl", 6, netbsd_sys_sysctl),
 	S(_lwp_self)	= ABI_EMUL("_lwp_self", 0, netbsd_sys_lwp_self),
+	S(rasctl)	= ABI_EMUL("rasctl", 3, netbsd_sys_rasctl),
 	S(_lwp_setprivate) = ABI_EMUL("_lwp_setprivate", 1, netbsd_sys_lwp_setprivate),
 	S(_lwp_getprivate) = ABI_EMUL("_lwp_getprivate", 0, netbsd_sys_lwp_getprivate),
 	S(_lwp_kill)	= ABI_EMUL("_lwp_kill", 2, netbsd_sys_lwp_kill),
@@ -725,6 +805,7 @@ const struct abi_sysent netbsd_sysent[] = {
 	S(pread)	= ABI_EMUL("pread", 5, netbsd_sys_pread),
 	S(pwrite)	= ABI_EMUL("pwrite", 5, netbsd_sys_pwrite),
 	S(open)		= ABI_EMUL("open", 3, bsd_sys_open),
+	S(obreak)	= ABI_EMUL("break", 1, bsd_sys_obreak),
 	S(openat)	= ABI_EMUL("openat", 4, bsd_sys_openat),
 	S(close)	= ABI_EMUL("close", 1, bsd_sys_close),
 	S(kqueue)	= ABI_EMUL("kqueue", 0, netbsd_sys_kqueue),
@@ -797,7 +878,7 @@ const struct abi_sysent netbsd_sysent[] = {
 	/* memory */
 	S(mmap)		= ABI_EMUL("mmap", 7, netbsd_sys_mmap),
 	S(munmap)	= ABI_EMUL("munmap", 2, abi_bsd_sys_munmap),
-	S(mprotect)	= ABI_PASS("mprotect", 3, __NR_mprotect),
+	S(mprotect)	= ABI_EMUL("mprotect", 3, bsd_sys_mprotect),
 	S(madvise)	= ABI_EMUL("madvise", 3, bsd_sys_madvise),
 	S(__msync13)	= ABI_EMUL("msync", 3, netbsd_sys_msync),
 	S(minherit)	= ABI_EMUL("minherit", 3, bsd_sys_zero),

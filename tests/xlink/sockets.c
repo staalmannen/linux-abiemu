@@ -8,6 +8,9 @@ typedef long ssize_t;
 typedef unsigned int socklen_t;
 
 struct sockaddr { unsigned short sa_family; char sa_data[14]; };
+/* 127.0.0.1 in network byte order, on either endianness */
+#define LOOPBACK (*(const unsigned int *)"\177\0\0\1")
+
 struct sockaddr_in {
 	unsigned short sin_family, sin_port;
 	unsigned int sin_addr;
@@ -139,12 +142,12 @@ static void test_tcp4(void)
 {
 	struct sockaddr_in a, b;
 	socklen_t len = sizeof(a);
-	int s, c, d, one = 1, type = 0;
+	int s, c, d, v0, one = 1, type = 0;
 	char buf[16];
 
 	memset(&a, 0, sizeof(a));
 	a.sin_family = AF_INET;
-	a.sin_addr = 0x0100007f;		/* 127.0.0.1 */
+	a.sin_addr = LOOPBACK;
 	s = socket(AF_INET, SOCK_STREAM, 0);
 	check("tcp: socket", s >= 0);
 	check("tcp: SO_REUSEADDR",
@@ -163,14 +166,18 @@ static void test_tcp4(void)
 	len = sizeof(b);
 	d = accept(s, (void *)&b, &len);
 	check("tcp: accept",
-	      d >= 0 && b.sin_family == AF_INET && b.sin_addr == 0x0100007f);
+	      d >= 0 && b.sin_family == AF_INET && b.sin_addr == LOOPBACK);
 	len = sizeof(b);
 	check("tcp: getpeername",
 	      getpeername(c, (void *)&b, &len) == 0 && b.sin_port == a.sin_port);
-	{
+	/* /proc/self/fdinfo: not where there is no /proc (sparc, so far) */
+	if ((v0 = open("/proc/self/fdinfo", 0)) < 0) {
+		printf("fdinfo: skipped (no /proc)\n");
+	} else {
 		struct sockaddr_in n;
 		int v = 0;
 
+		close(v0);
 		check("fdinfo: SOCK_STREAM",
 		      fdinfo_item(s, PR_SOCKOPT_TYPE, &v, 4) == 4 &&
 		      v == SOCK_STREAM);
@@ -180,7 +187,7 @@ static void test_tcp4(void)
 		check("fdinfo: sockname is the bound address",
 		      fdinfo_item(s, PR_SOCKETNAME, &n, sizeof(n)) >= 16 &&
 		      n.sin_family == AF_INET && n.sin_port == a.sin_port &&
-		      n.sin_addr == 0x0100007f);
+		      n.sin_addr == LOOPBACK);
 		check("fdinfo: listener has no peername",
 		      fdinfo_item(s, PR_PEERSOCKNAME, &n, sizeof(n)) < 0);
 		check("fdinfo: connected peername is the listener",

@@ -4,7 +4,7 @@
 
 ```
 include/abiemu/abiemu.h   interface between the core and the personalities
-include/abiemu/arch.h     per-architecture register access (x86-64, arm64)
+include/abiemu/arch.h     per-architecture register access (x86-64, arm64, AArch32)
 include/abiemu/bsd.h      helpers shared by the BSD personalities
 core/                     abiemu.ko
   main.c                  personality registry, per-task state, tracepoints
@@ -666,10 +666,348 @@ Plan 9 on arm64 (`plan9/` under `ABI_ARCH_ARM64`), from 9front's
   `regs[0..4]` (`p9_ksys_args()`); the `errstr` kprobe reads its
   arguments with `regs_get_kernel_argument()`.
 
+32-bit arm programs on arm64 run as AArch32 (compat) tasks, as 386
+programs do on x86-64:
+
+* `abi_user32()` is `compat_user_mode()`. The task's stack pointer is
+  `regs[13]`, its link register `regs[14]`; a call instruction is 2
+  bytes in Thumb state, 4 otherwise (`abi_sc_insn_len()`).
+* `abi_native()` turns an arm64 call number into the arm EABI one of
+  the same name (`core/nrarm.h`, made by `scripts/gen-nr32.py` from the
+  arm64 headers' `unistd_compat_32.h`): `syscallno` and `r7` get the
+  number, `r0`-`r5` the arguments. The old calls arm64 lacks have their
+  arm numbers; the calls with a 64-bit argument (`pread64`, `pwrite64`,
+  `truncate`, `ftruncate`, `fallocate`, `fadvise64`) are rewritten into
+  arm's even register pairs. `ABI_NR_COMPAT + n` names arm call `n`.
+* Their trampoline page is at `ABI_TRAMP_ADDR32` (under 2 GB), with
+  A32 `svc #0` at +32, +40 and +48 (`abi_tramp_base()`). The
+  `sigaction` given to Linux has the i386 layout, which compat arm
+  shares; the signal number of a handler is in `r0`.
+
+Plan 9 arm (`5c`/`5l`), from 9front's `sys/src/9/omap`: the a.out is
+`E_MAGIC` (0x647) with a 32-byte header, text at 0x1020, data on the
+next page, as 386. The loader sets `TIF_32BIT` before
+`setup_new_exec()` and starts the task in `PSR_AA32_MODE_USR` with the
+stack in `regs[13]` and the Tos in `R0`. Calls are `SWI 0` with the
+number in `R0` and the arguments in 4-byte slots from `4(SP)`, decoded
+as 386 ones (arm's `va_arg` packs a `vlong` the same way). A note
+gives the handler `R0` = the 17-word `Ureg` (`r0`-`r12`, `sp`, `link`,
+`type`, `psr`, `pc`), built from the compat signal frame; `noted`
+copies it back with only NZCVQ taken from `psr`.
+
+The armv7 BSDs (FreeBSD `armv7`, NetBSD `earmv7hf`, OpenBSD `armv7`) go through the
+same paths as their i386 programs (`abi_user32()`), with the layout
+helpers knowing arm:
+
+* Calls: NetBSD puts the number in the `svc` immediate (`0xa000nn`;
+  Thumb code passes it in `r0` and the real `r0` in `r12`), OpenBSD in
+  `r12`, FreeBSD in `r7` (`a32_conv` in the ops). Arguments are `r0`-
+  `r3`, then the user stack; a 64-bit argument starts on an even word
+  (EABI; NetBSD's table has the pads explicitly). Errors set the carry
+  flag; a second result goes in `r1`. The TLS base is `TPIDRURO`, which
+  Linux loads from `tp_value` for a compat task, set by `CLONE_SETTLS`
+  for a new thread (FreeBSD sets it with `sysarch(ARM_SET_TP, tp)`, the
+  pointer itself as the argument).
+* Layout: EABI aligns 64-bit members to 8 bytes, unlike i386, and all
+  three BSDs have a 64-bit `time_t` there. So `stat`, `timespec`,
+  `timeval` and `dirent` have the 64-bit programs' layout (a 32-bit
+  `long` and its padding read the same, masked when read), while
+  structures with longs or pointers (`statvfs`, `kevent`, `rusage`,
+  `cmsghdr` alignment: 8 for NetBSD and OpenBSD, 4 for FreeBSD) get
+  their own arm form. `abi_bsd_i386()` names the i386-only cases.
+  FreeBSD i386's 32-bit `time_t` let its `gettimeofday`, `getrusage`,
+  `[gs]etitimer` and `select` pass straight to Linux; on arm they take
+  the converting handlers the other BSDs use.
+* Signals: the handler gets the BSD's own arm frame
+  (`abi_bsd_sigarm_get()` reads the registers, mask and siginfo from
+  Linux's compat frame, `abi_bsd_sigarm_put()` writes them back with
+  only NZCVQ and the Thumb bit taken from the program). NetBSD:
+  `struct sigframe_siginfo` with the `ucontext` (registers at 40, TLS
+  base at 384), `r0`-`r2` and `r5` set; OpenBSD: `struct sigframe` with
+  its `sigcontext`. Both siginfo unions start at 16 (they hold 64-bit
+  members). FreeBSD: `struct sigframe { siginfo; ucontext; vfp }`, all
+  4-byte members, the registers at the start of the mcontext. The
+  handler returns into the A32 trampoline.
+* Exec: FreeBSD's arm `_start` gets `r0` the stack and `lr` the entry,
+  as its `exec_setregs`; every BSD reads the aux vector at the 32-bit
+  `sp` (`abi_regs_sp()`).
+* Threads: FreeBSD's `thr_new` starts the thread with its argument in
+  `r0` and `sp` the 8-aligned stack top, and its robust mutex lists
+  hold 4-byte pointers; NetBSD's `_lwp_create` reads the arm
+  `ucontext`; `getcontext` (both) writes the 32-bit one (writing the 64-bit one would run
+  over the caller's frame). The core puts back only `r0`-`r12` after a
+  call: `r13`/`r14` are an AArch32 task's `sp` and `lr`, which a new
+  thread's `clone` has just set.
+
 `scripts/cross-build.sh` builds the modules in a copy of the tree for
 another architecture, and `tests/run-qemu.sh` with `ARCH=arm64` boots
 `qemu-system-aarch64 -M virt -cpu max` with an arm64 distribution kernel
 (`make -C tests run-arm64`).
+
+## mips64
+
+The mips port (`ABI_ARCH_MIPS`, 64-bit kernels) differs from x86 and
+arm64 in how a call reaches the tracepoint and how a skipped one ends:
+
+* Every system call, whatever the task's ABI, enters through the o32
+  handler, which passes numbers outside its range on to n32 and then
+  n64. A foreign number thus ends up in the n64 path, whose
+  `syscall_trace_enter()` runs the tracepoint before its range check.
+  The number is in `v0` and in `thread_info->syscall`; the latter
+  decides whether the call runs (`-1` skips it). A native call sets
+  both and `a0`-`a5`, which the n64 entry reloads from the frame.
+* A skipped call is given `-ENOSYS` by `syscall_trace_enter()` after the
+  tracepoint. The core keeps `v0`, `v1` and `a3` as the personality left
+  them (`sv_res`) and puts them back at `sys_exit`, which the skipped
+  call still passes.
+* The entry code saves only part of the registers: `at` (`$1`),
+  `t0`-`t3` (`$12`-`$15`), `a6`/`a7` and `t8` are not in the frame, and a traced call's exit
+  reloads them from there. Linux programs treat the temporaries as
+  clobbered by a system call; the BSD kernels preserve them, and
+  NetBSD's N32 stubs keep the caller's `gp` in `t3` across the
+  `syscall` instruction. So `core/mips.c` puts a few instructions in
+  front of `handle_sys` in the exception handler table that store
+  those eight registers in the frame first. The table and `kernelsp[]`
+  are not exported: their addresses are read from the general
+  exception vector at `ebase + 0x180` and from `handle_sys`' own first
+  instructions, which the stub repeats to find the kernel stack. The
+  stub runs with `EXL` set, so it is in `kmalloc()`ed (unmapped)
+  memory. If the kernel's code is not as expected, the core says so
+  and goes on without it. (OpenBSD's `__tfork_thread` keeps the
+  thread's argument in `t1`; the child gets it from `a3`, where it
+  still is at the call.)
+* Linux mips has 128 signals: `sigset_t` is 16 bytes, and
+  `rt_sigprocmask` and friends refuse 8 (`ABI_SIGSET_SIZE`,
+  `abi_gap_sigset()`); `SIG_BLOCK` is 1, not 0 (`ABI_SIG_HOW()`); the
+  signal numbers differ (`SIGBUS` 10, `SIGUSR1` 16, ...), and there is
+  a `SIGEMT` (`ABI_SIGEMT`). `rt_sigaction` takes no restorer: handlers
+  return through the vdso, so the trampoline's return entry is reached
+  only from the foreign frame (the foreign handler returns into it).
+* `clone` takes its TLS argument before the child tid, as on arm64;
+  n64 has no `vfork` (`core/legacy.c` makes a `clone`) and calls
+  `select` `_newselect`.
+* OpenBSD (n64): the number in `v0` (0 and 198 take it from `a0`), the
+  arguments in `a0`-`a7`, the result in `v0` (and `v1`) with `a3` set
+  for an error. At exec `t9` is the entry, which PIC code needs. Its
+  signal frame is `{ signum; sip; scp; handler; sigcontext; siginfo }`
+  with the handler entered with `a0`-`a3` and `t9` set and `ra` at the
+  trampoline; the FP state stays in the Linux frame (`sc_fpused` 0).
+  TLS goes to UserLocal through Linux's `set_thread_area`, which
+  `rdhwr $29` reads.
+* 32-bit tasks (n32 so far; `TIF_32BIT_ADDR`) are run like the
+  others, but their native calls cannot be made from the n64 path. So
+  the foreign call is skipped, and at its `sys_exit` the core sets
+  `v0` to the n32 number (`core/nrmips.h`, made from Linux's tables by
+  `scripts/gen-nrmips.py`) and `a0`-`a5` to the arguments, moves `epc`
+  back to the `syscall` instruction and blocks all signals; the task
+  then makes the native call itself. At that call's `sys_enter` the
+  signal mask is put back (it is recognised by its number and `epc`),
+  and at its `sys_exit` the call completes as usual: registers
+  restored, a restart or a `post` handled. n32 takes a 64-bit argument
+  in one register and has no `_llseek`.
+* NetBSD N32: the number in `v0` (0 and 198 take it from `a0`), eight
+  register arguments and then 64-bit stack slots; a 64-bit argument in
+  one register, results sign-extended unless 64 bits wide, `a3` the
+  error flag. At exec `a0` is `sp`, `a3` the `ps_strings` and `t9` the
+  entry. Its signal frame is `{ siginfo; ucontext }` (the `ucontext`
+  664 bytes, the registers as 37 64-bit words at 40 and the TLS base
+  at 600), entered with `a0`-`a2` and `t9` set and `ra` at the
+  trampoline. `_lwp_create` starts the thread at `epc` with `t9` and
+  `ra` from the `ucontext`. TLS is UserLocal, but this libc is built
+  for pre-R2 CPUs and asks `_lwp_getprivate` each time. `rasctl` is
+  refused, so `libpthread` uses its ll/sc locks.
+* o32 tasks are re-issued the same way, with three differences. Their
+  arguments 5-8 are on the user stack, where the o32 entry reads them
+  before the tracepoint; a traced call reloads them from the frame's
+  `t0`-`t3` slots afterwards, so the core puts the arguments there at
+  the re-issued call's `sys_enter`. A 64-bit argument takes an even
+  register pair (low word first on little-endian, high word first on
+  big-endian: `abi_o32_pair()`), so the calls with one (`pread64`,
+  `pwrite64`, `truncate64`, `ftruncate64`, `fallocate` and the i386
+  forms the personalities use) are rearranged (`abi_o32_wide()`). And
+  `_llseek` exists. The entry stub also saves `$1` (`at`), which
+  Plan 9 uses for the number and result.
+* Plan 9 spim (`plan9/`): the a.out has magic `P_MAGIC`, text at
+  0x4000 and data rounded to 16 KB; the number is in `R1`, the libc
+  stub moves `sp` up by 4 around `syscall` so the arguments start at
+  `sp`, and the result goes in `R1`. The word below that `sp` is the
+  caller's saved return address, so the stack gap starts 16 bytes
+  lower (`ABI_REDZONE`). The task is made o32 as the ELF loader does
+  (`TIF_32BIT_REGS`, `TIF_32BIT_ADDR`, `TIF_32BIT_FPREGS` and
+  `thread.abi = &mips_abi_32`, which is found through kallsyms). A
+  note's `Ureg` is the mips one (`status`, `pc`, `sp`, `cause`, ...,
+  `r31` down to `r1`); the handler gets it in `R1`, as `noted` does.
+  `/proc/N/fpregs` is spim's `FPsave` (32 words and the status) made
+  from Linux's FR=0 regset. There are no system call wrappers on
+  mips, so the module calls `sys_*` directly (`p9_ksys_call()`).
+* Big-endian (`CPU_BIG_ENDIAN`; OpenBSD octeon, NetBSD mips64eb, Plan 9
+  `vc`/`vl`). Plan 9's big-endian mips a.out has magic `V_MAGIC`; its
+  stubs do not move `sp`, so the arguments are at `sp + 4` as on the
+  other ports; its vlongs, as stored, have the high word first.
+  OpenBSD's `AuxInfo` is `{ int au_id; long au_v; }`, so on a 64-bit
+  big-endian machine the id read from Linux's 64-bit `a_type` would be
+  its upper half: the auxv types are shifted up by 32 at exec
+  (`openbsd_auxv_be()`). An N32 (or 32-bit arm) BSD timespec is
+  `{ int64 tv_sec; long tv_nsec; }`, 16 bytes with `tv_nsec` at 8; on
+  big-endian that is the upper half of `__kernel_timespec`'s field, so
+  timespecs to and from 32-bit tasks go through `abi_bsd_kts()` and
+  `abi_bsd_kts_nsec()`. The timeval layout already used `s32` fields.
+  `hw.byteorder` and `machine_arch` follow the byte order.
+
+## sparc64
+
+The sparc64 port (`ABI_ARCH_SPARC`) has the most unusual entry path:
+
+* Linux takes system calls only on `ta 0x6d` (64-bit) and `ta 0x10`
+  (32-bit); the BSDs use `ta 0`, Solaris `ta 8`. Those reach
+  `bad_trap()`, which raises `DIE_TRAP`. A die notifier
+  (`core/sparc.c`) checks that the task is foreign and points `tpc` at
+  the trampoline page (+64: `ta 0x6d`, +96: `ta 0x10`), leaving `tnpc`
+  at the instruction after the foreign trap. The trampoline's trap is
+  then an ordinary Linux call, which the tracepoints see, and it
+  returns to `tnpc`.
+* `ret_sys_call` decides on tracing from the `TI_FLAGS` it read at the
+  call's entry, and loads `TNPC` before `syscall_trace_leave()`. So
+  interception is eager on sparc64 (the execve that turned the
+  tracepoints on would otherwise return unseen), and a pc set at
+  `sys_exit` is applied by task work on the way out
+  (`abi_sparc_resume_at()`; `task_work_add` is found through kallsyms).
+* Linux returns an error as a positive errno in `%o0` with the carry
+  set, and the exit tracepoint is passed that `%o0`; the core reads
+  the result back with `abi_regs_ret()`. The BSD stubs continue at
+  `%g2` (OpenBSD) or `%g5` (NetBSD) on success and fall through to
+  their error code on failure; `sv_gret` holds that address.
+* `ret_from_fork` takes a child whose `%o0` is 0 for a kernel thread
+  and calls `%g1`. A child that should see 0 gets 1 with a marker in
+  `%g1`, and its 0 at its first `sys_exit`.
+* Linux's `SIG_BLOCK`/`SIG_UNBLOCK`/`SIG_SETMASK` are 1, 2 and 4 on
+  sparc; `ABI_SIG_HOW()` maps the BSD 1, 2 and 3. `clone()` takes the
+  TLS before the child tid (`abi_native()` swaps them), and `CLONE_SETTLS`
+  sets `%g7`, which the core never restores over.
+* Signals: the Linux frame (`struct rt_signal_frame`: a 192-byte stack
+  frame, siginfo, `pt_regs`, the FPU and register window save pointers,
+  the altstack and the mask) is the one returned into, through Linux's
+  own `rt_sigreturn`, which flushes the register windows. NetBSD's
+  `sigframe_siginfo { siginfo; ucontext }` and OpenBSD's `sigframe {
+  signo; code; sip; sigcontext; siginfo }` go below it, 176 bytes
+  above the handler's `%sp + 2047`; the handler returns (`%o7 + 8`)
+  into the trampoline. NetBSD's `setcontext()` is also its `longjmp()`:
+  for a context that is not a signal's, a Linux frame is made below
+  the stack from the current registers and the context, and returned
+  into the same way.
+* Stacks are biased: `%sp + 2047` is the frame, with the 16-word
+  register window save area and six argument words (176 bytes) above.
+  At exec `argc` is 128 bytes above it (`abi_exec_sp()`). NetBSD's
+  `_lwp_create` context already holds a biased `%o6`; OpenBSD's
+  `__tfork` gets the stack's top, from which its `cpu_fork()` takes
+  `2047 + 176`, as is done here before Linux's `clone()`.
+* NetBSD's 64-bit `AuxInfo` has a 32-bit type, as OpenBSD's does
+  (`netbsd_auxv_be()`). Its `ld.elf_so` writes PLT branches to targets
+  more than 4 GB away with a sequence that gets the displacement wrong
+  above 4 GB, so at exec the not yet run `ld.elf_so` is moved below
+  4 GB (read-only segments remapped from the file, writable ones
+  copied, a fresh bss; `AT_BASE` and the pc adjusted), and executable
+  library maps without an address go to `0x10000000`-4 GB
+  (`netbsd_low_area()`).
+* The BSDs round an unaligned `mprotect` address down; Linux refuses
+  it, so `bsd_sys_mprotect()` rounds it. OpenBSD's `ld.so` makes the
+  PLT read-only and executable once bound, which takes whole 8 KB
+  pages: OpenBSD's own linker gives the PLT a segment of its own, so
+  the test programs, linked by GNU ld, align their bss.
+
+### illumos on sparc64
+
+The `illumos` module also builds for sparc64 (`illumos/sparc.c`), for
+64-bit (sparcv9) and 32-bit (V8+) programs:
+
+* A call is `ta 0x40` (`ta 8` for 32-bit programs), with the number
+  in `%g1` and the results in `%o0` and `%o1`, the carry set on an
+  error, so the personality sets `sc_trap`/`sc_trap32` and the core
+  relays it as it does the BSDs' `ta 0`. The fast traps for the clocks
+  (`ta 0x24` `gethrtime`, `0x25`, `0x27` `gethrestime`, `0x29`) are
+  emulated in the die notifier itself, through the personality's
+  `sparc_trap` hook, and the task resumes after the trap.
+* illumos' `auxv_t` is `{ int a_type; long a_val; }`: the type is the
+  first 4 bytes of the slot, which `ld.so.1` reads with a 32-bit load,
+  so on big-endian sparc each type is shifted into the upper half.
+  Without it `ld.so.1` sees an empty vector and has no base.
+* `%g7` is libc's `curthread`. As on amd64 (`%fs`), libc reads through
+  it before setting it, so at exec it points at a zeroed page, which
+  also holds `sun4u` for `AT_SUN_PLATFORM`.
+* `mmapobj()` takes `EM_SPARCV9` objects, and `EM_SPARC32PLUS`/`EM_SPARC`
+  ones for 32-bit programs.
+* Signals: the illumos `ucontext_t` is the one NetBSD/sparc64 inherited
+  (the mcontext at 64, 736 bytes), so it is made and returned into as
+  NetBSD's is: libc's `sigacthandler` leaves through `setcontext()`,
+  which becomes Linux's `rt_sigreturn` into the signal's frame; a
+  context of the program's own gets a Linux frame made below the
+  stack. `%g7` is never taken from a context.
+* `lwp_create()`: libc's `setup_context()` gives the pc, `%o0`, a
+  biased `%o6`, `_lwp_start` in `%o7` and the thread in `%g7`, which
+  is the clone's TLS. Door servers find their `door_results` at
+  `%sp + 2047 + 176`.
+* 32-bit programs (the shell and most commands of a Tribblix root are
+  V8+) run as Linux compat tasks, which the core takes for a
+  personality with a 32-bit table (`ABI_EM32` is `EM_SPARC32PLUS`, and
+  `EM_SPARC` too). The i386 table serves them, with Linux's 32-bit
+  sparc calls (the same numbers as the 64-bit ones) and two
+  differences: a 64-bit value in two arguments or results comes high
+  word first (`il32_arg64()`, `il32_ret64()`), and 64-bit members of
+  structures are 8-byte aligned (`IL_PACK32` packs them on x86 only:
+  `stat64`, `statvfs64`, and on amd64 `door_desc_t`/`door_info_t`).
+  `ld.so.1` runs a V8+ object only if `AT_FLAGS` says the processor
+  can (`EF_SPARC_32PLUS | EF_SPARC_SUN_US1 | EF_SPARC_SUN_US3`), and
+  the `AT_SUN_HWCAP` bits are illumos' own. `ucontext32_t` (448 bytes,
+  19 registers at 40 with the condition codes in `%psr`) is converted
+  to and from the 64-bit form for `getcontext()`; signal frames are
+  built from Linux's `rt_signal_frame32` and returned into through
+  it, as for 64-bit programs, with a 96-byte save area for the
+  handler; door results are at `%sp + 96`.
+* `uname()` and `systeminfo()` say `sun4u`, `sparc` and `sparcv9`, or
+  the module's `machine=`. `ld.so.1` picks libc's machine-specific
+  routines by that name, and the `sun4u` `memcpy` uses VIS `alignaddr`
+  and `faligndata`, which keep the alignment in `%gsr`. Guests of
+  QEMU's sparc64 (as of the version used here) lose `%gsr` now and then,
+  native Linux programs too, so the tests load the module with
+  `machine=sun4`, a name with no such routines, and libc uses its
+  generic ones.
+* `/proc` has the SPARC register sets: 38 general registers (`%g`,
+  `%o`, `%l`, `%i`, then `%ccr` or `%psr`, `%pc`, `%npc`, `%y`, `%asi`,
+  `%fprs`), 32 bits wide for a V8+ process, and the V9 and V8 FP sets
+  from Linux's `NT_PRFPREG`. A stop in a system call shows the `%pc`
+  and `%npc` after the `ta` instruction, not the relay where the
+  module catches it; registers a debugger sets at a stop are applied
+  by task work, since Linux reads `%tnpc` for the return before the
+  `sys_exit` tracepoint.
+* Linux has no single step on sparc64, so `PRSTEP` plants `ta 1` (the
+  breakpoint) on the instruction at `%npc` (and, for an annulled
+  branch, at both of its targets) and takes it out at the next stop.
+  Faults show `%tpc`, the trapping instruction, as their address.
+* Not yet: watchpoints (`illumos/nowatch.c`), which on amd64 use the
+  debug registers.
+* SPARC libc's mutex lock word differs from x86's: the lock byte is
+  set to `0xff` by `ldstub` and the waiters flag is the last byte, so
+  `lwp_mutex_*` use per-architecture masks; `mutex_type` is 16 bits.
+* 64-bit sparc Linux has no `pause()`; it is `ppoll()` of nothing.
+  sparc64 maps a 64-bit process's libraries above 2^63, so `pread()`
+  of `/proc/N/as` at such an offset (a negative `off_t`) is passed to
+  `/proc` directly.
+
+Plan 9 sparc programs (`kc`/`kl`) are not supported, as they cannot
+work under Linux's window handling. kencc's sparc code is flat: it never
+uses `save`/`restore`, keeps its stack in `R1` and uses `R14` (`%o6`)
+as `REGTMP`, the linker's scratch register for addresses and large
+constants (also in libc's `muldivrt.s`). On every trap or interrupt
+from user mode, Linux's `etrap` turns the user's register window into
+an "other" window, and once the kernel is a few calls deep it spills
+that window to the user's `%sp`, i.e. 64 bytes of `R16`-`R31` at
+whatever `R14` holds (`SPILL_2_GENERIC` in `asm/ttable.h`). That
+happens before the module can do anything, on timer interrupts too:
+it would overwrite the program's data at random, or kill it when `R14`
+is unmapped or misaligned. Plan 9's own sparc kernel saved all 32
+registers in its `Ureg` instead. Making it work would take either a
+kencc changed to leave `R14` alone (pointed by the module at a save
+area of each process's own), or a change to Linux's spill handlers.
 
 ## OpenBSD's dynamic linker
 

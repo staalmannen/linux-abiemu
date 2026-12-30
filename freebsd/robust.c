@@ -47,8 +47,23 @@ struct rb_thread {
 	struct mm_struct	*mm;		/* mm_users reference */
 	pid_t			tid;		/* as the thread sees it */
 	unsigned long		list, plist, inact;
+	bool			is32;		/* 4-byte pointers */
 	struct work_struct	work;
 };
+
+/* a pointer in the thread's memory: 4 bytes for a 32-bit program */
+static int rb_get_ptr(const struct rb_thread *t, unsigned long addr,
+		      unsigned long *v)
+{
+	u32 v32;
+
+	if (!t->is32)
+		return get_user(*v, (unsigned long __user *)addr);
+	if (get_user(v32, (u32 __user *)addr))
+		return -EFAULT;
+	*v = v32;
+	return 0;
+}
 
 static DEFINE_XARRAY(rb_threads);	/* global tid -> struct rb_thread */
 static struct workqueue_struct *rb_wq;
@@ -79,7 +94,7 @@ static int rb_handle(struct rb_thread *t, unsigned long rbp,
 
 	if (get_user(owner, m) || get_user(flags, m + UM_FLAGS / 4))
 		return -EFAULT;
-	if (next && get_user(*next, (unsigned long __user *)(rbp + UM_RB_LNK)))
+	if (next && rb_get_ptr(t, rbp + UM_RB_LNK, next))
 		return -EFAULT;
 	if (!(flags & UMUTEX_ROBUST))
 		return -EINVAL;
@@ -103,7 +118,7 @@ static void rb_walk(struct rb_thread *t, unsigned long head,
 	unsigned long rbp;
 	int i, err;
 
-	if (!head || get_user(rbp, (unsigned long __user *)head))
+	if (!head || rb_get_ptr(t, head, &rbp))
 		return;
 	for (i = 0, err = 0; !err && rbp && i < UMTX_MAX_RB; i++) {
 		bool in = rbp == *inact;
@@ -120,7 +135,7 @@ static void rb_work(struct work_struct *w)
 	unsigned long inact = 0;
 
 	kthread_use_mm(t->mm);
-	if (t->inact && get_user(inact, (unsigned long __user *)t->inact))
+	if (t->inact && rb_get_ptr(t, t->inact, &inact))
 		inact = 0;
 	rb_walk(t, t->list, &inact);
 	rb_walk(t, t->plist, &inact);
@@ -183,13 +198,26 @@ static void rb_tp_fork(void *data, struct task_struct *parent,
 /* UMTX_OP_ROBUST_LISTS: val is the size, uaddr1 the parameters */
 long freebsd_umtx_robust_lists(unsigned long size, unsigned long uaddr)
 {
+	bool is32 = abi_user32(current_pt_regs());
 	unsigned long p[3] = { };
 	struct rb_thread *t, *old;
 
-	if (size > sizeof(p))
-		return -EINVAL;
-	if (copy_from_user(p, (void __user *)uaddr, size))
-		return -EFAULT;
+	if (is32) {	/* three 4-byte uintptr_t */
+		u32 p32[3] = { };
+		int i;
+
+		if (size > sizeof(p32))
+			return -EINVAL;
+		if (copy_from_user(p32, (void __user *)uaddr, size))
+			return -EFAULT;
+		for (i = 0; i < 3; i++)
+			p[i] = p32[i];
+	} else {
+		if (size > sizeof(p))
+			return -EINVAL;
+		if (copy_from_user(p, (void __user *)uaddr, size))
+			return -EFAULT;
+	}
 	if (!rb_wq || !tp_exit)
 		return 0;	/* no cleanup possible: as before */
 	if (!p[0] && !p[1] && !p[2]) {
@@ -209,6 +237,7 @@ long freebsd_umtx_robust_lists(unsigned long size, unsigned long uaddr)
 	t->list = p[0];
 	t->plist = p[1];
 	t->inact = p[2];
+	t->is32 = is32;
 	old = xa_store(&rb_threads, task_pid_nr(current), t, GFP_KERNEL);
 	if (xa_is_err(old)) {
 		mmput(t->mm);

@@ -61,8 +61,119 @@ static void abi_save_regs(struct abi_ctx *ctx, struct pt_regs *regs)
 
 static void abi_restore_regs(struct abi_ctx *ctx, struct pt_regs *regs)
 {
-	memcpy(regs->regs, ctx->sv_x, sizeof(ctx->sv_x));
+	/*
+	 * An AArch32 task's x13/x14 are its sp and lr: real state, which
+	 * a new thread's sp (from clone) or sigreturn has just set.
+	 */
+	memcpy(regs->regs, ctx->sv_x,
+	       abi_user32(regs) ? 13 * sizeof(u64) : sizeof(ctx->sv_x));
 }
+
+#ifdef CONFIG_COMPAT
+#include <asm/unistd_compat_32.h>
+
+/* arm64 Linux call numbers -> arm EABI ones + 1 (0: none), see nrarm.h */
+static const short abi_nr32_tab[] = {
+#define NR32(n)		[__NR_##n] = __NR_compat32_##n + 1,
+#define NR32_AS(n, m)	[__NR_##n] = __NR_compat32_##m + 1,
+#include "nrarm.h"
+#undef NR32
+#undef NR32_AS
+};
+
+/* the calls arm64 has only in their newer form, which arm EABI has */
+static const short abi_nr32_legacy[] = {
+	[__NR_chmod - ABI_NR_LEGACY]	= __NR_compat32_chmod,
+	[__NR_chown - ABI_NR_LEGACY]	= __NR_compat32_chown32,
+	[__NR_lchown - ABI_NR_LEGACY]	= __NR_compat32_lchown32,
+	[__NR_dup2 - ABI_NR_LEGACY]	= __NR_compat32_dup2,
+	[__NR_fork - ABI_NR_LEGACY]	= __NR_compat32_fork,
+	[__NR_vfork - ABI_NR_LEGACY]	= __NR_compat32_vfork,
+	[__NR_getpgrp - ABI_NR_LEGACY]	= __NR_compat32_getpgrp,
+	[__NR_link - ABI_NR_LEGACY]	= __NR_compat32_link,
+	[__NR_mkdir - ABI_NR_LEGACY]	= __NR_compat32_mkdir,
+	[__NR_poll - ABI_NR_LEGACY]	= __NR_compat32_poll,
+	[__NR_readlink - ABI_NR_LEGACY]	= __NR_compat32_readlink,
+	[__NR_rename - ABI_NR_LEGACY]	= __NR_compat32_rename,
+	[__NR_rmdir - ABI_NR_LEGACY]	= __NR_compat32_rmdir,
+	[__NR_select - ABI_NR_LEGACY]	= __NR_compat32__newselect,
+	[__NR_symlink - ABI_NR_LEGACY]	= __NR_compat32_symlink,
+	[__NR_unlink - ABI_NR_LEGACY]	= __NR_compat32_unlink,
+	[__NR_utimes - ABI_NR_LEGACY]	= __NR_compat32_utimes,
+};
+
+/* the arm EABI number of arm64 call @nr, or -1 */
+int abi_nr32(int nr)
+{
+	if (nr >= ABI_NR_LEGACY)
+		return nr - ABI_NR_LEGACY < ARRAY_SIZE(abi_nr32_legacy) ?
+		       abi_nr32_legacy[nr - ABI_NR_LEGACY] : -1;
+	return nr >= 0 && nr < ARRAY_SIZE(abi_nr32_tab) ?
+	       abi_nr32_tab[nr] - 1 : -1;
+}
+EXPORT_SYMBOL_GPL(abi_nr32);
+
+/*
+ * The calls with a 64-bit argument, which arm EABI takes in an even
+ * register pair (low word first): rewrite them for a 32-bit task.
+ * Returns the arm number, or -1 if @nr is not one of them.
+ */
+static int abi_native32_wide(int nr, unsigned long *a)
+{
+	switch (nr) {
+	case __NR_pread64:		/* (fd, buf, count, pad, pos) */
+	case __NR_pwrite64:
+		a[5] = a[3] >> 32;
+		a[4] = (u32)a[3];
+		return nr == __NR_pread64 ? __NR_compat32_pread64 :
+					    __NR_compat32_pwrite64;
+	case __NR_truncate:		/* (path/fd, pad, length) */
+	case __NR_ftruncate:
+		a[3] = a[1] >> 32;
+		a[2] = (u32)a[1];
+		return nr == __NR_truncate ? __NR_compat32_truncate64 :
+					     __NR_compat32_ftruncate64;
+	case __NR_fallocate:		/* (fd, mode, offset, len) */
+		a[5] = a[3] >> 32;
+		a[4] = (u32)a[3];
+		a[3] = a[2] >> 32;
+		a[2] = (u32)a[2];
+		return __NR_compat32_fallocate;
+	case __NR_fadvise64:		/* arm_fadvise64_64(fd, advice, off, len) */
+		swap(a[1], a[3]);	/* (fd, advice, len, off) */
+		a[5] = a[2] >> 32;
+		a[4] = (u32)a[2];
+		a[2] = (u32)a[3];
+		a[3] = a[3] >> 32;
+		return __NR_compat32_arm_fadvise64_64;
+	}
+	return -1;
+}
+
+/* a call of an AArch32 task: the arm EABI call of that name */
+static long abi_native32(struct abi_ctx *ctx, int nr, unsigned long *a)
+{
+	struct pt_regs *regs = ctx->regs;
+	int n32 = nr >= ABI_NR_COMPAT && nr < ABI_NR_LEGACY ?
+		  nr - ABI_NR_COMPAT : abi_native32_wide(nr, a);
+	int i;
+
+	if (n32 < 0)
+		n32 = abi_nr32(nr);
+	if (n32 < 0)
+		return -ENOSYS;
+	/* (flags, sp, ptid, ctid, tls) as on x86-64; arm's has tls first */
+	if (nr == __NR_clone)
+		swap(a[3], a[4]);
+	regs->syscallno = n32;
+	regs->regs[7] = n32;
+	regs->orig_x0 = (u32)a[0];
+	for (i = 0; i < 6; i++)
+		regs->regs[i] = (u32)a[i];
+	ctx->state = ABI_ST_NATIVE;
+	return 0;
+}
+#endif
 
 long abi_native(struct abi_ctx *ctx, int nr, unsigned long a0,
 		unsigned long a1, unsigned long a2, unsigned long a3,
@@ -71,6 +182,11 @@ long abi_native(struct abi_ctx *ctx, int nr, unsigned long a0,
 	struct pt_regs *regs = ctx->regs;
 	unsigned long a[6] = { a0, a1, a2, a3, a4, a5 };
 	int i;
+
+#ifdef CONFIG_COMPAT
+	if (abi_user32(regs))
+		return abi_native32(ctx, nr, a);
+#endif
 
 	/* the calls arm64 has only in their newer form */
 	if (nr >= ABI_NR_LEGACY) {
@@ -86,6 +202,257 @@ long abi_native(struct abi_ctx *ctx, int nr, unsigned long a0,
 	regs->orig_x0 = a[0];
 	for (i = 0; i < 6; i++)
 		regs->regs[i] = a[i];
+	ctx->state = ABI_ST_NATIVE;
+	return 0;
+}
+EXPORT_SYMBOL_GPL(abi_native);
+#elif defined(ABI_ARCH_MIPS)
+static void abi_save_regs(struct abi_ctx *ctx, struct pt_regs *regs)
+{
+	ctx->sv_nr = regs->regs[2];
+	memcpy(ctx->sv_x, regs->regs, sizeof(ctx->sv_x));
+}
+
+/*
+ * Everything but sp, which clone() has set in a new thread, and k0/k1
+ * (the kernel's; $26 holds a3 for the kernel's restart logic).
+ */
+static void abi_restore_regs(struct abi_ctx *ctx, struct pt_regs *regs)
+{
+	int i;
+
+	for (i = 1; i < 32; i++)
+		if (i != 29 && i != 26 && i != 27)
+			regs->regs[i] = ctx->sv_x[i];
+}
+
+/* n64 call index -> n32 and o32 index + 1 (0: none), see nrmips.h */
+static const struct { short n32, o32; } abi_nrmips_tab[] = {
+#define NRM(a, b, c)	[a] = { (b) + 1, (c) + 1 },
+#include "nrmips.h"
+#undef NRM
+};
+
+/* the n32 or o32 number (for this task) of n64 call @nr, or -1 */
+int abi_nr32(int nr)
+{
+	bool o32 = abi_mips_o32();
+	unsigned int i = nr - __NR_64_Linux;
+	int n;
+
+	if (nr >= ABI_NR_COMPAT && nr < ABI_NR_LEGACY) {
+		/* the calls added since 5.1 have one number everywhere */
+		n = nr - ABI_NR_COMPAT;
+		if (n < 403)
+			return -1;
+		return (o32 ? __NR_O32_Linux : __NR_N32_Linux) + n;
+	}
+	if (i >= ARRAY_SIZE(abi_nrmips_tab))
+		return -1;
+	n = o32 ? abi_nrmips_tab[i].o32 : abi_nrmips_tab[i].n32;
+	return n ? (o32 ? __NR_O32_Linux : __NR_N32_Linux) + n - 1 : -1;
+}
+EXPORT_SYMBOL_GPL(abi_nr32);
+
+/* i386 _llseek on n32 (which has none): lseek, the result to memory */
+static long abi_llseek32_post(struct abi_ctx *ctx, long ret)
+{
+	if (ret < 0)
+		return ret;
+	if (put_user((s64)ret, (s64 __user *)ctx->lpriv))
+		return -EFAULT;
+	return 0;
+}
+
+/*
+ * The calls with a 64-bit argument, which o32 takes in an even register
+ * pair (low word first), the fifth and sixth words on the stack: rewrite
+ * them.  Returns the o32 number, or -1 if @nr is not one of them.
+ */
+/* a 64-bit o32 argument in a[i], a[i + 1]: in memory order (merge_64) */
+static void abi_o32_pair(unsigned long *a, int i, u64 v)
+{
+	a[i + !IS_ENABLED(CONFIG_CPU_BIG_ENDIAN)] = v >> 32;
+	a[i + IS_ENABLED(CONFIG_CPU_BIG_ENDIAN)] = (u32)v;
+}
+
+static int abi_o32_wide(int nr, unsigned long *a)
+{
+	u64 v;
+
+	switch (nr) {
+	case __NR_pread64:		/* (fd, buf, count, pad, pos) */
+	case __NR_pwrite64:
+		abi_o32_pair(a, 4, a[3]);
+		a[3] = 0;
+		return __NR_O32_Linux + (nr == __NR_pread64 ? 200 : 201);
+	case __NR_truncate:		/* (path/fd, pad, length) */
+	case __NR_ftruncate:
+		abi_o32_pair(a, 2, a[1]);
+		a[1] = 0;
+		return __NR_O32_Linux + (nr == __NR_truncate ? 211 : 212);
+	case __NR_fallocate:		/* (fd, mode, offset, len) */
+		v = a[2];
+		abi_o32_pair(a, 4, a[3]);
+		abi_o32_pair(a, 2, v);
+		return __NR_O32_Linux + 320;
+	}
+	return -1;
+}
+
+/*
+ * A native call of a 32-bit task.  The n64 path the foreign call came
+ * by cannot run an n32 or o32 call: it is skipped, and at its sys_exit
+ * the registers are set for the native call and the pc backed up onto
+ * the syscall instruction, which issues it when the task returns to
+ * user space (signals blocked meanwhile, so that no handler runs in
+ * between).  Its sys_enter lets it through; its sys_exit finishes the
+ * foreign call as for any native one.  An o32 call's fifth and sixth
+ * arguments are words on the user stack, which the o32 entry reads
+ * before the tracepoint, into the frame's a4/a5 ($8/$9), and reloads
+ * from there after it: sys_enter puts them there.
+ */
+static long abi_native32(struct abi_ctx *ctx, int nr, unsigned long *a)
+{
+	bool o32 = abi_mips_o32();
+	int n32 = -1, i;
+
+	if (nr >= ABI_NR_COMPAT && nr < ABI_NR_LEGACY) {
+		/* i386 calls of the 32-bit handlers */
+		switch (nr - ABI_NR_COMPAT) {
+		case 140:	/* _llseek(fd, hi, lo, &result, whence) */
+			if (o32) {
+				n32 = __NR_O32_Linux + 140;
+				break;
+			}
+			ctx->lpriv = a[3];
+			ctx->lpost = abi_llseek32_post;
+			a[1] = a[1] << 32 | (u32)a[2];
+			a[2] = a[4];
+			nr = __NR_lseek;
+			break;
+		case 142:	/* _newselect */
+			n32 = o32 ? __NR_O32_Linux + 142 : __NR_N32_Linux + 22;
+			break;
+		case 180:	/* pread64(fd, buf, count, lo, hi) */
+		case 181:
+			if (o32) {	/* (fd, buf, count, pad, pos) */
+				abi_o32_pair(a, 4, (u32)a[3] | a[4] << 32);
+				a[3] = 0;
+				n32 = __NR_O32_Linux + 200 + (nr - ABI_NR_COMPAT - 180);
+				break;
+			}
+			a[3] = (u32)a[3] | a[4] << 32;
+			nr = nr == ABI_NR_COMPAT + 180 ? __NR_pread64 :
+							 __NR_pwrite64;
+			break;
+		}
+	}
+	if (n32 < 0 && o32)
+		n32 = abi_o32_wide(nr, a);
+	if (n32 < 0)
+		n32 = abi_nr32(nr);
+	if (n32 < 0)
+		return -ENOSYS;
+	/* (flags, sp, ptid, ctid, tls) as on x86-64; mips has tls first */
+	if (nr == __NR_clone)
+		swap(a[3], a[4]);
+	ctx->sv_rnr = n32;
+	for (i = 0; i < 6; i++)
+		ctx->sv_ra[i] = a[i];
+	ctx->sv_reissue = ABI_RE_PENDING;
+	abi_regs_skip(ctx->regs);
+	ctx->state = ABI_ST_NATIVE;
+	return 0;
+}
+
+/* the foreign call is skipped: set up the native one, see above */
+static void abi_reissue(struct abi_ctx *ctx, struct pt_regs *regs)
+{
+	sigset_t all;
+	int i;
+
+	regs->regs[2] = ctx->sv_rnr;
+	for (i = 0; i < 6; i++)
+		regs->regs[4 + i] = ctx->sv_ra[i];
+	regs->regs[0] = 0;
+	ctx->sv_rpc = regs->cp0_epc - ABI_SC_INSN_LEN;
+	regs->cp0_epc = ctx->sv_rpc;
+	sigfillset(&all);
+	sigprocmask(SIG_SETMASK, &all, &ctx->sv_rmask);
+	ctx->sv_reissue = ABI_RE_ISSUED;
+}
+
+long abi_native(struct abi_ctx *ctx, int nr, unsigned long a0,
+		unsigned long a1, unsigned long a2, unsigned long a3,
+		unsigned long a4, unsigned long a5)
+{
+	struct pt_regs *regs = ctx->regs;
+	unsigned long a[6] = { a0, a1, a2, a3, a4, a5 };
+	int i;
+
+	if (nr >= ABI_NR_LEGACY) {
+		long ret = abi_native_legacy(ctx, &nr, a);
+
+		if (ret)
+			return ret;
+	}
+	if (abi_user32(regs))
+		return abi_native32(ctx, nr, a);
+	/* (flags, sp, ptid, ctid, tls) as on x86-64; mips has tls first */
+	if (nr == __NR_clone)
+		swap(a[3], a[4]);
+	/* the n64 entry reloads the number and a0-a5 from the frame */
+	regs->regs[2] = nr;
+	current_thread_info()->syscall = nr;
+	for (i = 0; i < 6; i++)
+		regs->regs[4 + i] = a[i];
+	ctx->state = ABI_ST_NATIVE;
+	return 0;
+}
+EXPORT_SYMBOL_GPL(abi_native);
+#elif defined(ABI_ARCH_SPARC)
+static void abi_save_regs(struct abi_ctx *ctx, struct pt_regs *regs)
+{
+	ctx->sv_nr = regs->u_regs[UREG_G1];
+	memcpy(ctx->sv_x, regs->u_regs, sizeof(ctx->sv_x));
+	ctx->sv_tstate = regs->tstate;
+	ctx->sv_gret = 0;
+	/* (the notifier saw the trap, unless the task was new then) */
+	if (abi_regs_pc(regs) != ctx->sv_tnpc) {
+		ctx->sv_tnpc = abi_regs_pc(regs);
+		ctx->sv_tpc = ctx->sv_tnpc - 4;
+	}
+}
+
+/*
+ * Everything but %g0, the stack pointer, which clone() has set in a
+ * new thread, and %g7, the thread pointer, which it may have set
+ */
+static void abi_restore_regs(struct abi_ctx *ctx, struct pt_regs *regs)
+{
+	int i;
+
+	for (i = 1; i < 16; i++)
+		if (i != UREG_G7 && i != UREG_FP)
+			regs->u_regs[i] = ctx->sv_x[i];
+}
+
+long abi_native(struct abi_ctx *ctx, int nr, unsigned long a0,
+		unsigned long a1, unsigned long a2, unsigned long a3,
+		unsigned long a4, unsigned long a5)
+{
+	struct pt_regs *regs = ctx->regs;
+	unsigned long a[6] = { a0, a1, a2, a3, a4, a5 };
+	int i;
+
+	/* (flags, sp, ptid, ctid, tls) as on x86-64; sparc has tls first */
+	if (nr == __NR_clone)
+		swap(a[3], a[4]);
+	/* the entry reloads the number and %o0-%o5 from the frame */
+	regs->u_regs[UREG_G1] = nr;
+	for (i = 0; i < 6; i++)
+		regs->u_regs[UREG_I0 + i] = a[i];
 	ctx->state = ABI_ST_NATIVE;
 	return 0;
 }
@@ -225,6 +592,17 @@ void __user *abi_gap(struct abi_ctx *ctx, size_t size)
 }
 EXPORT_SYMBOL_GPL(abi_gap);
 
+u64 __user *abi_gap_sigset(struct abi_ctx *ctx)
+{
+	u64 __user *g = abi_gap(ctx, sizeof(sigset_t));
+
+	/* (a fault shows up when the caller stores the set) */
+	if (clear_user(g, sizeof(sigset_t)))
+		return g;
+	return g;
+}
+EXPORT_SYMBOL_GPL(abi_gap_sigset);
+
 char __user *abi_gap_str(struct abi_ctx *ctx, const char *s)
 {
 	size_t len = strlen(s) + 1;
@@ -257,6 +635,12 @@ static void abi_finish(struct abi_ctx *ctx, long ret, const char *how)
 	abi_regs_skip(regs);
 	if (!(ctx->flags & ABI_F_NORESULT))
 		ctx->pers->set_result(ctx, ret);
+#ifdef ABI_ARCH_SPARC
+	/* the BSDs' SYSCALL_G2RFLAG: on success, return to that address */
+	if (ctx->sv_gret && !(regs->tstate & ABI_TSTATE_CARRY) &&
+	    !(ctx->flags & ABI_F_NORESULT))
+		abi_regs_set_pc(regs, ctx->sv_gret);
+#endif
 	if (abi_trace >= ABI_TRACE_CALLS)
 		abi_trace_call(ctx, ret, how);
 }
@@ -267,11 +651,23 @@ static void abi_finish(struct abi_ctx *ctx, long ret, const char *how)
  */
 static void abi_back_up(struct abi_ctx *ctx, struct pt_regs *regs)
 {
-#ifdef ABI_ARCH_X86_64
+#if defined(ABI_ARCH_X86_64)
 	regs->ax = ctx->sv_nr;		/* the number register held the result */
+#elif defined(ABI_ARCH_MIPS)
+	regs->regs[2] = ctx->sv_nr;	/* v0 held the result, a3 the flag */
+	regs->regs[7] = ctx->sv_x[7];
+#elif defined(ABI_ARCH_SPARC)
+	/* onto the foreign trap, which comes back through the notifier */
+	regs->u_regs[UREG_I0] = ctx->sv_x[UREG_I0];
+	regs->tstate = (regs->tstate & ~ABI_TSTATE_CARRY) |
+		       (ctx->sv_tstate & ABI_TSTATE_CARRY);
+	abi_regs_skip(regs);
+	regs->u_regs[UREG_G1] = ctx->sv_nr;
+	abi_sparc_resume_at(ctx, ctx->sv_tpc, ctx->sv_tnpc);
+	return;
 #endif
 	abi_regs_skip(regs);
-	abi_regs_set_pc(regs, abi_regs_pc(regs) - ABI_SC_INSN_LEN);
+	abi_regs_set_pc(regs, abi_regs_pc(regs) - abi_sc_insn_len(regs));
 }
 
 void abi_sys_enter(void *data, struct pt_regs *regs, long id)
@@ -298,6 +694,25 @@ void abi_sys_enter(void *data, struct pt_regs *regs, long id)
 		return;
 
 	ctx = &t->ctx;
+#ifdef ABI_ARCH_MIPS
+	if (unlikely(ctx->sv_reissue == ABI_RE_ISSUED)) {
+		/* a 32-bit task's native call, see abi_native32() */
+		ctx->sv_reissue = 0;
+		sigprocmask(SIG_SETMASK, &ctx->sv_rmask, NULL);
+		if (id == ctx->sv_rnr &&
+		    regs->cp0_epc - ABI_SC_INSN_LEN == ctx->sv_rpc) {
+			if (abi_mips_o32()) {	/* see abi_native32() */
+				regs->regs[8] = (s32)ctx->sv_ra[4];
+				regs->regs[9] = (s32)ctx->sv_ra[5];
+			}
+			ctx->sv_reissue = ABI_RE_RUNNING;
+			ctx->regs = regs;
+			return;
+		}
+		ctx->state = ABI_ST_IDLE;
+	}
+	ctx->sv_reissue = 0;
+#endif
 	ctx->regs = regs;
 	ctx->pers = p;
 	ctx->ent = NULL;
@@ -306,14 +721,19 @@ void abi_sys_enter(void *data, struct pt_regs *regs, long id)
 	ctx->flags = 0;
 	ctx->gap = 0;
 	ctx->state = ABI_ST_EMUL;
+#if defined(ABI_ARCH_MIPS) || defined(ABI_ARCH_SPARC)
+	ctx->sv_fix = false;
+#endif
 	abi_save_regs(ctx, regs);
 
 	/* calls made by our signal trampoline, see signal.c */
-	tramp = abi_regs_pc(regs) - ABI_SC_INSN_LEN - abi_tramp_base(p, regs);
+	tramp = abi_regs_pc(regs) - abi_sc_insn_len(regs) - abi_tramp_of(p, regs);
 	if (unlikely(tramp < ABI_TRAMP_END)) {
 		ctx->nr = tramp;
 #ifdef ABI_ARCH_X86_64
 		ctx->nr &= 15;		/* 32-bit: +16 */
+#else
+		ctx->nr &= 31;		/* 32-bit: +32 */
 #endif
 		memset(ctx->args, 0, sizeof(ctx->args));
 		ret = abi_sig_trap(ctx);
@@ -353,6 +773,18 @@ void abi_sys_enter(void *data, struct pt_regs *regs, long id)
 		abi_trace_call(ctx, ret, " (unimplemented)");
 done:
 	abi_finish(ctx, ret, "");
+#ifdef ABI_ARCH_MIPS
+	/* syscall_trace_enter() overwrites v0 and a3 of a skipped call */
+	ctx->sv_res[0] = regs->regs[2];
+	ctx->sv_res[1] = regs->regs[3];
+	ctx->sv_res[2] = regs->regs[7];
+	ctx->sv_fix = true;
+#elif defined(ABI_ARCH_SPARC)
+	/* the entry fails the skipped call with -ENOSYS in %o0 and carry */
+	ctx->sv_res[0] = regs->u_regs[UREG_I0];
+	ctx->sv_res[2] = regs->tstate & ABI_TSTATE_CARRY;
+	ctx->sv_fix = true;
+#endif
 }
 
 /*
@@ -394,7 +826,42 @@ static bool abi_should_restart(long err)
 	return restart;
 }
 
+#ifdef ABI_ARCH_SPARC
+static void __abi_sys_exit(void *data, struct pt_regs *regs, long ret);
+#define ABI_SPARC_I0_ZERO	0x6162697a65726fUL	/* "abizero" */
+
+/*
+ * The entry has read tnpc for the return already: a pc set from here
+ * on is applied later (sparc.c), as is the number register put back,
+ * which abi_regs_skip() overwrote.  The tracepoint's ret is %o0, which
+ * holds a positive errno with the carry set by now.
+ */
 void abi_sys_exit(void *data, struct pt_regs *regs, long ret)
+{
+	unsigned long npc = regs->tnpc;
+	struct abi_task *t;
+
+	if (likely(!abi_per_foreign(current->personality & PER_MASK)))
+		return;
+	if (regs->u_regs[UREG_G1] == ABI_SPARC_I0_ZERO) {
+		/* a new child, see abi_tp_fork() */
+		regs->u_regs[UREG_I0] = 0;
+		regs->u_regs[UREG_G1] = 0;
+	}
+	__abi_sys_exit(data, regs, abi_regs_ret(regs));
+	t = abi_task_current(false);
+	if (!t)
+		return;
+	if (regs->u_regs[UREG_G1] == ~0UL)
+		regs->u_regs[UREG_G1] = t->ctx.sv_nr;
+	if (regs->tnpc != npc)
+		abi_sparc_resume_at(&t->ctx, regs->tnpc, regs->tnpc + 4);
+}
+
+static void __abi_sys_exit(void *data, struct pt_regs *regs, long ret)
+#else
+void abi_sys_exit(void *data, struct pt_regs *regs, long ret)
+#endif
 {
 	unsigned int per = current->personality & PER_MASK;
 	const struct abi_personality *p;
@@ -418,6 +885,33 @@ void abi_sys_exit(void *data, struct pt_regs *regs, long ret)
 		return;
 	}
 	ctx = &t->ctx;
+#ifdef ABI_ARCH_SPARC
+	if (ctx->sv_fix) {
+		/* the result of a call emulated at sys_enter, see there */
+		ctx->sv_fix = false;
+		regs->u_regs[UREG_I0] = ctx->sv_res[0];
+		regs->tstate = (regs->tstate & ~ABI_TSTATE_CARRY) | ctx->sv_res[2];
+		regs->u_regs[UREG_G1] = ctx->sv_nr;
+		return;
+	}
+#endif
+#ifdef ABI_ARCH_MIPS
+	if (ctx->sv_fix) {
+		/* the result of a call emulated at sys_enter, see there */
+		ctx->sv_fix = false;
+		regs->regs[2] = ctx->sv_res[0];
+		regs->regs[3] = ctx->sv_res[1];
+		regs->regs[7] = ctx->sv_res[2];
+		regs->regs[0] = 0;
+		return;
+	}
+	if (ctx->sv_reissue == ABI_RE_PENDING) {
+		abi_reissue(ctx, regs);
+		return;
+	}
+	if (ctx->sv_reissue == ABI_RE_RUNNING)
+		ctx->sv_reissue = 0;
+#endif
 
 	if (t->exec_mm) {
 		struct mm_struct *mm = t->exec_mm;
@@ -431,6 +925,11 @@ void abi_sys_exit(void *data, struct pt_regs *regs, long ret)
 			kfree(t->priv);
 			t->priv = NULL;
 			p = abi_task_bind(t, per);
+#ifdef ABI_ARCH_SPARC
+			/* its system calls go through the page, see sparc.c */
+			if (p && abi_tramp_map(abi_tramp_of(p, regs)))
+				pr_warn_ratelimited("no trampoline page\n");
+#endif
 			if (p && setup && p->exec_setup)
 				p->exec_setup(regs);
 			/* (32-bit programs need no traps: compat32.c) */
@@ -446,7 +945,14 @@ void abi_sys_exit(void *data, struct pt_regs *regs, long ret)
 	ctx->regs = regs;
 	if (ctx->flags & ABI_F_NORESULT) {
 		/* sigreturn: the registers are those of the old context */
+#ifdef ABI_ARCH_SPARC
+		unsigned long g1 = regs->u_regs[UREG_G1];
+
 		abi_finish(ctx, 0, " (native)");
+		regs->u_regs[UREG_G1] = g1;	/* (not the call's) */
+#else
+		abi_finish(ctx, 0, " (native)");
+#endif
 		return;
 	}
 	abi_restore_regs(ctx, regs);
@@ -550,8 +1056,25 @@ void abi_tp_fork(void *data, struct task_struct *parent,
 		abi_regs_set_ret(regs, ret);
 	}
 	abi_regs_skip(regs);
+#ifdef ABI_ARCH_SPARC
+	regs->u_regs[UREG_G1] = t->ctx.sv_nr;
+	/* (the child leaves through ret_sys_call: tnpc is its pc) */
+	if (t->ctx.sv_gret)
+		abi_regs_set_pc(regs, t->ctx.sv_gret);
+#endif
 	if (t->pers->fork_child)
 		t->pers->fork_child(&t->ctx, regs);
+#ifdef ABI_ARCH_SPARC
+	/*
+	 * ret_from_fork takes a child with %o0 0 for a kernel thread: it
+	 * gets its 0 at its first sys_exit instead, marked in %g1 (which
+	 * the system call stubs load each time)
+	 */
+	if (!regs->u_regs[UREG_I0]) {
+		regs->u_regs[UREG_I0] = 1;
+		regs->u_regs[UREG_G1] = ABI_SPARC_I0_ZERO;
+	}
+#endif
 	if (t->pers->fork_task)
 		t->pers->fork_task(&t->ctx, child);
 #ifdef ABI_ARCH_ARM64

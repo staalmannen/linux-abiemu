@@ -78,6 +78,7 @@ static const struct abi_bsd_ops freebsd_bsd_ops = {
 	.msg_nosignal	= 0x20000,
 	.f_dupfd_cloexec = 17,
 	.a64_conv	= BSD_A64_X8_INDIRECT,	/* number in x8; 0/198 take it from x0 */
+	.a32_conv	= BSD_A32_R7,		/* number in r7 */
 };
 
 static int freebsd_probe_elf(struct linux_binprm *bprm,
@@ -173,11 +174,19 @@ static void freebsd_exec_setup(struct pt_regs *regs)
 {
 	struct freebsd_auxv_state st = { 0 };
 
-	abi_auxv_rewrite(regs->sp, freebsd_auxv, &st);
+	abi_auxv_rewrite(abi_regs_sp(regs), freebsd_auxv, &st);
 	st.rewrite = true;
-	abi_auxv_rewrite(regs->sp, freebsd_auxv, &st);
+	abi_auxv_rewrite(abi_regs_sp(regs), freebsd_auxv, &st);
 
 #ifdef ABI_ARCH_ARM64
+	if (abi_user32(regs)) {
+		/* arm, as exec_setregs: r0 the stack, lr the entry */
+		regs->regs[0] = regs->regs[13];
+		regs->regs[1] = 0;
+		regs->regs[2] = 0;		/* no cleanup function */
+		regs->regs[14] = regs->pc;
+		return;
+	}
 	/* _start(ap): x0 at argc, x2 a cleanup function (none) */
 	regs->regs[0] = regs->sp;
 	regs->regs[2] = 0;

@@ -109,7 +109,8 @@ static long freebsd_put_stat32(const struct kstat *k, void __user *ubuf)
 
 static long freebsd_put_stat(const struct kstat *k, void __user *ubuf)
 {
-	if (abi_user32(current_pt_regs()))
+	/* (32-bit arm's has the 64-bit layout: 64-bit time_t, EABI) */
+	if (abi_bsd_i386(current_pt_regs()))
 		return freebsd_put_stat32(k, ubuf);
 	{
 	struct freebsd_stat st = {
@@ -573,6 +574,21 @@ static long freebsd_sys_sysarch(struct abi_ctx *ctx)
 {
 	unsigned long base;
 
+#ifdef ABI_ARCH_ARM64
+	if (abi_user32(ctx->regs)) {
+		switch ((int)ctx->args[0]) {
+		case 0:		/* ARM_SYNC_ICACHE */
+		case 1:		/* ARM_DRAIN_WRITEBUF */
+			return 0;
+		case 2:		/* ARM_SET_TP: parms is the TLS pointer */
+			return abi_bsd_set_tls(ctx, (u32)ctx->args[1]);
+		case 3:		/* ARM_GET_TP: returned */
+			abi_bsd_get_tls(ctx, &base);
+			return base;
+		}
+		return -EINVAL;
+	}
+#endif
 	if (abi_user32(ctx->regs)) {
 		switch ((int)ctx->args[0]) {
 		case 10:	/* I386_SET_GSBASE */
@@ -712,7 +728,7 @@ static long freebsd_sys_ppoll(struct abi_ctx *ctx)
 	if (ctx->args[3]) {
 		if (copy_from_user(set, (void __user *)ctx->args[3], sizeof(set)))
 			return -EFAULT;
-		gset = abi_gap(ctx, sizeof(u64));
+		gset = abi_gap_sigset(ctx);
 		if (put_user(abi_bsd_sigset_to_linux(set), gset))
 			return -EFAULT;
 	}
@@ -729,10 +745,10 @@ static long freebsd_sys_pselect(struct abi_ctx *ctx)
 	if (ctx->args[5]) {
 		if (copy_from_user(set, (void __user *)ctx->args[5], sizeof(set)))
 			return -EFAULT;
-		gset = abi_gap(ctx, sizeof(u64));
+		gset = abi_gap_sigset(ctx);
 		garg = abi_gap(ctx, sizeof(arg));
 		arg.set = (unsigned long)gset;
-		arg.size = 8;
+		arg.size = ABI_SIGSET_SIZE;
 		if (put_user(abi_bsd_sigset_to_linux(set), gset) ||
 		    copy_to_user(garg, &arg, sizeof(arg)))
 			return -EFAULT;
@@ -810,7 +826,7 @@ const struct abi_sysent freebsd_sysent[] = {
 	S(umask)	= ABI_PASS("umask", 1, __NR_umask),
 	S(getrlimit)	= ABI_EMUL("getrlimit", 2, bsd_sys_getrlimit),
 	S(setrlimit)	= ABI_EMUL("setrlimit", 2, bsd_sys_setrlimit),
-	S(getrusage)	= ABI_PASS("getrusage", 2, __NR_getrusage),
+	S(getrusage)	= ABI_EMUL("getrusage", 2, bsd_sys_getrusage),
 	S(setpriority)	= ABI_PASS("setpriority", 3, __NR_setpriority),
 	S(sched_yield)	= ABI_PASS("sched_yield", 0, __NR_sched_yield),
 	S(sysarch)	= ABI_EMUL("sysarch", 2, freebsd_sys_sysarch),
@@ -856,6 +872,7 @@ const struct abi_sysent freebsd_sysent[] = {
 	S(pread)	= ABI_PASS("pread", 4, __NR_pread64),
 	S(pwrite)	= ABI_PASS("pwrite", 4, __NR_pwrite64),
 	S(open)		= ABI_EMUL("open", 3, bsd_sys_open),
+	S(break)	= ABI_EMUL("break", 1, bsd_sys_obreak),
 	S(openat)	= ABI_EMUL("openat", 4, bsd_sys_openat),
 	S(close)	= ABI_EMUL("close", 1, bsd_sys_close),
 	S(close_range)	= ABI_EMUL("close_range", 3, freebsd_sys_close_range),
@@ -932,7 +949,7 @@ const struct abi_sysent freebsd_sysent[] = {
 	/* memory */
 	S(mmap)		= ABI_EMUL("mmap", 6, freebsd_sys_mmap),
 	S(munmap)	= ABI_EMUL("munmap", 2, abi_bsd_sys_munmap),
-	S(mprotect)	= ABI_PASS("mprotect", 3, __NR_mprotect),
+	S(mprotect)	= ABI_EMUL("mprotect", 3, bsd_sys_mprotect),
 	S(madvise)	= ABI_EMUL("madvise", 3, bsd_sys_madvise),
 	S(msync)	= ABI_EMUL("msync", 3, freebsd_sys_msync),
 	S(minherit)	= ABI_EMUL("minherit", 3, bsd_sys_zero),
@@ -940,13 +957,13 @@ const struct abi_sysent freebsd_sysent[] = {
 	S(munlock)	= ABI_PASS("munlock", 2, __NR_munlock),
 
 	/* time and polling */
-	S(gettimeofday)	= ABI_PASS("gettimeofday", 2, __NR_gettimeofday),
+	S(gettimeofday)	= ABI_EMUL("gettimeofday", 2, bsd_sys_gettimeofday),
 	S(clock_gettime) = ABI_EMUL("clock_gettime", 2, freebsd_sys_clock_gettime),
 	S(clock_getres)	= ABI_EMUL("clock_getres", 2, freebsd_sys_clock_getres),
 	S(nanosleep)	= ABI_EMUL("nanosleep", 2, bsd_sys_nanosleep),
-	S(getitimer)	= ABI_PASS("getitimer", 2, __NR_getitimer),
-	S(setitimer)	= ABI_PASS("setitimer", 3, __NR_setitimer),
-	S(select)	= ABI_PASS("select", 5, __NR_select),
+	S(getitimer)	= ABI_EMUL("getitimer", 2, bsd_sys_getitimer),
+	S(setitimer)	= ABI_EMUL("setitimer", 3, bsd_sys_setitimer),
+	S(select)	= ABI_EMUL("select", 5, bsd_sys_select),
 	S(pselect)	= ABI_EMUL("pselect", 6, freebsd_sys_pselect),
 	S(poll)		= ABI_PASS("poll", 3, __NR_poll),
 	S(ppoll)	= ABI_EMUL("ppoll", 4, freebsd_sys_ppoll),

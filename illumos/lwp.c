@@ -30,8 +30,13 @@
 /* ucontext_t: gregs start at offset 64, the signal mask at 16 */
 #define UC_SIGMASK_OFF	16
 #define UC_GREGS_OFF	64
+#ifdef ABI_ARCH_SPARC
+/* sparc: %ccr pc npc %y %g1-%g7 %o0-%o7 %asi %fprs; %g7 is curthread */
+enum { G_PC = 1, G_G7 = 10, G_O0 = 11, G_O6 = 17, G_O7 = 18, G_NREGS = 21 };
+#else
 enum { G_RDI = 8, G_RBP = 10, G_RIP = 17, G_RSP = 20, G_FSBASE = 26,
        G_NREGS = 28 };
+#endif
 
 static pid_t il_vtid(u32 id)
 {
@@ -77,10 +82,18 @@ long il_lwp_create(struct abi_ctx *ctx)
 	ctx->priv[0] = illumos_sigset_to_linux(mask);
 	ctx->priv[1] = ctx->args[2];
 	ctx->priv[2] = ctx->args[1];
-	ctx->priv[5] = g[G_RBP];
 	ctx->post = il_lwp_create_post;
+#ifdef ABI_ARCH_SPARC
+	/* libc's _lwp_start as the return address, the stack biased */
+	ctx->flags |= BSD_F_RA;
+	ctx->priv[5] = g[G_O7];
+	return abi_bsd_clone_thread(ctx, g[G_PC], g[G_O0], g[G_O6],
+				    g[G_G7], 0, 0, false);
+#else
+	ctx->priv[5] = g[G_RBP];
 	return abi_bsd_clone_thread(ctx, g[G_RIP], g[G_RDI], g[G_RSP],
 				    g[G_FSBASE], 0, 0, false);
+#endif
 }
 
 /*
@@ -90,6 +103,7 @@ long il_lwp_create(struct abi_ctx *ctx)
  * atomically"; the new thread gets its own TLS descriptor for it in
  * illumos_lwp_fork_task(), before it first runs.
  */
+#ifdef CONFIG_X86_64
 long il32_lwp_create(struct abi_ctx *ctx)
 {
 	enum { EBP = 6, ESP = 7, EIP = 14, UESP = 17 };
@@ -110,11 +124,40 @@ long il32_lwp_create(struct abi_ctx *ctx)
 				    false);
 }
 
+#else
+/*
+ * lwp_create() of a 32-bit SPARC program: ucontext32_t has the mask at
+ * 8 and the 19 registers (%psr, pc, npc, %y, %g1-%g7, %o0-%o7) at 40;
+ * the stack pointer is not biased.
+ */
+long il32_lwp_create(struct abi_ctx *ctx)
+{
+	enum { PC = 1, G7 = 10, O0 = 11, O6 = 17, O7 = 18 };
+	u32 g[19], mask[2];
+
+	if (ctx->args[1] & ~(LWP_DAEMON | LWP_DETACHED | LWP_SUSPENDED))
+		return -EINVAL;
+	if (copy_from_user(g, (void __user *)ctx->args[0] + 40, sizeof(g)) ||
+	    copy_from_user(mask, (void __user *)ctx->args[0] + 8, sizeof(mask)))
+		return -EFAULT;
+	ctx->priv[0] = illumos_sigset_to_linux(mask);
+	ctx->priv[1] = ctx->args[2];
+	ctx->priv[2] = ctx->args[1];
+	ctx->post = il_lwp_create_post;
+	ctx->flags |= BSD_F_RA;
+	ctx->priv[5] = g[O7];
+	return abi_bsd_clone_thread(ctx, g[PC], g[O0], g[O6], g[G7], 0, 0,
+				    false);
+}
+#endif
+
 /* fork hooks: the new LWP's registers, signal mask and hold */
 void illumos_lwp_fork_child(struct abi_ctx *parent, struct pt_regs *child)
 {
+#ifdef CONFIG_X86_64
 	child->bp = parent->priv[5];
 	child->ax = 0;
+#endif
 }
 
 void illumos_lwp_fork_task(struct abi_ctx *parent, struct task_struct *child)
@@ -129,8 +172,10 @@ void illumos_lwp_fork_task(struct abi_ctx *parent, struct task_struct *child)
 	set.sig[0] = parent->priv[0];
 	sigdelsetmask(&set, sigmask(SIGKILL) | sigmask(SIGSTOP));
 	child->blocked = set;		/* not running yet */
+#ifdef CONFIG_X86_64
 	if (abi_user32(parent->regs))
 		abi32_set_task_gs(child, parent->priv[4]);
+#endif
 	if (parent->priv[2] & LWP_SUSPENDED)
 		xa_store(&il_held, task_pid_nr(child), xa_mk_value(1),
 			 GFP_ATOMIC);
@@ -353,20 +398,32 @@ long il_uucopy(struct abi_ctx *ctx)
 
 /*
  * lwp_mutex_t / lwp_cond_t: the kernel side of libc's locks, used when
- * spinning fails and for process-shared ones.  x86 layout: type byte at
- * 4, ownerpid at 8, the lock word at 12 (lock byte in bits 24-31,
- * waiters in 16-23), the owner at 16.  Sleepers wait on a sequence
+ * spinning fails and for process-shared ones: the type at 4, ownerpid
+ * at 8, the lock word at 12 (the lock byte first; where the waiters
+ * byte is, and what is in it, depends on the architecture), the owner
+ * at 16.  Sleepers wait on a sequence
  * number per address (abi_kcv); unlockers that see the waiters byte
  * call lwp_mutex_wakeup().
  */
 #define M_TYPE		4
 #define M_OWNERPID	8
 #define M_LOCKWORD	12
-#define M_WAITERS	14
 #define M_OWNER		16
 #define M_LOCKMASK	0xff000000u
+#ifdef ABI_ARCH_SPARC
+/* (libc's thr_uberdata.h: ldstub sets the lock byte to 0xff, the
+ * waiters byte is the last, lock64.pad[7]; the spinners are in pad[5]) */
+#define M_WAITERS	15
+#define M_LOCKSET	0xff000000u
+#define M_WAITER	0x00000001u
+#define M_WAITERMASK	0x000000ffu
+#else
+/* x86: lock byte 1, the waiters in pad[6], the spinners in pad[5] */
+#define M_WAITERS	14
 #define M_LOCKSET	0x01000000u
 #define M_WAITER	0x00010000u
+#define M_WAITERMASK	0x00ff0000u
+#endif
 #define USYNC_PROCESS	0x1
 #define C_WAITERS_KERNEL 3
 
@@ -386,7 +443,7 @@ static int il_mutex_try(unsigned long mp, unsigned long owner, bool waiter)
 {
 	u32 __user *lw = (u32 __user *)(mp + M_LOCKWORD);
 	u32 v, cur;
-	u8 type;
+	u16 type;			/* (mutex_type, a 16-bit field) */
 	int err;
 
 	if (get_user(v, lw))
@@ -402,7 +459,7 @@ static int il_mutex_try(unsigned long mp, unsigned long owner, bool waiter)
 			break;
 		v = cur;
 	}
-	if (get_user(type, (u8 __user *)(mp + M_TYPE)) ||
+	if (get_user(type, (u16 __user *)(mp + M_TYPE)) ||
 	    put_user((u64)owner, (u64 __user *)(mp + M_OWNER)) ||
 	    put_user((type & USYNC_PROCESS) ? (u32)task_tgid_vnr(current) : 0,
 		     (u32 __user *)(mp + M_OWNERPID)))
@@ -460,7 +517,7 @@ static int il_mutex_release(unsigned long mp)
 			break;
 		v = cur;
 	}
-	if (v & 0x00ff0000u)
+	if (v & M_WAITERMASK)
 		abi_kcv_wake(mp, false);
 	return 0;
 }

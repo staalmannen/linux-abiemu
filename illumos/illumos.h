@@ -8,6 +8,7 @@
 #include <linux/xarray.h>
 #include <linux/wait.h>
 #include <linux/mutex.h>
+#include <abiemu/bsd.h>
 #include "syscall_nr.h"
 
 #ifndef ELFOSABI_SOLARIS
@@ -74,6 +75,13 @@ struct ilthr {
 	u64	args[6];		/* its entry: exec and vfork change them */
 	bool	abort;			/* PRSABORT: it fails with EINTR */
 	bool	step;			/* PRSTEP: we set the trap flag */
+#ifdef ABI_ARCH_SPARC
+	/* PRSTEP on sparc: the ta 1 put where it goes next, and what it
+	 * replaced (prctl.c) */
+	int	nstep;
+	unsigned long stepva[3];
+	u32	stepsv[3];
+#endif
 	/* watchpoints (watch.c): this thread's breakpoints, the last hit */
 	struct perf_event *wbp[4];
 	s16	wcode;			/* TRAP_[RWX]WATCH */
@@ -187,6 +195,7 @@ int illumos_sig_from_linux(int sig);
 #define ILLUMOS_SIGACT_SIZE	(73 * 32)
 size_t illumos_fill_sigact(struct task_struct *t, void *buf);
 void illumos_auxv(struct abi_auxv *av, unsigned long uaddr, void *arg);
+void illumos_sparc_auxv_fix(struct abi_auxv *av, bool is32);
 u64 illumos_sigset_to_linux(const u32 *set);
 void illumos_sigset_from_linux(u64 lset, u32 *set);
 void illumos_siginfo_fill(const kernel_siginfo_t *info, int lsig, void *out);
@@ -217,6 +226,8 @@ long il_so_getsockopt(struct abi_ctx *ctx);
 long il_so_setsockopt(struct abi_ctx *ctx);
 /* procfs.c */
 int illumos_proc_init(void);
+bool illumos_as_prw(unsigned int fd, void __user *buf, size_t n, u64 off,
+		    bool write, long *ret);
 void illumos_proc_exit(void);
 bool illumos_is_proc_dev(dev_t dev);
 /* priv.c */
@@ -282,8 +293,52 @@ static inline long illumos_dirfd(unsigned long fd)
 /* rval2 */
 static inline void illumos_retval2(struct abi_ctx *ctx, unsigned long v)
 {
-	ctx->sv_dx = v;
-	ctx->regs->dx = v;
+	abi_bsd_retval2(ctx, v);
 }
+
+/*
+ * 32-bit programs.  i386 aligns 64-bit members of structures on 4
+ * bytes (illumos' kernel packs its 32-bit forms to match), sparc on 8.
+ * A 64-bit argument comes in two words, low word first on i386, high
+ * word first on sparc; a 64-bit result goes back the same way, in
+ * %eax:%edx or %o0:%o1.
+ */
+#ifdef CONFIG_X86_64
+#define IL_PACK32	__packed
+#else
+#define IL_PACK32
+#endif
+
+const char *illumos_machine(void);
+
+static inline u64 il32_arg64(struct abi_ctx *ctx, int i)
+{
+#ifdef ABI_ARCH_SPARC
+	return (u64)ctx->args[i] << 32 | (u32)ctx->args[i + 1];
+#else
+	return (u64)ctx->args[i + 1] << 32 | (u32)ctx->args[i];
+#endif
+}
+
+static inline long il32_ret64(struct abi_ctx *ctx, u64 v)
+{
+#ifdef ABI_ARCH_SPARC
+	illumos_retval2(ctx, (u32)v);
+	return (u32)(v >> 32);
+#else
+	illumos_retval2(ctx, v >> 32);
+	return (u32)v;
+#endif
+}
+
+#ifdef ABI_ARCH_SPARC		/* sparc.c */
+struct linux_binprm;
+int illumos_decode(struct abi_ctx *ctx);
+void illumos_set_result(struct abi_ctx *ctx, long ret);
+void illumos_fork_child(struct abi_ctx *parent, struct pt_regs *child);
+int illumos_probe_elf(struct linux_binprm *bprm, const struct elfhdr *eh);
+void illumos_exec_setup(struct pt_regs *regs);
+int illumos_sparc_trap(struct pt_regs *regs, unsigned int lvl);
+#endif
 
 #endif
