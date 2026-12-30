@@ -10,17 +10,37 @@ current kernels (developed and tested on 6.17) that need **no kernel
 patches**. The old tree is in the git history (`legacy/` up to commit
 ef138b1).
 
-| module            | runs                                   | tested with                                   |
-|-------------------|----------------------------------------|-----------------------------------------------|
-| `abiemu.ko`       | core: interception, exec, signals      | everything below                              |
-| `abi_bsd.ko`      | code shared by the BSDs                |                                               |
-| `abi_freebsd.ko`  | FreeBSD/amd64 ELF                      | FreeBSD 14.3 base system: `sh`, `ls`, `cp`, `dd`, `fetch`, `bsdtar`, `pwait`; libthr, kqueue |
-| `abi_netbsd.ko`   | NetBSD/amd64 ELF                       | NetBSD 10.1 base system: `sh`, `ls`, `df`, `httpd`, `ftp`, `nc`, `xz -T2`, `tail -F`; libpthread, kqueue |
-| `abi_openbsd.ko`  | OpenBSD/amd64 ELF                      | raw system call test programs (incl. sockets, threads, kqueue) |
-| `abi_illumos.ko`  | illumos/amd64 ELF (OmniOS, SmartOS…)   | the real `ld.so.1`, `libc`, `libsocket` and `libproc`: pthreads, TCP/UDP/IPv6, fd passing, doors, `/proc`; raw system call tests |
-| `abi_plan9.ko`    | Plan 9 (9front) amd64 a.out            | 9front's own `rc`, coreutils, `mk`, `ramfs`, `ps`, `kill`, `ns`, `clock`, `colors`, `acme` (typing works) |
-| `abi_p9net.ko`    | Plan 9 `/net` (`cs`, `tcp`, `udp`)     | dial/announce/listen from a Plan 9 a.out      |
-| `abi_p9draw.ko`   | Plan 9 `/dev/draw`, `/dev/mouse`, `/dev/cursor`, keyboard `/dev/cons` | draw(3) protocol, output on the Linux frame buffer |
+The modules work the same on every Linux architecture they are built
+for. Each personality runs the programs of the architectures below, on
+a Linux kernel of the same family (32-bit programs on a 64-bit kernel,
+as Linux runs its own compat tasks):
+
+| module            | runs                                   | programs (Linux kernel)                         |
+|-------------------|----------------------------------------|-------------------------------------------------|
+| `abiemu.ko`       | core: interception, exec, signals      | x86-64, arm64, mips64 (both byte orders), sparc64 |
+| `abi_bsd.ko`      | code shared by the BSDs                |                                                 |
+| `abi_freebsd.ko`  | FreeBSD ELF                            | amd64, i386 (x86-64); arm64, armv7 (arm64)      |
+| `abi_netbsd.ko`   | NetBSD ELF                             | amd64, i386 (x86-64); arm64, armv7 (arm64); evbmips N32 (mips64, mips64el); sparc64 |
+| `abi_openbsd.ko`  | OpenBSD ELF                            | amd64, i386 (x86-64); arm64, armv7 (arm64); loongson, octeon (mips64el, mips64); sparc64 |
+| `abi_illumos.ko`  | illumos ELF (OmniOS, SmartOS, Tribblix…) | amd64, i386 (x86-64); sparcv9, V8+ (sparc64)  |
+| `abi_plan9.ko`    | Plan 9 (9front) a.out                  | amd64, 386 (x86-64); arm64, arm (arm64); spim, mips (mips64el, mips64) |
+| `abi_p9net.ko`    | Plan 9 `/net` (`cs`, `tcp`, `udp`)     | with `abi_plan9.ko` (tested on x86-64 and arm64) |
+| `abi_p9draw.ko`   | Plan 9 `/dev/draw`, `/dev/mouse`, `/dev/cursor`, keyboard `/dev/cons` | the same; output on the Linux frame buffer |
+
+What has been run, on each:
+
+* FreeBSD (14.3 to 14.5): the base system's `sh`, `ls`, `cp`, `dd`,
+  `fetch`, `bsdtar`, `pwait`; libthr, kqueue.
+* NetBSD (10.1, 10.2): `sh`, `ls`, `df`, `httpd`, `ftp`, `nc`, `xz -T2`,
+  `tail -F`; libpthread, kqueue.
+* OpenBSD (7.x): the base system's commands, with its own `ld.so` and
+  libc; libpthread, kqueue; raw system call tests.
+* illumos: the real `ld.so.1`, `libc`, `libsocket` and `libproc`:
+  pthreads, TCP/UDP/IPv6, fd passing, doors, `/proc` with `ps`, the
+  p-tools, `truss` and `mdb` (breakpoints and watchpoints).
+* Plan 9: 9front's own `rc`, coreutils, `mk`, the compilers, `ramfs`,
+  `ps`, `kill`, `ns`, `clock`, `colors`, `acme` (typing works);
+  dial/announce/listen through `/net`; the draw(3) protocol.
 
 Real FreeBSD and NetBSD userlands pass the same shell workload: pipes, file
 operations, symlinks, traps and signal handlers, job control, `wait`
