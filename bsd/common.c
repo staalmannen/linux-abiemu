@@ -281,8 +281,6 @@ void abi_bsd_fork_child(struct abi_ctx *parent, struct pt_regs *child)
 	child->gpr[3] = 0;
 	child->gpr[4] = 1;
 	child->ccr &= ~ABI_PPC_SO;
-	if (parent->sv_hi_ok)		/* r9-r12, see core/ppc.c */
-		memcpy(&child->gpr[9], parent->sv_hi, sizeof(parent->sv_hi));
 	if (parent->flags & BSD_F_THREAD) {
 		child->nip = parent->priv[3];
 		child->gpr[12] = parent->priv[3];

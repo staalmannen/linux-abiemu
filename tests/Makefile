@@ -187,6 +187,17 @@ run-ppc64:
 		ARCH=ppc64 ./run-qemu.sh -r freebsd=roots/bsdppc64/freebsd xlink/guest.sh \
 			$$(ls xlink/ppc64/*-freebsd 2>/dev/null) | grep -a -E '^(RESULT [a-z0-9]+-|counter|\[)'; \
 	fi
+	@# 32-bit powerpc NetBSD and OpenBSD (fetch-roots.sh roots bsdppc)
+	@if [ -z "$(MODTOP)" ]; then :; \
+	elif [ ! -d roots/bsdppc ]; then echo "RESULT ppc: SKIP (no roots/bsdppc)"; \
+	else \
+		ROOTS="$(foreach o,netbsd openbsd,$(if $(wildcard roots/bsdppc/$(o)/bin/sh),-r $(o)=roots/bsdppc/$(o)))"; \
+		ARCH=ppc64 ./run-qemu.sh $$ROOTS bsdppc/guest.sh workload.sh expected.txt \
+			../scripts/abiemu-chroot | grep -a -E '^(RESULT|MISSING|\[)'; \
+		$(MAKE) -s -C xlink ppc >/dev/null; \
+		ARCH=ppc64 ./run-qemu.sh $$ROOTS xlink/guest.sh $$(ls xlink/ppc/*-*bsd 2>/dev/null) | \
+			grep -a -E '^(RESULT [a-z0-9]+-|counter|\[)'; \
+	fi
 	@if [ -z "$(MODTOP)" ]; then :; \
 	elif [ -x roots/9front386/amd64/bin/9c ]; then sh 9frontcross/run.sh power64; \
 	else echo "RESULT 9frontpower64: SKIP (no power64 in roots/9front386)"; fi

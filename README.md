@@ -20,10 +20,10 @@ as Linux runs its own compat tasks):
 | `abiemu.ko`       | core: interception, exec, signals      | x86-64, arm64, mips64 (both byte orders), sparc64, ppc64 (big-endian) |
 | `abi_bsd.ko`      | code shared by the BSDs                |                                                 |
 | `abi_freebsd.ko`  | FreeBSD ELF                            | amd64, i386 (x86-64); arm64, armv7 (arm64); powerpc64 (ppc64) |
-| `abi_netbsd.ko`   | NetBSD ELF                             | amd64, i386 (x86-64); arm64, armv7 (arm64); evbmips N32 (mips64, mips64el); sparc64 |
-| `abi_openbsd.ko`  | OpenBSD ELF                            | amd64, i386 (x86-64); arm64, armv7 (arm64); loongson, octeon (mips64el, mips64); sparc64 |
+| `abi_netbsd.ko`   | NetBSD ELF                             | amd64, i386 (x86-64); arm64, armv7 (arm64); evbmips N32 (mips64, mips64el); sparc64; evbppc (ppc64) |
+| `abi_openbsd.ko`  | OpenBSD ELF                            | amd64, i386 (x86-64); arm64, armv7 (arm64); loongson, octeon (mips64el, mips64); sparc64; macppc (ppc64) |
 | `abi_illumos.ko`  | illumos ELF (OmniOS, SmartOS, Tribblix…) | amd64, i386 (x86-64); sparcv9, V8+ (sparc64)  |
-| `abi_plan9.ko`    | Plan 9 (9front) a.out                  | amd64, 386 (x86-64); arm64, arm (arm64); spim, mips (mips64el, mips64); power64 (ppc64) |
+| `abi_plan9.ko`    | Plan 9 (9front) a.out                  | amd64, 386 (x86-64); arm64, arm (arm64); spim, mips (mips64el, mips64); power64, power (ppc64) |
 | `abi_p9net.ko`    | Plan 9 `/net` (`cs`, `tcp`, `udp`)     | with `abi_plan9.ko` (tested on x86-64 and arm64) |
 | `abi_p9draw.ko`   | Plan 9 `/dev/draw`, `/dev/mouse`, `/dev/cursor`, keyboard `/dev/cons` | the same; output on the Linux frame buffer |
 
@@ -129,6 +129,7 @@ scripts/fetch-roots.sh /srv/roots bsdmips64    # big-endian mips64 NetBSD and Op
 scripts/fetch-roots.sh /srv/roots bsdsparc64   # sparc64 NetBSD and OpenBSD
 scripts/fetch-roots.sh /srv/roots illumossparc # illumos SPARC (Tribblix packages)
 scripts/fetch-roots.sh /srv/roots bsdppc64     # FreeBSD powerpc64 (big-endian)
+scripts/fetch-roots.sh /srv/roots bsdppc       # 32-bit powerpc NetBSD and OpenBSD
 ```
 
 For BSD and illumos roots, `abiemu-chroot` also gives `/dev/fd` and
@@ -395,8 +396,9 @@ make -C tests run-sparc64 KERNEL=/path/to/linux/vmlinux \
 ```
 
 `make -C tests run-ppc64` runs the workload and the threads tests on
-the FreeBSD powerpc64 root (`fetch-roots.sh tests/roots bsdppc64`), and
-the Plan 9 power64 programs, in `qemu-system-ppc64 -M pseries -cpu
+the FreeBSD powerpc64 root (`fetch-roots.sh tests/roots bsdppc64`) and
+on the 32-bit NetBSD and OpenBSD ones (`bsdppc`), and the Plan 9 power64
+and power programs, in `qemu-system-ppc64 -M pseries -cpu
 POWER9`, with a big-endian kernel built from `ppc64_defconfig` (ELFv2,
 `COMPAT`) plus `FTRACE_SYSCALLS` and `KPROBES`, made with
 `gcc-powerpc64-linux-gnu`, and a static big-endian ppc64 busybox:
@@ -672,6 +674,16 @@ Working (tested):
   miscompiled (9c drops the sign extension of a `long` made by shifts
   when it becomes a `vlong`), so their own objects and links differ;
   the test compares `9c -S` listings there instead.
+* 32-bit powerpc programs on the same kernel, as compat tasks: NetBSD
+  10.2 evbppc and OpenBSD 7.9 macppc (the workload, pthreads and, on
+  NetBSD, the process-shared test pass), and Plan 9 power (`qc`/`ql`,
+  `Q_MAGIC`; its checks pass). The BSDs pass up to eight arguments in
+  r3-r10 and the rest on the stack, a 64-bit one in an aligned register
+  pair; OpenBSD also returns its errors in r0. Linux's `sc` entry
+  overwrites r9-r12 before it saves them (they hold mmap's file offset,
+  and OpenBSD's return guard), so a uprobe on the instruction before
+  each `sc` in a foreign program's code saves them, and the core puts
+  them back (`core/ppc.c`). A new thread's pointer is in r2.
 * OpenBSD's dynamic linker: `mquery` to find room for a library, maps
   with `__MAP_NOREPLACE`, the executable's base in `AT_BASE` for a
   static PIE, and binaries marked `ELFOSABI_OPENBSD`.
@@ -729,7 +741,8 @@ Everything runs on x86-64, with 32-bit x86 programs of illumos, Plan 9
 and the BSDs on the same kernel. FreeBSD, NetBSD, OpenBSD and Plan 9
 also run on arm64, NetBSD, OpenBSD and Plan 9 on mips64 of either
 byte order, NetBSD, OpenBSD and illumos (64- and 32-bit) on
-sparc64, and FreeBSD and Plan 9 on big-endian ppc64. The plan for other
+sparc64, FreeBSD and Plan 9 on big-endian ppc64, and NetBSD, OpenBSD
+and Plan 9 32-bit powerpc programs on it. The plan for other
 architectures, in this order:
 
 1. **386** (32-bit x86 on an x86-64 kernel): illumos, Plan 9 and the
@@ -775,8 +788,8 @@ architectures, in this order:
    release). Still to do: OpenBSD powerpc64 and FreeBSD powerpc64le,
    which are little-endian (a little-endian kernel and harness; the
    module code should carry over), and AIX (see 5). **power**
-   (32-bit): Plan 9 `qc`/`ql` and NetBSD evbppc programs, as 32-bit
-   tasks on ppc64.
+   (32-bit): Plan 9 `qc`/`ql`, NetBSD evbppc and OpenBSD macppc done,
+   as 32-bit tasks on ppc64. FreeBSD dropped 32-bit powerpc after 14.
 7. **risc-v** (FreeBSD, NetBSD and OpenBSD have riscv64 releases; 9front
    has no risc-v compiler).
 8. **m68k**, last: 9front still has 68000 and 68020 compilers

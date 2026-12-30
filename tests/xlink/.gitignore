@@ -18,3 +18,5 @@ armv7/
 mips64el/
 mips64/
 sparc64/
+ppc64/
+ppc/

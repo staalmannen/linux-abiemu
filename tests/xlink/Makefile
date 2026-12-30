@@ -183,6 +183,34 @@ sparc64/%-openbsd: %.c start-openbsd-sparc64.S
 	   --hash-style=sysv sparc64/start-openbsd.o $@.o \
 	   $(wildcard $(OBS64)/usr/lib/libpthread.so.*) $(wildcard $(OBS64)/usr/lib/libc.so.*)
 
+# 32-bit powerpc against the bsdppc roots (fetch-roots.sh bsdppc), into
+# ppc/, run as 32-bit tasks in a ppc64 guest (make ppc)
+CCP32 ?= powerpc64-linux-gnu-gcc -m32
+LDP32 ?= powerpc64-linux-gnu-ld -m elf32ppc
+CFLAGSP32 = -O1 -fno-stack-protector -fno-pie -fno-builtin -msdata=none
+NBP32 = $(ROOTS)/bsdppc/netbsd
+OBP32 = $(ROOTS)/bsdppc/openbsd
+PROGSP32 = $(if $(wildcard $(NBP32)/usr/lib/libpthread.so.1),ppc/pthreads-netbsd ppc/pshared-netbsd) \
+	$(if $(wildcard $(OBP32)/usr/lib/libpthread.so.*),ppc/pthreads-openbsd)
+
+ppc: $(PROGSP32)
+
+ppc/%-netbsd: %.c start-netbsd-ppc.S
+	@mkdir -p ppc
+	$(CCP32) $(CFLAGSP32) -DOS_NETBSD -c $*.c -o $@.o
+	$(CCP32) -c start-netbsd-ppc.S -o ppc/start-netbsd.o
+	$(LDP32) -o $@ -no-pie --secure-plt --dynamic-linker=/usr/libexec/ld.elf_so \
+	   --hash-style=sysv ppc/start-netbsd.o $@.o \
+	   $(NBP32)/usr/lib/libpthread.so.1 $(NBP32)/usr/lib/libc.so.12
+
+ppc/%-openbsd: %.c start-openbsd-ppc.S
+	@mkdir -p ppc
+	$(CCP32) $(CFLAGSP32) -DOS_OPENBSD -c $*.c -o $@.o
+	$(CCP32) -c start-openbsd-ppc.S -o ppc/start-openbsd.o
+	$(LDP32) -o $@ -no-pie --secure-plt --dynamic-linker=/usr/libexec/ld.so \
+	   --hash-style=sysv ppc/start-openbsd.o $@.o \
+	   $(wildcard $(OBP32)/usr/lib/libpthread.so.*) $(wildcard $(OBP32)/usr/lib/libc.so.*)
+
 # 32-bit arm builds against the armv7 roots (fetch-roots.sh bsdarmv7),
 # into armv7/, run as AArch32 tasks in an arm64 guest (make armv7)
 CC32A ?= arm-linux-gnueabihf-gcc

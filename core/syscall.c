@@ -476,14 +476,15 @@ static void abi_save_regs(struct abi_ctx *ctx, struct pt_regs *regs)
 
 /*
  * Everything a native call may change, but r1, the stack pointer, and
- * r13, the thread pointer, which clone() may have set in a new thread
+ * the thread pointer (r13, or r2 in a 32-bit program), which clone()
+ * may have set in a new thread
  */
 static void abi_restore_regs(struct abi_ctx *ctx, struct pt_regs *regs)
 {
-	int i;
+	int i, tp = abi_user32(regs) ? 2 : 13;
 
 	for (i = 0; i < 32; i++)
-		if (i != 1 && i != 13)
+		if (i != 1 && i != tp)
 			regs->gpr[i] = ctx->sv_x[i];
 	regs->ccr = ctx->sv_ccr;
 	regs->ctr = ctx->sv_ctr;

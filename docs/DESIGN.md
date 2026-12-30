@@ -1077,6 +1077,47 @@ The ppc64 port (`ABI_ARCH_PPC`) is for a big-endian ELFv2 kernel with
   32-bit ones, and 9l's library records (`to.offset == -1`) never
   match. The test compares `9c -S` listings on power64.
 
+### 32-bit powerpc on ppc64
+
+32-bit programs (Plan 9 power, NetBSD evbppc, OpenBSD macppc) run as
+compat tasks (`TIF_32BIT`, ELF `EM_PPC` or `Q_MAGIC`):
+
+* Linux's numbers are the same as for 64-bit programs. A native call
+  that differs for 32-bit tasks goes to the compat one (`ABI_NR_COMPAT`),
+  with a 64-bit argument as a register pair, high word first
+  (`abi_ppc32_pair()`).
+* BSD calls: the number in `r0`, word arguments in r3-r10, then the
+  stack from `sp + 8`; a 64-bit argument starts at an even word (an odd
+  register), high word first. `syscall` (0) takes the number from `r3`,
+  `__syscall` (198) from the low word of the quad in r3:r4.
+* Linux's `sc` entry uses r9-r12 as scratch before it saves them
+  (they read 0 at `sys_enter` and on return). The BSDs need them:
+  mmap's offset is in r9:r10, and OpenBSD's stubs keep their return
+  guard in r11 and r12 across the call. When a foreign 32-bit program
+  maps code (exec and every `PROT_EXEC` mmap of a file), `core/ppc.c`
+  puts a uprobe on the instruction before each `sc`, unless that
+  instruction branches or writes r9-r12. The libc stubs have
+  `li r0,N` there, which uprobes emulate without a single step. The
+  handler saves r9-r12 and the address after the `sc`. A call from
+  there takes them as its arguments, and the exit puts them back. A
+  restarted call goes back onto the `li` so that it is seen again, and
+  a fork or clone child gets them from the parent's saved registers.
+* OpenBSD returns `r0` = 0 on success, and `r0` = `r3` = errno with
+  CR0.SO on error (`ppc_r0_err`). The value goes to `dar` while `r0`
+  still holds the skip marker, and the exit path restores it.
+* A thread's pointer is `r2` (`CLONE_SETTLS` sets it for a 32-bit task),
+  so the core's register restore after a native clone leaves `r2` alone
+  for 32-bit tasks, as it does `r13` for 64-bit ones.
+* Signals: Linux's compat rt frame has the siginfo at `r1 + 80` and the
+  ucontext at `+ 208`, with `uc_regs` pointing at 48 32-bit `mc_gregs`.
+  NetBSD's frame has a ucontext with 39 gregs (r0-r31, cr, lr, pc, msr,
+  ctr, xer, mq) and `_UC_TLSBASE` (r2). OpenBSD's has a sigcontext with a
+  trapframe. Each handler is called with `lr` at the trampoline, which
+  comes back through the personality's sigreturn into the Linux frame.
+* Exec: NetBSD's `_start(argc, argv, envp, obj, cleanup, ps_strings)`
+  in r3-r8. OpenBSD has argc, argv, envp and the environment count in
+  r3-r6, with `r1` 32 bytes below the arguments.
+
 ## OpenBSD's dynamic linker
 
 OpenBSD's `ld.so` was first run here with the i386 base set. It needs:
