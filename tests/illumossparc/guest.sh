@@ -4,8 +4,10 @@
 # (machine=sun4: libc's sun4u routines need a %gsr that QEMU loses)
 cd /mod; insmod abiemu.ko; insmod abi_bsd.ko; insmod abi_illumos.ko machine=sun4
 R=/roots/illumossparc
-mount -t devtmpfs dev $R/dev; mkdir -p $R/tmp
+mount -t devtmpfs dev $R/dev; mkdir -p $R/tmp $R/proc
+mount -t ilproc none $R/proc
 printf 'b\na\na\n' > $R/tmp/u
+printf '::bp main\n::run 1\n$c\n::step\n::delete all\n:c\n::quit\n' > $R/tmp/mdb.in
 fails=0
 check() {	# check name pattern command...
 	name=$1 pat=$2; shift 2
@@ -44,6 +46,18 @@ check "sh: files" "data*f2" /usr/bin/sh -c 'cd /tmp && /usr/bin/echo data > f1 &
 check "sh: trap" "trapped*after" /usr/bin/sh -c 'trap "echo trapped" USR1; kill -USR1 $$; echo after'
 check "sh: wait" "waited 0" /usr/bin/sh -c '/usr/bin/sleep 1 & wait; echo waited $?'
 check "sh: status" "3" /usr/bin/sh -c '/usr/bin/sh -c "exit 3"; echo $?'
+# /proc: the p-tools, truss and mdb, on 32- and 64-bit targets
+check "ps -ef" "*PID*sh*ps*" /usr/bin/sh -c "/usr/bin/ps -ef"
+check "pfiles" "*rlimit*S_IFCHR*" /usr/bin/sh -c '/usr/bin/pfiles $$'
+check "pstack" "*nanosleep*" /usr/bin/sh -c '/usr/bin/sleep 3 & /usr/bin/sleep 1; /usr/bin/pstack $!'
+check "pmap 64" "*libc.so.1*total*" /usr/bin/sh -c '/usr/bin/sparcv9/ksh93 -c "/usr/bin/sparcv9/pmap \$\$"'
+check "pldd 64" "*libc.so.1*" /usr/bin/sh -c '/usr/bin/sparcv9/ksh93 -c "/usr/bin/pldd \$\$"'
+check "truss" "*execve*nanosleep*_exit*" /usr/bin/truss /usr/bin/sleep 1
+check "truss -f" "*vfork*execve*_exit*" /usr/bin/truss -f /usr/bin/sh -c '/usr/bin/true; /usr/bin/true'
+check "truss -p" "*nanosleep*_exit*" /usr/bin/sh -c '/usr/bin/sleep 3 & /usr/bin/sleep 1; /usr/bin/truss -p $!'
+check "mdb 32" "*stop at main*main+4*" /usr/bin/sh -c '/usr/bin/mdb /usr/bin/sleep < /tmp/mdb.in'
+check "mdb 64" "*stop at main*main+4*" /usr/bin/sh -c '/usr/bin/sparcv9/mdb /usr/bin/sparcv9/ksh93 < /tmp/mdb.in'
+check "mdb -p" "*stop at exit*libc.so.1\`exit*" /usr/bin/sh -c '/usr/bin/sleep 4 & /usr/bin/sleep 1; printf "::bp exit\n:c\n::quit\n" | /usr/bin/sparcv9/mdb -p $!'
 dmesg | grep -E "BUG|Oops|WARNING|bad signal frame|unimplemented"
 echo "illumossparc fails: $fails"
 [ $fails = 0 ] && echo "RESULT illumossparc: PASS" || echo "RESULT illumossparc: FAIL"

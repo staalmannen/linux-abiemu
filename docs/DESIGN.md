@@ -971,9 +971,27 @@ The `illumos` module also builds for sparc64 (`illumos/sparc.c`), for
   native Linux programs too, so the tests load the module with
   `machine=sun4`, a name with no such routines, and libc uses its
   generic ones.
-* Not yet: `/proc`, whose `lwpstatus` and register files have the
-  amd64 and i386 layouts (`illumos/noproc.c` stands in for it on
-  sparc).
+* `/proc` has the SPARC register sets: 38 general registers (`%g`,
+  `%o`, `%l`, `%i`, then `%ccr` or `%psr`, `%pc`, `%npc`, `%y`, `%asi`,
+  `%fprs`), 32 bits wide for a V8+ process, and the V9 and V8 FP sets
+  from Linux's `NT_PRFPREG`. A stop in a system call shows the `%pc`
+  and `%npc` after the `ta` instruction, not the relay where the
+  module catches it; registers a debugger sets at a stop are applied
+  by task work, since Linux reads `%tnpc` for the return before the
+  `sys_exit` tracepoint.
+* Linux has no single step on sparc64, so `PRSTEP` plants `ta 1` (the
+  breakpoint) on the instruction at `%npc` (and, for an annulled
+  branch, at both of its targets) and takes it out at the next stop.
+  Faults show `%tpc`, the trapping instruction, as their address.
+* Not yet: watchpoints (`illumos/nowatch.c`), which on amd64 use the
+  debug registers.
+* SPARC libc's mutex lock word differs from x86's: the lock byte is
+  set to `0xff` by `ldstub` and the waiters flag is the last byte, so
+  `lwp_mutex_*` use per-architecture masks; `mutex_type` is 16 bits.
+* 64-bit sparc Linux has no `pause()`; it is `ppoll()` of nothing.
+  sparc64 maps a 64-bit process's libraries above 2^63, so `pread()`
+  of `/proc/N/as` at such an offset (a negative `off_t`) is passed to
+  `/proc` directly.
 
 Plan 9 sparc programs (`kc`/`kl`) are not supported, as they cannot
 work under Linux's window handling. kencc's sparc code is flat: it never

@@ -465,10 +465,35 @@ static long openbsd_sys_kbind(struct abi_ctx *ctx)
 
 	if (!ctx->args[0])
 		return 0;
-	if (psize < sizeof(*kb) || psize > sizeof(buf))
-		return -EINVAL;
-	if (copy_from_user(buf, (void __user *)ctx->args[0], psize))
-		return -EFAULT;
+	if (abi_user32(current_pt_regs())) {
+		/* 32-bit: { void *kb_addr; size_t kb_size; } blocks: widen */
+		u8 in[KBIND_BLOCK_MAX * 8 + KBIND_DATA_MAX];
+		u32 *k32 = (u32 *)in;
+
+		if (psize < 8 || psize > sizeof(in))
+			return -EINVAL;
+		if (copy_from_user(in, (void __user *)ctx->args[0], psize))
+			return -EFAULT;
+		for (s = psize, count = 0; s >= 8 && count < KBIND_BLOCK_MAX; ) {
+			u32 sz = k32[2 * count + 1];
+
+			kb[count].kb_addr = k32[2 * count];
+			kb[count].kb_size = sz;
+			count++;
+			s -= 8;
+			if (sz > s)
+				return -EINVAL;
+			s -= sz;
+		}
+		/* the data follows the blocks */
+		memcpy(&kb[count], in + 8 * count, psize - 8 * count);
+		psize += 8 * count;
+	} else {
+		if (psize < sizeof(*kb) || psize > sizeof(buf))
+			return -EINVAL;
+		if (copy_from_user(buf, (void __user *)ctx->args[0], psize))
+			return -EFAULT;
+	}
 	for (s = psize, count = 0; s > 0 && count < KBIND_BLOCK_MAX; count++) {
 		if (s < sizeof(*kb))
 			return -EINVAL;

@@ -610,7 +610,10 @@ Working (tested):
   commands, both the 64-bit (sparcv9) ones (`ls`, `wc`, `cut`, `uniq`,
   `cksum`, `uptime`, ...) and the 32-bit (V8+) ones, the shell (ksh93)
   among them, with pipelines, traps, background jobs, threads, doors
-  and sockets in both models (`make run-sparc64`). Not yet: `/proc`.
+  and sockets in both models, and `/proc` with its tools: `ps`, the
+  p-tools (`pfiles`, `pstack`, `pmap`, `pldd`, ...), `truss` (`-f`,
+  `-p`) and `mdb` (breakpoints, `::step`, `-p`) on 32- and 64-bit
+  targets (`make run-sparc64`). Not yet on sparc: watchpoints.
   Under QEMU load the module with `machine=sun4`: with the real name
   (`sun4u`) libc picks its VIS routines, which need the `%gsr`
   register, and QEMU's sparc64 guests lose it now and then (native
@@ -706,8 +709,8 @@ architectures, in this order:
    Tribblix root. Plan 9 sparc
    programs (9front's `kc`/`kl`) are left out: they cannot run
    correctly on a Linux sparc64 kernel (see "sparc64" in
-   `docs/DESIGN.md`). Still to do: illumos' `/proc` on sparc; then,
-   for older programs, Solaris itself, whose system calls and ELF files
+   `docs/DESIGN.md`). Still to do: watchpoints for illumos on sparc;
+   then, for older programs, Solaris itself, whose system calls and ELF files
    are close to illumos' (Linux had a Solaris layer for sparc until
    2.6.25), for which no root is at hand. Other old
    Unix systems become possible where Linux still runs on their

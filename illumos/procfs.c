@@ -1822,26 +1822,33 @@ static void greg_from32(const u32 *r, u64 *g)
 static void siginfo_to32(const u8 *in, s32 *o)
 {
 	const s32 *a = (const s32 *)in;
+	/* the low word of a 64-bit field at word @i */
+#ifdef __BIG_ENDIAN
+#define LO(i)	((i) + 1)
+#else
+#define LO(i)	(i)
+#endif
 
 	memset(o, 0, 128);
 	o[0] = a[0]; o[1] = a[1]; o[2] = a[2];
 	switch (a[0]) {
 	case 4: case 5: case 8: case 10: case 11:	/* faults */
-		o[3] = a[4];			/* addr */
+		o[3] = a[LO(4)];		/* addr */
 		o[4] = a[6];			/* trapno */
-		o[5] = a[8];			/* pc */
+		o[5] = a[LO(8)];		/* pc */
 		break;
 	case 18:				/* SIGCHLD */
 		o[3] = a[4];			/* pid */
-		o[4] = a[6];			/* utime */
+		o[4] = a[LO(6)];		/* utime */
 		o[5] = a[8];			/* status */
-		o[6] = a[10];			/* stime */
+		o[6] = a[LO(10)];		/* stime */
 		break;
 	default:
 		o[3] = a[4];			/* pid */
 		o[4] = a[5];			/* uid */
-		o[5] = a[6];			/* value */
+		o[5] = a[6];			/* value (sival_int) */
 	}
+#undef LO
 }
 
 /* struct sigaction: { flags, pad, handler (8), mask[4] } -> 32-bit */
