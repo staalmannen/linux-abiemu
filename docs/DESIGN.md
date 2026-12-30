@@ -1101,7 +1101,12 @@ compat tasks (`TIF_32BIT`, ELF `EM_PPC` or `Q_MAGIC`):
   handler saves r9-r12 and the address after the `sc`. A call from
   there takes them as its arguments, and the exit puts them back. A
   restarted call goes back onto the `li` so that it is seen again, and
-  a fork or clone child gets them from the parent's saved registers.
+  a fork or clone child gets them from the parent's saved registers. A
+  signal handler's own calls replace the saved copy, so a BSD sigreturn
+  to an `sc` (a call that restarts, or a signal that came between the
+  uprobe and the `sc`) saves r9-r12 again from the frame. It reads the
+  instruction with `access_process_vm(FOLL_FORCE)`, because OpenBSD's
+  text is execute-only.
 * OpenBSD returns `r0` = 0 on success, and `r0` = `r3` = errno with
   CR0.SO on error (`ppc_r0_err`). The value goes to `dar` while `r0`
   still holds the skip marker, and the exit path restores it.

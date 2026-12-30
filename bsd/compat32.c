@@ -22,6 +22,7 @@
 #include <linux/statfs.h>
 #include <linux/file.h>
 #include <linux/fcntl.h>
+#include <linux/mm.h>
 #include <abiemu/abiemu.h>
 #include <abiemu/bsd.h>
 
@@ -366,7 +367,7 @@ long abi_bsd_sigppc_put(struct abi_ctx *ctx, unsigned long lframe,
 			const u32 *g, u64 lmask)
 {
 	static const u8 keep[] = { PT_NIP, PT_LNK, PT_CTR, PT_XER, PT_CCR };
-	u32 m[2] = { lmask, lmask >> 32 }, lg[ABI_PPC_NGREG], mc;
+	u32 m[2] = { lmask, lmask >> 32 }, lg[ABI_PPC_NGREG], mc, insn;
 	int i;
 
 	if (get_user(mc, (u32 __user *)(lframe + PPC_UC_REGS)) ||
@@ -378,6 +379,20 @@ long abi_bsd_sigppc_put(struct abi_ctx *ctx, unsigned long lframe,
 	if (copy_to_user((void __user *)(unsigned long)mc, lg, sizeof(lg)) ||
 	    copy_to_user((void __user *)(lframe + PPC_UC_MASK), m, sizeof(m)))
 		return -EFAULT;
+	/*
+	 * Back onto an sc: a call the signal interrupted is restarted, or
+	 * the signal came between the uprobe before the sc and the sc.  Its
+	 * r9-r12 are in the frame, but the entry loses them again, and the
+	 * handler's own calls have replaced the copy core/ppc.c kept.
+	 */
+	if (access_process_vm(current, g[PT_NIP], &insn, sizeof(insn),
+			      FOLL_FORCE) == sizeof(insn) &&	/* (execute-only) */
+	    insn == 0x44000002) {
+		for (i = 0; i < 4; i++)
+			ctx->sv_hi[i] = g[9 + i];
+		ctx->sv_hi_pc = g[PT_NIP] + 4;
+		ctx->sv_hi_li = false;
+	}
 	return abi_sigreturn(ctx, lframe);
 }
 EXPORT_SYMBOL_GPL(abi_bsd_sigppc_put);

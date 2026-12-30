@@ -342,6 +342,9 @@ static long netbsd_getcontext32(struct abi_ctx *ctx)
 		size = 48 + 39 * 4;
 	}
 #elif !defined(ABI_ARCH_X86_64)
+	(void)regs;
+	(void)g;
+	(void)size;
 	return -ENOSYS;
 #else
 	{
