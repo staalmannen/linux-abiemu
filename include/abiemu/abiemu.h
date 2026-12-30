@@ -505,6 +505,17 @@ struct abi_linux_sigframe {
 	struct siginfo		info;
 	struct ucontext		uc;
 };
+
+/*
+ * What is always there: Linux pushes only as much of __reserved as it has
+ * records for, so near the top of a stack the whole struct is not mapped.
+ */
+#define ABI_SIGFRAME_COPY \
+	offsetof(struct abi_linux_sigframe, uc.uc_mcontext.__reserved)
+#endif
+
+#ifndef ABI_SIGFRAME_COPY
+#define ABI_SIGFRAME_COPY	sizeof(struct abi_linux_sigframe)
 #endif
 
 /*

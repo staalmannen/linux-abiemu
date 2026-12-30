@@ -389,7 +389,7 @@ int freebsd_sig_deliver(struct abi_ctx *ctx, int lsig, unsigned long handler,
 		err = -ENOMEM;
 		goto out;
 	}
-	if (copy_from_user(lf, (void __user *)lframe, sizeof(*lf)))
+	if (copy_from_user(lf, (void __user *)lframe, ABI_SIGFRAME_COPY))
 		goto out;
 	sc = &lf->uc.uc_mcontext;
 	f->magic = FREEBSD_FRAME_MAGIC;
@@ -746,7 +746,7 @@ int freebsd_sig_deliver(struct abi_ctx *ctx, int lsig, unsigned long handler,
 		err = -ENOMEM;
 		goto out;
 	}
-	if (copy_from_user(lf, (void __user *)lframe, sizeof(*lf)))
+	if (copy_from_user(lf, (void __user *)lframe, ABI_SIGFRAME_COPY))
 		goto out;
 	sc = (struct sigcontext *)&lf->uc.uc_mcontext;
 	info = (kernel_siginfo_t *)&lf->info;
