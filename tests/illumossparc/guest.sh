@@ -8,6 +8,18 @@ mount -t devtmpfs dev $R/dev; mkdir -p $R/tmp $R/proc
 mount -t ilproc none $R/proc
 printf 'b\na\na\n' > $R/tmp/u
 printf '::bp main\n::run 1\n$c\n::step\n::delete all\n:c\n::quit\n' > $R/tmp/mdb.in
+# watchpoint targets (xlink/watch.c), and mdb scripts for them
+for p in watch-illumos watch32-illumos; do
+	[ -e /t/$p ] && cp /t/$p $R/tmp/$p && chmod +x $R/tmp/$p
+done
+wpin() {	# wpin file 'addr::wp -flag'
+	printf 'main::bp\n::run\n%s\n:c\n::status\n::delete all\n:c\n::quit\n' "$2" > $R/tmp/$1
+}
+wpin wpw.in 'counter::wp -w'
+wpin wpr.in 'table+0x10::wp -r'
+wpin wpr32.in 'table+8::wp -r'
+wpin wpx.in 'tick::wp -x'
+wpin wpk.in 'buf::wp -w'
 fails=0
 check() {	# check name pattern command...
 	name=$1 pat=$2; shift 2
@@ -58,6 +70,17 @@ check "truss -p" "*nanosleep*_exit*" /usr/bin/sh -c '/usr/bin/sleep 3 & /usr/bin
 check "mdb 32" "*stop at main*main+4*" /usr/bin/sh -c '/usr/bin/mdb /usr/bin/sleep < /tmp/mdb.in'
 check "mdb 64" "*stop at main*main+4*" /usr/bin/sh -c '/usr/bin/sparcv9/mdb /usr/bin/sparcv9/ksh93 < /tmp/mdb.in'
 check "mdb -p" "*stop at exit*libc.so.1\`exit*" /usr/bin/sh -c '/usr/bin/sleep 4 & /usr/bin/sleep 1; printf "::bp exit\n:c\n::quit\n" | /usr/bin/sparcv9/mdb -p $!'
+# watchpoints (by page protection): written, read, executed, and the
+# kernel writing (a read() into the area), 64- and 32-bit
+if [ -e $R/tmp/watch-illumos ]; then
+	for b in "64:/usr/bin/sparcv9/mdb /tmp/watch-illumos:" "32:/usr/bin/mdb /tmp/watch32-illumos:32"; do
+		w=${b%%:*}; r=${b#*:}; m=${r%:*}; s=${r##*:}
+		check "mdb $w ::wp -w" "*stop on write of*counter*write access to*" /usr/bin/sh -c "$m < /tmp/wpw.in"
+		check "mdb $w ::wp -r" "*stop on read of*table+*read access to*counter 3 sum 6 buf abcdefgh*" /usr/bin/sh -c "$m < /tmp/wpr$s.in"
+		check "mdb $w ::wp -x" "*stop on exec of*tick*execute access to*" /usr/bin/sh -c "$m < /tmp/wpx.in"
+		check "mdb $w ::wp -w, kernel" "*stopped after a watchpoint (write access to*counter 3 sum 6 buf abcdefgh*" /usr/bin/sh -c "$m < /tmp/wpk.in"
+	done
+fi
 dmesg | grep -E "BUG|Oops|WARNING|bad signal frame|unimplemented"
 echo "illumossparc fails: $fails"
 [ $fails = 0 ] && echo "RESULT illumossparc: PASS" || echo "RESULT illumossparc: FAIL"

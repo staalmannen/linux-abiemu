@@ -982,8 +982,28 @@ The `illumos` module also builds for sparc64 (`illumos/sparc.c`), for
   breakpoint) on the instruction at `%npc` (and, for an annulled
   branch, at both of its targets) and takes it out at the next stop.
   Faults show `%tpc`, the trapping instruction, as their address.
-* Not yet: watchpoints (`illumos/nowatch.c`), which on amd64 use the
-  debug registers.
+* Watchpoints (`illumos/pagewatch.c`): sparc64 Linux has no hardware
+  breakpoints, so it is done as illumos itself does it. The pages an
+  area is on lose the permissions it watches (all of them for reads,
+  since an executable page is readable on sparc64). A fault in an area,
+  for an access it watches, is a `FLTWATCH` stop before the access
+  (`WA_TRAPAFTER`: after it); libproc then takes the area away, steps,
+  and puts it back. Any other fault on those pages is stepped over
+  with the pages open (the software step above). Whether an access is
+  a read or a write, and its exact address and size, come from the
+  instruction (the kernel's fault address is not always exact), with
+  `%l`/`%i` read from the flushed register window. The kernel cannot
+  copy through a protected page, so the pages are open while any
+  thread of the process is in a system call; a write by the kernel
+  into an area shows as its contents changing and is reported at the
+  call's exit, after the access (its reads are not seen). The pages
+  are changed by the process itself (`sys_mprotect`, found with a
+  kprobe), so a setting takes effect when its threads next leave the
+  kernel. Not here: accesses by other threads while the pages are open
+  for one, and the kernel's register window spills onto a watched
+  stack page.
+* `pr_wflags` in `prwatch_t` is an `int` at offset 16: on big-endian
+  it is the upper half of that 64-bit word.
 * SPARC libc's mutex lock word differs from x86's: the lock byte is
   set to `0xff` by `ldstub` and the waiters flag is the last byte, so
   `lwp_mutex_*` use per-architecture masks; `mutex_type` is 16 bits.

@@ -372,6 +372,7 @@ int abi_elf_interp(struct linux_binprm *bprm, const struct elfhdr *eh,
 #define ABI_TRAMP_RELAY		64
 #define ABI_TRAMP_RELAY32	96
 /* task_work_add(), which sparc64 kernels do not export */
+long abi_mprotect(unsigned long start, size_t len, unsigned long prot);
 int abi_task_work_add(struct task_struct *t, struct callback_head *cb,
 		      enum task_work_notify_mode mode);
 /* resume the current task at @tpc, @tnpc once it leaves the kernel */

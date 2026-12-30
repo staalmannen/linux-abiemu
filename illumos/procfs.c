@@ -2628,7 +2628,8 @@ static int ctl_op(struct ctlfile *cf, long code, const void *arg)
 			err = -ENOENT;
 			break;
 		}
-		err = ilctl_watch(c, t, w[0], w[1], (int)w[2]);
+		/* (pr_wflags: an int at offset 16, either byte order) */
+		err = ilctl_watch(c, t, w[0], w[1], *(const s32 *)&w[2]);
 		put_task_struct(t);
 		break;
 	}
@@ -2698,8 +2699,9 @@ static void ctl_widen32(long code, const void *in, void *out)
 		 * are above 2 GB) */
 		o[0] = a[0]; o[1] = a[1]; o[2] = a[2];
 		break;
-	case PCWATCH:
-		o[0] = a[0]; o[1] = a[1]; o[2] = (s32)a[2];
+	case PCWATCH:			/* pr_wflags as in prwatch_t */
+		o[0] = a[0]; o[1] = a[1]; o[2] = 0;
+		*(s32 *)&o[2] = a[2];
 		break;
 	default:
 		memcpy(out, in, ctl_argsize(code) > 0 ? ctl_argsize(code) : 0);

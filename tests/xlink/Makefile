@@ -122,8 +122,8 @@ PROGSS64 = $(if $(wildcard $(OBS64)/usr/lib/libpthread.so.*),sparc64/pthreads-op
 	$(if $(wildcard $(NBS64)/usr/lib/libpthread.so.1),sparc64/pthreads-netbsd sparc64/pshared-netbsd)
 
 ILS64 = $(ROOTS)/illumossparc
-PROGSS64 += $(if $(wildcard $(ILS64)/lib/sparcv9/libc.so.1),$(foreach p,pthreads sockets doors,sparc64/$(p)-illumos))
-PROGSS64 += $(if $(wildcard $(ILS64)/lib/libc.so.1),$(foreach p,pthreads sockets doors,sparc64/$(p)32-illumos))
+PROGSS64 += $(if $(wildcard $(ILS64)/lib/sparcv9/libc.so.1),$(foreach p,pthreads sockets doors watch,sparc64/$(p)-illumos))
+PROGSS64 += $(if $(wildcard $(ILS64)/lib/libc.so.1),$(foreach p,pthreads sockets doors watch,sparc64/$(p)32-illumos))
 sparc64: $(PROGSS64)
 
 # illumos sparcv9 (fetch-roots.sh roots illumossparc): ld.so.1 as the

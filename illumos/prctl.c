@@ -234,7 +234,7 @@ static void il_pc_keep(unsigned long tpc, unsigned long tnpc)
  */
 #define IL_SPARC_BPT	0x91d02001u		/* ta 1 */
 
-static void il_step_remove(struct ilthr *th)
+void il_step_remove(struct ilthr *th)
 {
 	u32 cur;
 	int i;
@@ -268,7 +268,7 @@ static void il_step_add(struct ilthr *th, unsigned long va)
 	th->stepva[th->nstep++] = va;
 }
 
-static void il_step_plant(struct ilthr *th)
+void il_step_plant(struct ilthr *th)
 {
 	unsigned long pc, npc;
 	u32 in;
@@ -335,6 +335,7 @@ static void il_stop(struct ilctl *c, int why, int what)
 	wait_event_killable(c->wq, READ_ONCE(th->run));
 #ifdef ABI_ARCH_SPARC
 	il_pc_keep(tpc, tnpc);
+	ilctl_watch_sync(c);		/* a watch setting made at the stop */
 	if (READ_ONCE(th->step) && !fatal_signal_pending(current))
 		il_step_plant(th);
 #endif
@@ -1213,6 +1214,7 @@ struct ilsigw {
 	struct callback_head	cb;
 	int			sig;	/* Linux number */
 	int			flt;	/* illumos fault, if one */
+	bool			wpg;	/* a page watch fault (pagewatch.c) */
 	kernel_siginfo_t	info;
 };
 
@@ -1346,6 +1348,18 @@ static void il_sig_work(struct callback_head *cb)
 	if (!th)
 		goto out;
 #ifdef ABI_ARCH_SPARC
+	if (w->wpg) {			/* a watched page, or a step over one */
+		switch (ilctl_watch_fault(c, th, w->sig, &w->info)) {
+		case IL_WF_DROP:
+			sig_drop(c, th, w->sig, taken);
+			goto out;
+		case IL_WF_TRACE:	/* that step was the debugger's too */
+			th->step = false;
+			w->flt = set_has(c->flttrace, 4, FLTTRACE) ? FLTTRACE : 0;
+			w->info.si_code = TRAP_TRACE;
+			break;
+		}
+	}
 	if (w->sig == SIGTRAP && th->step && th->nstep) {
 		unsigned long pc = il_trap_pc();
 		int i;
@@ -1424,7 +1438,7 @@ static void il_sig_probe(void *data, int sig, struct kernel_siginfo *info,
 	struct ilctl *c;
 	kernel_siginfo_t ki;
 	int isig, flt = 0;
-	bool want = false;
+	bool want = false, wpg = false;
 
 	if (result != TRACE_SIGNAL_DELIVERED || sig == SIGKILL ||
 	    sig == SIGSTOP || (t->flags & PF_EXITING))
@@ -1443,7 +1457,8 @@ static void il_sig_probe(void *data, int sig, struct kernel_siginfo *info,
 		flt = fault_of(sig, &ki);
 		if (flt && !set_has(c->flttrace, 4, flt))
 			flt = 0;
-		want = flt || (isig && set_has(c->sigtrace, 4, isig));
+		wpg = t == current && ilctl_watch_fault_probe(c, sig, &ki);
+		want = wpg || flt || (isig && set_has(c->sigtrace, 4, isig));
 		if (want && sig <= BITS_PER_LONG)
 			set_bit(sig - 1, &c->sigq);
 	}
@@ -1456,6 +1471,7 @@ static void il_sig_probe(void *data, int sig, struct kernel_siginfo *info,
 	init_task_work(&w->cb, il_sig_work);
 	w->sig = sig;
 	w->flt = flt;
+	w->wpg = wpg;
 	w->info = ki;
 	if (il_task_work_add(t, &w->cb, TWA_SIGNAL))
 		kfree(w);
