@@ -622,6 +622,54 @@ long abi_native(struct abi_ctx *ctx, int nr, unsigned long a0,
 	return 0;
 }
 EXPORT_SYMBOL_GPL(abi_native);
+#elif defined(ABI_ARCH_M68K)
+static void abi_save_regs(struct abi_ctx *ctx, struct pt_regs *regs)
+{
+	memcpy(ctx->sv_r, ABI_M68K_R(regs), sizeof(ctx->sv_r));
+	ctx->sv_nr = regs->orig_d0;
+}
+
+/* d1-d5 and a0-a2 (the rest are not in the pt_regs; d0 the result) */
+static void abi_restore_regs(struct abi_ctx *ctx, struct pt_regs *regs)
+{
+	memcpy(ABI_M68K_R(regs), ctx->sv_r, 8 * sizeof(long));
+}
+
+/*
+ * A 32-bit kernel: a name is its own call, and ABI_NR_COMPAT + n (the
+ * i386 numbering) is call n, which m68k numbers the same for what the
+ * personalities use it for (_llseek, the time64 calls).  A vfork runs
+ * as a fork: see abi_m68k_leave().
+ */
+long abi_native(struct abi_ctx *ctx, int nr, unsigned long a0,
+		unsigned long a1, unsigned long a2, unsigned long a3,
+		unsigned long a4, unsigned long a5)
+{
+	struct pt_regs *regs = ctx->regs;
+
+	if (nr >= ABI_NR_COMPAT && nr < ABI_NR_COMPAT + 0x10000)
+		nr -= ABI_NR_COMPAT;
+	if (nr == __NR_vfork)
+		nr = __NR_fork;
+	else if (nr == __NR_clone && (a0 & CLONE_VFORK))
+		a0 &= ~(CLONE_VFORK | CLONE_VM);
+	regs->orig_d0 = nr;
+	regs->d1 = a0;
+	regs->d2 = a1;
+	regs->d3 = a2;
+	regs->d4 = a3;
+	regs->d5 = a4;
+	regs->a0 = a5;
+	ctx->state = ABI_ST_NATIVE;
+	return 0;
+}
+EXPORT_SYMBOL_GPL(abi_native);
+
+int abi_nr32(int nr)
+{
+	return nr;
+}
+EXPORT_SYMBOL_GPL(abi_nr32);
 #else
 static void abi_save_regs(struct abi_ctx *ctx, struct pt_regs *regs)
 {
@@ -818,6 +866,8 @@ static void abi_back_up(struct abi_ctx *ctx, struct pt_regs *regs)
 {
 #if defined(ABI_ARCH_X86_64)
 	regs->ax = ctx->sv_nr;		/* the number register held the result */
+#elif defined(ABI_ARCH_M68K)
+	regs->d0 = ctx->sv_nr;		/* the same (a skipped call keeps d0) */
 #elif defined(ABI_ARCH_MIPS)
 	regs->regs[2] = ctx->sv_nr;	/* v0 held the result, a3 the flag */
 	regs->regs[7] = ctx->sv_x[7];

@@ -361,15 +361,28 @@ static int abi_load_binary(struct linux_binprm *bprm)
 void abi_tp_exec(void *data, struct task_struct *tsk, pid_t old_pid,
 		 struct linux_binprm *bprm)
 {
-	const struct abi_personality *p;
 	struct abi_task *t;
 
 	rcu_read_lock();
 	t = abi_task_current(false);
 	if (!t)
 		goto out;
-	p = t->exec_pers;
-	if (p && t->exec_bprm == bprm) {
+	if (t->exec_bprm != bprm)
+		t->exec_pers = NULL;
+	abi_exec_done(t);
+out:
+	rcu_read_unlock();
+}
+
+/*
+ * Brand the new image with the personality that claimed it; the exec
+ * can no longer fail (or, on m68k, has returned 0).  Under RCU.
+ */
+void abi_exec_done(struct abi_task *t)
+{
+	const struct abi_personality *p = t->exec_pers;
+
+	if (p) {
 		unsigned int per;
 
 		/* Careful: p is only valid if it is still registered. */
@@ -386,8 +399,6 @@ void abi_tp_exec(void *data, struct task_struct *tsk, pid_t old_pid,
 	t->exec_bprm = NULL;
 	if (!abi_per_foreign(current->personality & PER_MASK))
 		abi_task_release(t);
-out:
-	rcu_read_unlock();
 }
 
 static struct linux_binfmt abi_binfmt = {

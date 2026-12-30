@@ -24,6 +24,7 @@
  * do); the new name is the process's own and is inherited over fork.
  * It is only the Plan 9 name: the Linux uid stays the same.
  */
+#include <linux/math64.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/miscdevice.h>
@@ -324,7 +325,7 @@ static ssize_t cons_read(struct file *f, char __user *buf, size_t n,
 	}
 	case C_TIME:
 		len = scnprintf(s, sizeof(s), "%12llu %21llu %21llu %21u ",
-				ns / NSEC_PER_SEC, ns, get_jiffies_64(), HZ);
+				div_u64(ns, NSEC_PER_SEC), ns, get_jiffies_64(), HZ);
 		break;
 	case C_PID:
 		len = scnprintf(s, sizeof(s), "%11d ", task_tgid_vnr(current));

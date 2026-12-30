@@ -297,6 +297,10 @@ int p9_dbg_may_access(struct task_struct *t)
 /* power: the interrupt vector, a program check (trap) or a system call */
 #define TYPE_BPT	0x700
 #define TYPE_SYSCALL	0xc00
+#elif defined(ABI_ARCH_M68K)
+/* 68020: the vector offset, of trap #1 (the breakpoint) or trap #0 */
+#define TYPE_BPT	(33 * 4)
+#define TYPE_SYSCALL	(32 * 4)
 #elif defined(ABI_ARCH_MIPS)
 /* mips: the Cause register, whose exception code says Bp or Sys */
 #define TYPE_BPT	(EXCCODE_BP << CAUSEB_EXCCODE)
@@ -362,6 +366,39 @@ static void ureg_to_regs(struct p9_ureg *u, struct pt_regs *r)
 	r->ccr = u->cr;
 }
 #define UREG_TYPE(u)	((u).cause)
+#elif defined(ABI_ARCH_M68K)
+/*
+ * d6, d7 and a3-a6 are in the switch_stack below the pt_regs of a task
+ * stopped in the kernel, where ptrace finds them too
+ */
+static void regs_to_ureg(struct pt_regs *r, struct p9_ureg *u)
+{
+	struct switch_stack *sw = (struct switch_stack *)r - 1;
+
+	memset(u, 0, sizeof(*u));
+	u->r[0] = r->d0; u->r[1] = r->d1; u->r[2] = r->d2; u->r[3] = r->d3;
+	u->r[4] = r->d4; u->r[5] = r->d5; u->r[6] = sw->d6; u->r[7] = sw->d7;
+	u->a[0] = r->a0; u->a[1] = r->a1; u->a[2] = r->a2; u->a[3] = sw->a3;
+	u->a[4] = sw->a4; u->a[5] = sw->a5; u->a[6] = sw->a6;
+	u->sp = u->usp = abi_regs_sp(r);
+	u->sr = r->sr;
+	u->pc = r->pc;
+}
+
+/* (the condition codes of the sr only) */
+static void ureg_to_regs(struct p9_ureg *u, struct pt_regs *r)
+{
+	struct switch_stack *sw = (struct switch_stack *)r - 1;
+
+	r->d0 = u->r[0]; r->d1 = u->r[1]; r->d2 = u->r[2]; r->d3 = u->r[3];
+	r->d4 = u->r[4]; r->d5 = u->r[5]; sw->d6 = u->r[6]; sw->d7 = u->r[7];
+	r->a0 = u->a[0]; r->a1 = u->a[1]; r->a2 = u->a[2]; sw->a3 = u->a[3];
+	sw->a4 = u->a[4]; sw->a5 = u->a[5]; sw->a6 = u->a[6];
+	abi_regs_set_sp(r, u->usp);
+	r->sr = (r->sr & ~0x1f) | (u->sr & 0x1f);
+	r->pc = u->pc;
+}
+#define UREG_TYPE(u)	((u).vo)
 #elif defined(ABI_ARCH_MIPS)
 static void regs_to_ureg(struct pt_regs *r, struct p9_ureg *u)
 {
@@ -549,6 +586,12 @@ static void fp_out(char *buf)
 	for (k = 15; k >= 0; k--)
 		d[2 * k] = (u64)w[2 * k + 1] << 32 | w[2 * k];
 }
+#elif defined(ABI_ARCH_M68K)
+/* (no regsets on m68k but for FDPIC core dumps: fp_regset() is NULL) */
+#define FPSAVE	(3 * 4 + 8 * 12)
+#define LFPSAVE	FPSAVE
+static void fp_in(char *buf) { }
+static void fp_out(char *buf) { }
 #elif defined(ABI_ARCH_PPC)
 /* power's FPsave and Linux's NT_PRFPREG: f0-f31, then the FPSCR */
 #define FPSAVE	(33 * 8)
@@ -564,6 +607,9 @@ static void fp_out(char *buf) { }
 
 static const struct user_regset *fp_regset(struct task_struct *t)
 {
+#ifdef ABI_ARCH_M68K
+	return NULL;
+#else
 	const struct user_regset_view *view = task_user_regset_view(t);
 	unsigned int i;
 
@@ -572,6 +618,7 @@ static const struct user_regset *fp_regset(struct task_struct *t)
 		    view->regsets[i].n * view->regsets[i].size == LFPSAVE)
 			return &view->regsets[i];
 	return NULL;
+#endif
 }
 
 static ssize_t fpregs_rw(struct task_struct *t, char __user *ubuf, size_t n,

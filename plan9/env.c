@@ -69,6 +69,38 @@ static struct p9_egrp p9_egrp0 = {
 	.vars	= LIST_HEAD_INIT(p9_egrp0.vars),
 };
 static DEFINE_XARRAY(p9_etasks);	/* tgid -> its group */
+
+#ifdef CONFIG_TRACEPOINTS
+#define P9_ENV_EXIT_TP	1	/* sched_process_exit drops a process's */
+#else
+/*
+ * No tracepoints (m68k): nothing tells us that a process is gone, and
+ * its tgid may be reused.  Each entry remembers the struct pid it was
+ * made for; one for a struct pid other than the process's is stale.
+ */
+static DEFINE_XARRAY(p9_etask_pids);	/* tgid -> its struct pid */
+#endif
+
+/* the group entry of a process, or NULL */
+static struct p9_egrp *etask_load(struct task_struct *t)
+{
+	struct p9_egrp *g = xa_load(&p9_etasks, task_tgid_nr(t));
+
+#ifndef P9_ENV_EXIT_TP
+	if (g && xa_load(&p9_etask_pids, task_tgid_nr(t)) != task_tgid(t))
+		return NULL;
+#endif
+	return g;
+}
+
+/* the entry (and its struct pid) of a process taken out */
+static struct p9_egrp *etask_erase(struct task_struct *t)
+{
+#ifndef P9_ENV_EXIT_TP
+	put_pid(xa_erase(&p9_etask_pids, task_tgid_nr(t)));
+#endif
+	return xa_erase(&p9_etasks, task_tgid_nr(t));
+}
 static atomic64_t p9_env_ino = ATOMIC64_INIT(2);
 static atomic_t p9_egrp_next = ATOMIC_INIT(0);
 
@@ -130,7 +162,7 @@ static void egrp_put(struct p9_egrp *g)
  */
 static struct p9_egrp *egrp_of(struct task_struct *t)
 {
-	return xa_load(&p9_etasks, task_tgid_nr(t)) ?: &p9_egrp0;
+	return etask_load(t) ?: &p9_egrp0;
 }
 
 static struct p9_egrp *egrp_new(struct p9_egrp *from)
@@ -196,10 +228,23 @@ static int egrp_set(struct task_struct *t, struct p9_egrp *g, gfp_t gfp)
 {
 	void *old;
 
-	if (g == &p9_egrp0)
-		old = xa_erase(&p9_etasks, task_tgid_nr(t));
-	else
+	if (g == &p9_egrp0) {
+		old = etask_erase(t);
+	} else {
+#ifndef P9_ENV_EXIT_TP
+		struct pid *pid = get_pid(task_tgid(t));
+		void *opid = xa_store(&p9_etask_pids, task_tgid_nr(t), pid,
+				      gfp);
+
+		if (xa_is_err(opid)) {
+			put_pid(pid);
+			egrp_put(g);
+			return xa_err(opid);
+		}
+		put_pid(opid);
+#endif
 		old = xa_store(&p9_etasks, task_tgid_nr(t), g, gfp);
+	}
 	if (xa_is_err(old)) {
 		egrp_put(g);
 		return xa_err(old);
@@ -232,19 +277,21 @@ void p9_env_exec(void)
 {
 	struct p9_egrp *g;
 
-	if (xa_load(&p9_etasks, task_tgid_nr(current)))
+	if (etask_load(current))
 		return;
 	g = egrp_new(&p9_egrp0);
 	if (g)
 		egrp_set(current, g, GFP_KERNEL);
 }
 
+#ifdef P9_ENV_EXIT_TP
 /* sched_process_exit: the last thread of a process */
 static void p9_env_exit_probe(void *data, struct task_struct *t)
 {
 	if (thread_group_leader(t))
-		egrp_put(xa_erase(&p9_etasks, task_tgid_nr(t)));
+		egrp_put(etask_erase(t));
 }
+#endif
 
 /*
  * The file system
@@ -258,7 +305,7 @@ static u32 env_id(void)
 	u32 id = 0;
 
 	rcu_read_lock();
-	g = xa_load(&p9_etasks, task_tgid_nr(current));
+	g = etask_load(current);
 	if (g)
 		id = g->id;
 	rcu_read_unlock();
@@ -631,6 +678,7 @@ static struct file_system_type env_fs_type = {
 	.kill_sb		= kill_anon_super,
 };
 
+#ifdef P9_ENV_EXIT_TP
 static struct tracepoint *p9_env_tp;
 
 static void p9_env_find_tp(struct tracepoint *tp, void *priv)
@@ -638,26 +686,33 @@ static void p9_env_find_tp(struct tracepoint *tp, void *priv)
 	if (!strcmp(tp->name, "sched_process_exit"))
 		p9_env_tp = tp;
 }
+#endif
 
 int p9_env_init(void)
 {
 	int err;
 
+#ifdef P9_ENV_EXIT_TP
 	for_each_kernel_tracepoint(p9_env_find_tp, NULL);
 	if (!p9_env_tp)
 		return -ENOENT;
+#endif
 	p9_env_wq = alloc_workqueue("p9env", WQ_UNBOUND, 0);
 	if (!p9_env_wq)
 		return -ENOMEM;
+#ifdef P9_ENV_EXIT_TP
 	err = tracepoint_probe_register(p9_env_tp, p9_env_exit_probe, NULL);
 	if (err)
 		goto err_wq;
+#endif
 	err = register_filesystem(&env_fs_type);
 	if (!err)
 		return 0;
+#ifdef P9_ENV_EXIT_TP
 	tracepoint_probe_unregister(p9_env_tp, p9_env_exit_probe, NULL);
 	tracepoint_synchronize_unregister();
 err_wq:
+#endif
 	destroy_workqueue(p9_env_wq);
 	return err;
 }
@@ -669,8 +724,18 @@ void p9_env_exit(void)
 	unsigned long i;
 
 	unregister_filesystem(&env_fs_type);
+#ifdef P9_ENV_EXIT_TP
 	tracepoint_probe_unregister(p9_env_tp, p9_env_exit_probe, NULL);
 	tracepoint_synchronize_unregister();
+#else
+	{
+		struct pid *pid;
+
+		xa_for_each(&p9_etask_pids, i, pid)
+			put_pid(xa_erase(&p9_etask_pids, i));
+		xa_destroy(&p9_etask_pids);
+	}
+#endif
 	xa_for_each(&p9_etasks, i, g)
 		egrp_put(xa_erase(&p9_etasks, i));
 	xa_destroy(&p9_etasks);

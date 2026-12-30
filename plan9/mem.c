@@ -254,7 +254,8 @@ static int p9_mem_copy(struct p9_mem *m, unsigned long addr, loff_t len)
 			break;
 		}
 		if (memchr_inv(buf, 0, PAGE_SIZE) &&
-		    copy_to_user((void __user *)(addr + off), buf, PAGE_SIZE)) {
+		    copy_to_user((void __user *)(addr + (unsigned long)off),
+				 buf, PAGE_SIZE)) {
 			err = -EFAULT;
 			break;
 		}

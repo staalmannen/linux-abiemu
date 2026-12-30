@@ -9,3 +9,5 @@ abiemu-$(CONFIG_RISCV) += legacy.o
 abiemu-$(CONFIG_MIPS) += legacy.o mips.o
 abiemu-$(CONFIG_SPARC64) += sparc.o
 abiemu-$(CONFIG_PPC64) += ppc.o
+# no tracepoints there: the trap #0 vector instead
+abiemu-$(CONFIG_M68K) += m68k.o m68k-entry.o

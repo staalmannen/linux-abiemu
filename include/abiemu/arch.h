@@ -417,8 +417,69 @@ static inline unsigned long abi_regs_arg0(struct pt_regs *r)	{ return r->orig_a0
 #define ABI_ARCH_SAVED_REGS \
 	unsigned long sv_nr, sv_x[32];
 
+#elif defined(CONFIG_M68K) && defined(CONFIG_MMU) && !defined(CONFIG_COLDFIRE)
+
+#include <asm/traps.h>
+#include <linux/sched/task_stack.h>	/* (current_pt_regs) */
+#define ABI_ARCH_M68K		1
+#define ABI_ARCH_NAME		"m68k"
+#define ABI_SC_INSN_LEN		2	/* trap #0 */
+#define ABI_REDZONE		0
+
+/*
+ * A 32-bit kernel: its tasks take the core's 32-bit paths (the i386
+ * structures, ABI_TRAMP_ADDR32), which are its native ones.  There are
+ * no system call tracepoints on m68k: core/m68k.c takes over the trap
+ * #0 vector and calls the hooks itself (see there).
+ */
+#define abi_arch_user32(r)	true
+
+/*
+ * The system call: the number in d0 (kept in orig_d0), the arguments
+ * in d1-d5 and a0, which the kernel's sys_*() read from this pt_regs
+ * on the stack.  The user stack pointer is not in the pt_regs: it is
+ * the usp register of the current task, thread.usp of another.
+ */
+static inline struct task_struct *abi_m68k_task_of(struct pt_regs *r)
+{
+	return ((struct thread_info *)((unsigned long)r &
+				       ~(THREAD_SIZE - 1)))->task;
+}
+static inline unsigned long abi_regs_nr(struct pt_regs *r)	{ return r->orig_d0; }
+static inline unsigned int abi_sc_insn_len(struct pt_regs *r)	{ return ABI_SC_INSN_LEN; }
+static inline void abi_regs_skip(struct pt_regs *r)		{ r->orig_d0 = -1; }
+static inline unsigned long abi_regs_sp(struct pt_regs *r)
+{
+	struct task_struct *t = abi_m68k_task_of(r);
+
+	return t == current ? rdusp() : t->thread.usp;
+}
+static inline void abi_regs_set_sp(struct pt_regs *r, unsigned long v)
+{
+	struct task_struct *t = abi_m68k_task_of(r);
+
+	if (t == current)
+		wrusp(v);
+	else
+		t->thread.usp = v;
+}
+static inline unsigned long abi_regs_pc(struct pt_regs *r)	{ return r->pc; }
+static inline void abi_regs_set_pc(struct pt_regs *r, unsigned long v) { r->pc = v; }
+static inline unsigned long abi_regs_ret(struct pt_regs *r)	{ return r->d0; }
+static inline void abi_regs_set_ret(struct pt_regs *r, unsigned long v) { r->d0 = v; }
+/* (a signal handler gets its arguments on the stack, as on i386) */
+static inline unsigned long abi_regs_arg0(struct pt_regs *r)	{ return r->d1; }
+
+/* the kernel's sys_*() of a system call, see core/m68k.c */
+void *abi_m68k_sys_fn(int nr);
+
+/* sv_r: d1-d5, a0-a2 and d0, the first nine words of the pt_regs */
+#define ABI_M68K_R(r)		((unsigned long *)(r))
+#define ABI_ARCH_SAVED_REGS \
+	unsigned long sv_nr, sv_r[9];
+
 #else
-#error "abiemu supports x86_64, arm64, mips64, sparc64, ppc64 and riscv64"
+#error "abiemu supports x86_64, arm64, mips64, sparc64, ppc64, riscv64 and m68k"
 #endif
 
 #if defined(ABI_ARCH_ARM64) || defined(ABI_ARCH_RISCV)

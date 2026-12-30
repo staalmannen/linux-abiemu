@@ -246,7 +246,12 @@ static int __maybe_unused p9_decode386(struct abi_ctx *ctx, const char *types)
 			/* a vlong in memory order: big-endian has the high word first */
 			if (IS_ENABLED(CONFIG_CPU_BIG_ENDIAN))
 				swap(lo, hi);
+#ifdef CONFIG_64BIT
 			ctx->args[i] = ((u64)hi << 32) | lo;
+#else
+			ctx->args[i] = lo;	/* see p9_arg64() */
+			ctx->args_hi[i] = hi;
+#endif
 		} else if (ty == 'i') {
 			ctx->args[i] = (long)(s32)lo;
 		} else {
@@ -282,6 +287,15 @@ static int p9_decode(struct abi_ctx *ctx)
 #elif defined(ABI_ARCH_MIPS)
 	/* spim: the number in R1, the arguments on the stack as on 386 */
 	ctx->nr = (u32)ctx->sv_x[1];
+	p9_errsave_take(NULL, 0);
+	if (p9_mlock_prologue(ctx))
+		return 0;
+	if (ctx->nr < ARRAY_SIZE(p9_argtypes))
+		types = p9_argtypes[ctx->nr];
+	return p9_decode386(ctx, types);
+#elif defined(ABI_ARCH_M68K)
+	/* 68020: "MOVL $n, R0; TRAP $0", the arguments at 0(FP), sp + 4 */
+	ctx->nr = (u32)ctx->sv_nr;
 	p9_errsave_take(NULL, 0);
 	if (p9_mlock_prologue(ctx))
 		return 0;
@@ -597,6 +611,9 @@ static int p9_load_binary(struct linux_binprm *bprm)
 #elif defined(ABI_ARCH_PPC) && defined(CONFIG_COMPAT)
 	else if (be32(h) == P9_Q_MAGIC)
 		is386 = true;
+#elif defined(ABI_ARCH_M68K)
+	else if (be32(h) == P9_A_MAGIC)
+		is386 = true;
 #elif defined(ABI_ARCH_ARM64) && defined(CONFIG_COMPAT)
 	else if (be32(h) == P9_E_MAGIC &&
 		 /* system_supports_32bit_el0() but for asymmetric systems */
@@ -780,6 +797,10 @@ static void p9_exec_setup(struct pt_regs *regs)
 		regs->gpr[3] = p9_tos(regs);
 		regs->ctr = regs->link = regs->xer = regs->ccr = 0;
 	}
+#elif defined(ABI_ARCH_M68K)
+	/* _main takes the Tos in R0 (and sets A6 itself) */
+	memset(ABI_M68K_R(regs), 0, 8 * sizeof(long));
+	regs->d0 = p9_tos(regs);
 #else
 	regs->ax = p9_tos(regs);
 	regs->bx = regs->cx = regs->dx = regs->si = regs->di = regs->bp = 0;

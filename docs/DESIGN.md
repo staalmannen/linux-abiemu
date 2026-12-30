@@ -1169,6 +1169,88 @@ the generic entry code, and runs FreeBSD, NetBSD and OpenBSD programs
   cleanup in `a3`. FreeBSD's riscv64 programs have OS/ABI 0 in their
   header and are recognised by their ABI note.
 
+## m68k
+
+The m68k port (`ABI_ARCH_M68K`) is for a Linux m68k kernel with an MMU
+(68020 to 68060, not ColdFire), and runs Plan 9 68020 programs (9front's
+`2c`/`2l`). It is built with the core and the three Plan 9 modules only:
+NetBSD's m68k ports could follow, the illumos and BSD code is not built.
+
+m68k has none of what the other ports stand on: no syscall tracepoints
+(no tracepoints at all), no kprobes and no ftrace. The core hooks the
+system call vector itself (`core/m68k.c`, `core/m68k-entry.S`):
+
+* `abi_m68k_init()` finds the vector table by `movec %vbr` (`vectors`
+  is not exported) and the kernel's `system_call` in its `trap #0`
+  slot (vector 32). It scans `system_call` for the
+  `jsr @(sys_call_table,%d0:l:4)@(0)` that dispatches a call, which
+  gives `sys_call_table` and `ret_from_syscall`, the instruction after
+  it. Loading fails if the pattern is not there.
+* While a personality is registered (`abi_m68k_hook()`), vector 32
+  points at `abi_m68k_trap0`. It builds the same `pt_regs` as
+  `SAVE_ALL_SYS` and calls `abi_m68k_enter()`. For a native task,
+  that returns 0 and the stub restores the registers and jumps to the
+  kernel's own `system_call`, so Linux programs take the usual path
+  (with one exception, below). For a foreign task it runs the core's
+  `abi_sys_enter()`, then the call left in `orig_d0` (if not skipped)
+  through `sys_call_table`, and `abi_m68k_leave()`, the `sys_exit` side,
+  and jumps to `ret_from_syscall` for signals and rescheduling.
+* The `sched_process_exec`, `sched_process_fork` and
+  `sched_process_free` tracepoints are missing too. `execve` of every
+  task goes through the hook, so a successful one calls
+  `abi_exec_done()` (the branding that `abi_tp_exec()` does elsewhere).
+  A foreign fork's fixups run in the parent when the call returns
+  (`abi_tp_fork()`; the kernel is UP and not preemptible there, so
+  the child cannot run before the parent is back in user space, as
+  long as nothing in between sleeps). The child's `fork_return` needs
+  its own first instruction: the hook keeps the child's pc (by pid)
+  and starts it at a `trap #0` in the trampoline page, which takes it
+  back. `vfork` becomes `fork`.
+  An `abi_task` holds a reference to its task, and entries whose task
+  only we still hold are dropped when new ones are made.
+* The `sys_*()` functions read their arguments from the `pt_regs` on
+  the stack: `d1`-`d5`, `a0`. The user stack pointer is not in
+  `pt_regs` (`rdusp` for current, `thread.usp` otherwise). The core
+  treats m68k tasks as 32-bit ones (`abi_user32`), with the i386-like
+  layouts, and the m68k call numbers match i386's for the calls the
+  32-bit paths make (`_llseek`, the time64 calls).
+* Signals: m68k has no `SA_RESTORER`; the kernel puts its own return
+  code in the frame, whose start is `{ pretcode, sig, pinfo, puc }`
+  as on i386. `rt_sigreturn` wants `sp` 4 bytes into it. A bus error
+  leaves the CPU's fault frame in the ucontext after the FPU state
+  (`uc_formatvec` and the extra words): its special status word says
+  whether the access was a write (68030, 68040 and 68060 frames).
+
+Plan 9 68020 programs (`A_MAGIC`, 0x107) have a 32-byte header, text at
+0x2020 and data rounded to 8 KB; the Tos page is at 0xeffff000 and
+`_main` gets it in `R0`. A call is `MOVL $n,R0; TRAP $0; RTS`, with the
+arguments on the stack above the return address and the result in
+`R0`. On a 32-bit kernel a `vlong` argument keeps its high word in
+`args_hi` of the call (`p9_arg64()`: `pread`, `pwrite`, `seek`).
+9front's 2c has a bug that shows only when it runs on a 64-bit host:
+its own `doswit` lacks the cast to `long` of the shared one
+(`cc/pswt.c`), so unsigned cases above 0x7fffffff are sorted as large
+positive numbers while the binary search branches signed. libc's
+`pool.c` (`switch(b->magic)` over its magic numbers) then fails at the
+first `malloc` check. `tests/9frontcross/build.rc` fixes the line and
+builds 2c as a 386 program to cross-compile with.
+Notes build the 68020 `Ureg` (`r0`-`r7`, `a0`-`a6`, `sp`, `usp`,
+`magic`, then `sr`, `pc`, `vo` as 16-bit aligned words) from the
+ucontext's `gregs`, and `noted` writes it back. `/proc/N/regs` takes
+`d6`, `d7` and `a3`-`a6` from the `switch_stack` below the `pt_regs` of
+the stopped task, as ptrace does; m68k has no regsets, so there is no
+`/proc/N/fpregs`.
+
+Without kprobes, `abi_plan9` gets the kernel functions that it would
+have looked up by name (`sys_mount`, `sys_umount`, `sys_mremap`,
+`sys_setpgid`) from `sys_call_table`, and uses its own rwlock for
+`tasklist_lock`, which takes no memory on a UP kernel without lock
+debugging. The 9P error strings are not kept (the kprobe on
+`p9_errstr2errno` fails), `bind -a` and `-b` replace instead of making
+a union (which needs `nd_jump_link()`, found through a kprobe), and
+`/env` checks each entry's `struct pid` instead of dropping it at
+exit.
+
 ## OpenBSD's dynamic linker
 
 OpenBSD's `ld.so` was first run here with the i386 base set. It needs:

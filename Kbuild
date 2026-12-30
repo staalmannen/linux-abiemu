@@ -1,5 +1,11 @@
 # SPDX-License-Identifier: GPL-2.0
 obj-m += core/
+ifdef CONFIG_M68K
+# m68k: Plan 9 (68020) only so far
+obj-m += plan9/
+obj-m += p9net/
+obj-m += p9draw/
+else
 obj-m += bsd/
 # (on ppc64 for their 32-bit powerpc programs: NetBSD has no 64-bit
 # powerpc release, and OpenBSD's powerpc64 is little-endian)
@@ -19,3 +25,4 @@ endif
 # (x86 only so far: its register files and frames are amd64/i386 ones)
 obj-$(CONFIG_X86_64) += illumos/
 obj-$(CONFIG_SPARC64) += illumos/
+endif

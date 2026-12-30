@@ -222,6 +222,15 @@ run-riscv64:
 			grep -a -E '^(RESULT [a-z0-9]+-|counter|\[)'; \
 	fi
 
+# m68k: Plan 9 68020 programs (2c/2l, cross-built in the x86 guest) in
+# qemu-system-m68k (virt, a 68040), with a static m68k busybox and the
+# modules built with m68k-linux-gnu- (only core and the Plan 9 ones):
+#   make run-m68k KERNEL=vmlinux BUSYBOX=m68k/busybox MODTOP=build-m68k
+run-m68k:
+	@if [ -z "$(MODTOP)" ]; then echo "RESULT 9front68020: SKIP (no MODTOP)"; \
+	elif [ -x roots/9front386/amd64/bin/2c ]; then sh 9frontcross/run.sh 68020; \
+	else echo "RESULT 9front68020: SKIP (no 2c in roots/9front386)"; fi
+
 # BSD networking between the FreeBSD and NetBSD roots
 run-bsdnet:
 	@if [ -d roots/freebsd/bin ] && [ -e roots/netbsd/usr/bin/nc ]; then \
@@ -244,4 +253,4 @@ run-threads:
 			grep -a -E '^(RESULT|counter|\[)'; \
 	else echo "RESULT threads: SKIP (needs roots/freebsd, netbsd or illumos)"; fi
 
-.PHONY: run-mips64el run-mips64 run-sparc64 run-ppc64 run-riscv64 run run-rawsys run-plan9 run-9front run-9front386 run-bsdnet run-threads run-omnios
+.PHONY: run-mips64el run-mips64 run-sparc64 run-ppc64 run-riscv64 run-m68k run run-rawsys run-plan9 run-9front run-9front386 run-bsdnet run-threads run-omnios

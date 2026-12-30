@@ -57,6 +57,10 @@ illumos)
 plan9)
 	# Linux's 9P client, for mount(2); built in on some kernels
 	modprobe -qa 9p 9pnet_fd 2>/dev/null || true
+	# the crypto API that abi_p9net (TLS, the auth ciphers) uses, when
+	# the kernel has it as modules: insmod of our modules loads no others
+	modprobe -qa crypto_hash crypto_skcipher aead libcryptoutils \
+		2>/dev/null || true
 	load abiemu abi_plan9 abi_p9net abi_p9draw ;;
 *)
 	usage ;;

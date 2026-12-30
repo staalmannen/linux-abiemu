@@ -6,6 +6,28 @@
 # Lines starting "not ok" are checked.
 . /usr/glenda/env.rc
 fn step { if(! eval $*) echo not ok $1 }
+# 68020: 9front's 2c keeps its own doswit, without the cast to long that
+# cc/pswt.c has for a 32-bit switch on a 64-bit host: on amd64 it sorts
+# unsigned cases above 0x7fffffff as positive and then branches signed,
+# so a switch over such values (pool.c's blockcheck) picks the wrong
+# case.  Fix it, and build 2c as a 386 program (8c is there, 6c is not)
+# to cross-compile with in place of the amd64 one.
+if(~ $objtype 68020){
+	cd /sys/src/cmd/2c &&
+		sed 's/q->val = c->val;/q->val = (long)c->val;/' swt.c >/tmp/swt.c &&
+		cp /tmp/swt.c swt.c
+	@{
+		rfork e		# (objtype would reach /env, and mk below)
+		objtype=386
+		cd /sys/src/libc && mk install >/dev/null >[2=1]
+		cd /sys/src/libbio && mk install >/dev/null >[2=1]
+		cd /sys/src/cmd/cc && mk install >/dev/null >[2=1]
+		cd /sys/src/cmd/2c && mk install >/dev/null >[2=1] && mk clean >/dev/null >[2=1]
+		cd /sys/src/cmd/cc && mk clean >/dev/null >[2=1]
+	}
+	if(test -x /386/bin/2c) cp /386/bin/2c /amd64/bin/2c
+	if not echo not ok build a fixed 2c
+}
 cd /sys/src/libc && step mk install >/dev/null >[2=1]
 # 9front's spim libc takes strcpy.s and memmove.s from ../mips, whose
 # word-at-a-time paths are big-endian: use port's C ones instead

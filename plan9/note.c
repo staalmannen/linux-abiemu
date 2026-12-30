@@ -14,6 +14,10 @@
 #include <asm/esr.h>
 #elif defined(CONFIG_PPC64)
 #include <asm/reg.h>
+#elif defined(CONFIG_M68K)
+#include <linux/signal.h>	/* (for asm/ucontext.h) */
+#include <asm/ucontext.h>
+#include <asm/traps.h>
 #endif
 #include <linux/kernel.h>
 #include <linux/uaccess.h>
@@ -186,8 +190,11 @@ static const char *p9_trap_name(int lsig, char *buf, unsigned long addr,
 		what = "reserved instruction";
 		break;
 	}
-#elif defined(ABI_ARCH_PPC)
-	/* (a store: p9_sig_deliver64() makes it "write" from the DSISR) */
+#elif defined(ABI_ARCH_PPC) || defined(ABI_ARCH_M68K)
+	/*
+	 * (a store: p9_sig_deliver64() makes it "write" from the DSISR on
+	 * ppc, p9_sig_deliver_m68k() from the fault frame on m68k)
+	 */
 	switch (lsig) {
 	case SIGSEGV:
 	case SIGBUS:
@@ -198,7 +205,8 @@ static const char *p9_trap_name(int lsig, char *buf, unsigned long addr,
 		snprintf(buf, P9_ERRMAX, "sys: fp: trap pc=%#lx", pc);
 		return buf;
 	case SIGILL:
-		what = "program interrupt";
+		what = IS_ENABLED(ABI_ARCH_M68K) ? "illegal instruction" :
+						    "program interrupt";
 		break;
 	}
 #else
@@ -717,6 +725,172 @@ static long p9_noted_ppc32(struct abi_ctx *ctx, struct p9_task *t,
 }
 #endif
 
+
+#ifdef ABI_ARCH_M68K
+/*
+ * A 68020 program's notes: its Ureg (/68020/include/ureg.h: r0-r7,
+ * a0-a6, sp, usp, magic, then the exception frame, sr, pc and vo, as
+ * 16-bit aligned words) from Linux's m68k rt frame (pretcode, sig,
+ * pinfo, puc, ...), whose ucontext has the 18 registers d0-d7, a0-a6,
+ * sp, pc, sr at uc_mcontext.gregs (24 bytes in).  The handler gets
+ * (0, Ureg *, note) on the stack, as the Plan 9 kernel's notify() did.
+ */
+#define UA_SIZE		104		/* sizeof(Ureg) with its 23 bytes */
+#define M68K_UC_GREGS	offsetof(struct ucontext, uc_mcontext.gregs)
+/* after the FPU state: the frame's format and vector, then its extra
+ * words (arch/m68k/kernel/signal.c: uc_formatvec, uc_extra) */
+#define M68K_UC_FMTVEC	(offsetof(struct ucontext, uc_filler) + 216)
+#define M68K_UC_EXTRA	(M68K_UC_FMTVEC + 4)
+enum { MG_D0, MG_A0 = 8, MG_SP = 15, MG_PC, MG_SR, MG_N };
+
+static int p9_m68k_gregs(unsigned long lframe, u32 *g, unsigned long *at)
+{
+	u32 uc;
+
+	if (get_user(uc, (u32 __user *)(lframe + 12)))
+		return -EFAULT;
+	*at = (unsigned long)uc + M68K_UC_GREGS;
+	return copy_from_user(g, (void __user *)*at, MG_N * 4) ? -EFAULT : 0;
+}
+
+/*
+ * Whether the access fault that the signal of @lframe reports was a
+ * write: the special status word of the bus error frame that Linux
+ * copied into the ucontext (68030: formats A and B; 68040: format 7;
+ * 68060: format 4, its fault status long word)
+ */
+static bool p9_m68k_fault_write(unsigned long lframe)
+{
+	unsigned long uc;
+	u32 uc32, fv, x;
+	u16 ssw;
+
+	if (get_user(uc32, (u32 __user *)(lframe + 12)))
+		return false;
+	uc = uc32;
+	if (get_user(fv, (u32 __user *)(uc + M68K_UC_FMTVEC)))
+		return false;
+	switch (fv >> 12) {
+	case 0x7:
+		return !get_user(ssw, (u16 __user *)(uc + M68K_UC_EXTRA + 4)) &&
+		       !(ssw & RW_040);
+	case 0xa:
+	case 0xb:
+		return !get_user(ssw, (u16 __user *)(uc + M68K_UC_EXTRA + 2)) &&
+		       !(ssw & RW);
+	case 0x4:
+		return !get_user(x, (u32 __user *)(uc + M68K_UC_EXTRA + 4)) &&
+		       (x & MMU060_RW_W);	/* (write or read-modify-write) */
+	}
+	return false;
+}
+
+static int p9_sig_deliver_m68k(struct abi_ctx *ctx, int lsig,
+			       unsigned long handler, unsigned long lframe)
+{
+	struct p9_task *t = p9_task();
+	struct pt_regs *regs = ctx->regs;
+	char note[P9_ERRMAX], buf[P9_ERRMAX];
+	u8 u[UA_SIZE] = { 0 };
+	u32 g[MG_N], args[3], addr = 0, pinfo;
+	unsigned long sp, nureg, msg, at;
+	__be32 w;
+	__be16 h;
+
+	if (!t)
+		return -ENOMEM;
+	if (p9_m68k_gregs(lframe, g, &at))
+		return -EFAULT;
+	if (!get_user(pinfo, (u32 __user *)(lframe + 8)))
+		get_user(addr, (u32 __user *)((unsigned long)pinfo + 12));
+	memcpy(u, g, 15 * 4);			/* r0-r7, a0-a6 (big-endian) */
+	memcpy(u + 60, &g[MG_SP], 4);		/* sp */
+	memcpy(u + 64, &g[MG_SP], 4);		/* usp */
+	h = cpu_to_be16(g[MG_SR]);
+	memcpy(u + 72, &h, 2);
+	w = cpu_to_be32(g[MG_PC]);
+	memcpy(u + 74, &w, 4);
+	strscpy(note, p9_note_name(lsig, buf, addr, g[MG_PC]), sizeof(note));
+	if ((lsig == SIGSEGV || lsig == SIGBUS) &&
+	    p9_m68k_fault_write(lframe) &&
+	    !strncmp(note, "sys: trap: fault read ", 22)) {
+		snprintf(buf, sizeof(buf), "sys: trap: fault write %s",
+			 note + 22);
+		strscpy(note, buf, sizeof(note));
+	}
+
+	sp = (lframe - 256 - UA_SIZE) & ~3UL;
+	nureg = sp;
+	sp -= 4 + P9_ERRMAX;
+	msg = sp;
+	sp -= 3 * 4;
+	args[0] = 0;
+	args[1] = nureg;
+	args[2] = msg;
+	if (copy_to_user((void __user *)nureg, u, sizeof(u)) ||
+	    copy_to_user((void __user *)msg, note, P9_ERRMAX) ||
+	    copy_to_user((void __user *)sp, args, sizeof(args)) ||
+	    put_user((u32)lframe, (u32 __user *)(nureg + UA_SIZE)) ||
+	    put_user((u32)t->note_ureg, (u32 __user *)(nureg - 4)))
+		return -EFAULT;
+	t->note_ureg = nureg;
+	t->notified = true;
+	abi_regs_set_sp(regs, sp);
+	regs->d0 = nureg;
+	regs->pc = handler;
+	return 0;
+}
+
+static long p9_noted_m68k(struct abi_ctx *ctx, struct p9_task *t,
+			  unsigned long arg)
+{
+	char note[P9_ERRMAX];
+	u8 u[UA_SIZE];
+	u32 g[MG_N], lframe, prev, args[2];
+	unsigned long nureg = t->note_ureg, at;
+	__be32 w;
+	__be16 h;
+
+	if (!nureg || copy_from_user(u, (void __user *)nureg, sizeof(u)) ||
+	    get_user(lframe, (u32 __user *)(nureg + UA_SIZE)) ||
+	    get_user(prev, (u32 __user *)(nureg - 4)) ||
+	    p9_m68k_gregs(lframe, g, &at)) {
+		p9_exitmsg_put("Suicide");
+		return abi_native1(ctx, __NR_exit_group, 1);
+	}
+	if (arg != P9_NCONT && arg != P9_NSAVE && arg != P9_NRSTR) {
+		if (strncpy_from_user(note, (char __user *)(nureg - 4 -
+							    P9_ERRMAX),
+				      sizeof(note)) < 0)
+			strscpy(note, "note", sizeof(note));
+		note[P9_ERRMAX - 1] = 0;
+		p9_exitmsg_put(note);
+		return abi_native1(ctx, __NR_exit_group, 1);
+	}
+	memcpy(g, u, 15 * 4);
+	memcpy(&g[MG_SP], u + 64, 4);		/* usp */
+	memcpy(&h, u + 72, 2);			/* (the kernel keeps the CCR) */
+	g[MG_SR] = be16_to_cpu(h);
+	memcpy(&w, u + 74, 4);
+	g[MG_PC] = be32_to_cpu(w);
+	if (arg == P9_NSAVE) {
+		g[MG_SP] = nureg - 4 * 4 - P9_ERRMAX;
+		g[MG_D0] = nureg;
+		args[0] = 0;
+		args[1] = nureg;
+		if (copy_to_user((void __user *)(unsigned long)g[MG_SP], args,
+				 sizeof(args)))
+			return -EFAULT;
+	} else {
+		t->note_ureg = prev;
+	}
+	if (copy_to_user((void __user *)at, g, sizeof(g)))
+		return -EFAULT;
+	t->notified = false;
+	return abi_sigreturn(ctx, lframe);
+}
+#endif
+
 #ifndef P9_NO64
 static int p9_sig_deliver64(struct abi_ctx *ctx, int lsig,
 			    unsigned long handler, unsigned long lframe)
@@ -833,6 +1007,8 @@ int p9_sig_deliver(struct abi_ctx *ctx, int lsig, unsigned long handler,
 		return p9_sig_deliver386(ctx, lsig, handler, lframe);
 #elif defined(ABI_ARCH_MIPS)
 	return p9_sig_deliver_mips(ctx, lsig, handler, lframe);
+#elif defined(ABI_ARCH_M68K)
+	return p9_sig_deliver_m68k(ctx, lsig, handler, lframe);
 #elif defined(ABI_ARCH_ARM64) && defined(CONFIG_COMPAT)
 	if (abi_user32(ctx->regs))
 		return p9_sig_deliver_arm(ctx, lsig, handler, lframe);
@@ -1016,6 +1192,8 @@ long p9_sys_noted(struct abi_ctx *ctx)
 		return p9_noted386(ctx, t, arg);
 #elif defined(ABI_ARCH_MIPS)
 	return p9_noted_mips(ctx, t, arg);
+#elif defined(ABI_ARCH_M68K)
+	return p9_noted_m68k(ctx, t, arg);
 #elif defined(ABI_ARCH_ARM64) && defined(CONFIG_COMPAT)
 	if (abi_user32(ctx->regs))
 		return p9_noted_arm(ctx, t, arg);
