@@ -127,6 +127,17 @@ static const u32 abi_tramp_code[] = {
 	PPC_SC,			/* +48 */
 	PPC_TRAP,
 };
+#elif defined(ABI_ARCH_RISCV)
+#define RV_ECALL	0x00000073	/* ecall */
+#define RV_UNIMP	0xc0001073	/* unimp */
+static const u32 abi_tramp_code[] = {
+	RV_ECALL,		/* +0: signal entry */
+	RV_UNIMP,
+	RV_ECALL,		/* +8: signal return */
+	RV_UNIMP,
+	RV_ECALL,		/* +16: personality's tramp_call */
+	RV_UNIMP,
+};
 #else
 static const u8 abi_tramp_code[] = {
 	0x0f, 0x05,		/* +0: syscall	(signal entry) */
@@ -161,10 +172,10 @@ struct abi_ksigaction {
 	u64	mask_hi;
 };
 #define SA_RESTORER	0
-#elif defined(ABI_ARCH_PPC)
+#elif defined(ABI_ARCH_PPC) || defined(ABI_ARCH_RISCV)
 /*
- * ppc64: no restorer (handlers return through the vdso, which calls
- * them), and so none in rt_sigaction()'s structure
+ * ppc64 and riscv64: no restorer (handlers return through the vdso),
+ * and so none in rt_sigaction()'s structure
  */
 struct abi_ksigaction {
 	u64	handler;
@@ -275,7 +286,7 @@ long abi_sigaction(struct abi_ctx *ctx, int lsig,
 		struct abi_ksigaction ka = {
 			.handler = act->handler,
 			.flags = act->flags | SA_RESTORER,
-#if !defined(ABI_ARCH_MIPS) && !defined(ABI_ARCH_PPC)
+#if !defined(ABI_ARCH_MIPS) && !defined(ABI_ARCH_PPC) && !defined(ABI_ARCH_RISCV)
 			.restorer = ABI_TRAMP_RETURN,
 #endif
 			.mask = act->mask,
@@ -301,7 +312,7 @@ long abi_sigaction(struct abi_ctx *ctx, int lsig,
 				.handler = ka.handler == ABI_TRAMP_ENTRY ?
 					   ABI_TRAMP_ENTRY32 : ka.handler,
 				.flags = ka.flags,
-#if !defined(ABI_ARCH_MIPS) && !defined(ABI_ARCH_PPC)
+#if !defined(ABI_ARCH_MIPS) && !defined(ABI_ARCH_PPC) && !defined(ABI_ARCH_RISCV)
 				.restorer = ABI_TRAMP_RETURN32,
 #endif
 				.mask = { ka.mask, ka.mask >> 32 },
@@ -457,7 +468,7 @@ void abi_trap_setup(const struct abi_personality *p)
 			ka->sa.sa_flags = SA_SIGINFO | SA_RESTORER | SA_ONSTACK;
 #if defined(ABI_ARCH_SPARC)
 			ka->ka_restorer = (void __user *)ABI_SPARC_RESTORER;
-#elif !defined(ABI_ARCH_MIPS) && !defined(ABI_ARCH_PPC)
+#elif !defined(ABI_ARCH_MIPS) && !defined(ABI_ARCH_PPC) && !defined(ABI_ARCH_RISCV)
 			ka->sa.sa_restorer = (__sigrestore_t)ABI_TRAMP_RETURN;
 #endif
 			sigemptyset(&ka->sa.sa_mask);

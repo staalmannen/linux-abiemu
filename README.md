@@ -17,11 +17,11 @@ as Linux runs its own compat tasks):
 
 | module            | runs                                   | programs (Linux kernel)                         |
 |-------------------|----------------------------------------|-------------------------------------------------|
-| `abiemu.ko`       | core: interception, exec, signals      | x86-64, arm64, mips64 (both byte orders), sparc64, ppc64 (big-endian) |
+| `abiemu.ko`       | core: interception, exec, signals      | x86-64, arm64, mips64 (both byte orders), sparc64, ppc64 (big-endian), riscv64 |
 | `abi_bsd.ko`      | code shared by the BSDs                |                                                 |
-| `abi_freebsd.ko`  | FreeBSD ELF                            | amd64, i386 (x86-64); arm64, armv7 (arm64); powerpc64 (ppc64) |
-| `abi_netbsd.ko`   | NetBSD ELF                             | amd64, i386 (x86-64); arm64, armv7 (arm64); evbmips N32 (mips64, mips64el); sparc64; evbppc (ppc64) |
-| `abi_openbsd.ko`  | OpenBSD ELF                            | amd64, i386 (x86-64); arm64, armv7 (arm64); loongson, octeon (mips64el, mips64); sparc64; macppc (ppc64) |
+| `abi_freebsd.ko`  | FreeBSD ELF                            | amd64, i386 (x86-64); arm64, armv7 (arm64); powerpc64 (ppc64); riscv64 |
+| `abi_netbsd.ko`   | NetBSD ELF                             | amd64, i386 (x86-64); arm64, armv7 (arm64); evbmips N32 (mips64, mips64el); sparc64; evbppc (ppc64); riscv64 |
+| `abi_openbsd.ko`  | OpenBSD ELF                            | amd64, i386 (x86-64); arm64, armv7 (arm64); loongson, octeon (mips64el, mips64); sparc64; macppc (ppc64); riscv64 |
 | `abi_illumos.ko`  | illumos ELF (OmniOS, SmartOS, Tribblix…) | amd64, i386 (x86-64); sparcv9, V8+ (sparc64)  |
 | `abi_plan9.ko`    | Plan 9 (9front) a.out                  | amd64, 386 (x86-64); arm64, arm (arm64); spim, mips (mips64el, mips64); power64, power (ppc64) |
 | `abi_p9net.ko`    | Plan 9 `/net` (`cs`, `tcp`, `udp`)     | with `abi_plan9.ko` (tested on x86-64 and arm64) |
@@ -130,6 +130,7 @@ scripts/fetch-roots.sh /srv/roots bsdsparc64   # sparc64 NetBSD and OpenBSD
 scripts/fetch-roots.sh /srv/roots illumossparc # illumos SPARC (Tribblix packages)
 scripts/fetch-roots.sh /srv/roots bsdppc64     # FreeBSD powerpc64 (big-endian)
 scripts/fetch-roots.sh /srv/roots bsdppc       # 32-bit powerpc NetBSD and OpenBSD
+scripts/fetch-roots.sh /srv/roots bsdriscv64   # riscv64 FreeBSD, NetBSD and OpenBSD
 ```
 
 For BSD and illumos roots, `abiemu-chroot` also gives `/dev/fd` and
@@ -409,6 +410,19 @@ make -C tests run-ppc64 KERNEL=/path/to/linux/vmlinux \
 	BUSYBOX=/path/to/ppc64/busybox MODTOP=$PWD/build-ppc
 ```
 
+`make -C tests run-riscv64` runs the workload and the threads tests on
+the FreeBSD, NetBSD and OpenBSD riscv64 roots (`fetch-roots.sh
+tests/roots bsdriscv64`) in `qemu-system-riscv64 -M virt`, with a
+kernel built from the riscv `defconfig` plus `FTRACE_SYSCALLS`,
+`KPROBES` and `UPROBES`, made with `gcc-riscv64-linux-gnu`, and a
+static riscv64 busybox:
+
+```
+scripts/cross-build.sh build-riscv64 /path/to/linux riscv riscv64-linux-gnu-
+make -C tests run-riscv64 KERNEL=/path/to/linux/arch/riscv/boot/Image \
+	BUSYBOX=/path/to/riscv64/busybox MODTOP=$PWD/build-riscv64
+```
+
 ## Status and limitations
 
 Working (tested):
@@ -684,6 +698,15 @@ Working (tested):
   and OpenBSD's return guard), so a uprobe on the instruction before
   each `sc` in a foreign program's code saves them, and the core puts
   them back (`core/ppc.c`). A new thread's pointer is in r2.
+* FreeBSD 14.5, NetBSD 11.1 and OpenBSD 7.9 riscv64 programs on a
+  riscv64 kernel: the workload, pthreads (all three), kqueue, robust
+  mutexes (FreeBSD) and the process-shared test (FreeBSD, NetBSD) pass
+  (`make run-riscv64`). FreeBSD and OpenBSD pass the call number in
+  `t0` and return errors with `t0` set; NetBSD passes it in `t6` and
+  has no error flag: the instruction after the `ecall` jumps to the
+  error path, and a successful call returns 8 bytes further on. FreeBSD
+  marks its riscv64 programs only with its ABI note, not in the ELF
+  header.
 * OpenBSD's dynamic linker: `mquery` to find room for a library, maps
   with `__MAP_NOREPLACE`, the executable's base in `AT_BASE` for a
   static PIE, and binaries marked `ELFOSABI_OPENBSD`.
@@ -741,9 +764,9 @@ Everything runs on x86-64, with 32-bit x86 programs of illumos, Plan 9
 and the BSDs on the same kernel. FreeBSD, NetBSD, OpenBSD and Plan 9
 also run on arm64, NetBSD, OpenBSD and Plan 9 on mips64 of either
 byte order, NetBSD, OpenBSD and illumos (64- and 32-bit) on
-sparc64, FreeBSD and Plan 9 on big-endian ppc64, and NetBSD, OpenBSD
-and Plan 9 32-bit powerpc programs on it. The plan for other
-architectures, in this order:
+sparc64, FreeBSD and Plan 9 on big-endian ppc64, NetBSD, OpenBSD
+and Plan 9 32-bit powerpc programs on it, and FreeBSD, NetBSD and
+OpenBSD on riscv64. The plan, in this order:
 
 1. **386** (32-bit x86 on an x86-64 kernel): illumos, Plan 9 and the
    BSDs done, each with its real i386 userland.
@@ -790,8 +813,11 @@ architectures, in this order:
    module code should carry over), and AIX (see 5). **power**
    (32-bit): Plan 9 `qc`/`ql`, NetBSD evbppc and OpenBSD macppc done,
    as 32-bit tasks on ppc64. FreeBSD dropped 32-bit powerpc after 14.
-7. **risc-v** (FreeBSD, NetBSD and OpenBSD have riscv64 releases; 9front
-   has no risc-v compiler).
+7. **risc-v**: FreeBSD 14.5, NetBSD 11.1 (its first riscv64 release)
+   and OpenBSD 7.9 done, on a riscv64 kernel; the workload and the
+   threads tests pass (`make run-riscv64`). 9front has no risc-v
+   compiler, so the Plan 9 modules are not built there. Still to do:
+   illumos (an unofficial risc-v port only) and 32-bit risc-v.
 8. **m68k**, last: 9front still has 68000 and 68020 compilers
    (`1c`/`1l`, `2c`/`2l`) and a libc for both, so Plan 9 m68k programs
    could run on a Linux m68k kernel (Atari, Amiga, Macintosh, or
@@ -831,8 +857,9 @@ What a port needs (arm64 shows how):
   and the foreign roots of that architecture; with `ARCH=mips64el` or
   `ARCH=mips64`, `qemu-system-mips64el` or `qemu-system-mips64`
   `-M malta` with a kernel built for it, with `ARCH=sparc64`
-  `qemu-system-sparc64 -M sun4u`, and with `ARCH=ppc64`
-  `qemu-system-ppc64 -M pseries`.
+  `qemu-system-sparc64 -M sun4u`, with `ARCH=ppc64`
+  `qemu-system-ppc64 -M pseries`, and with `ARCH=riscv64`
+  `qemu-system-riscv64 -M virt`.
 
 ## History and references
 

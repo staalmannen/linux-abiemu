@@ -637,6 +637,16 @@ static inline void abi_decode_ppc(struct abi_ctx *ctx)
 	for (i = 0; i < 8 && i < ABI_MAXARGS; i++)
 		ctx->args[i] = ctx->sv_x[3 + i];
 }
+#elif defined(ABI_ARCH_RISCV)
+/* riscv64 (the BSDs): the number in t0, the arguments in a0-a7 */
+static inline void abi_decode_riscv(struct abi_ctx *ctx)
+{
+	int i;
+
+	ctx->nr = ctx->sv_x[ABI_RV_T0];
+	for (i = 0; i < 8 && i < ABI_MAXARGS; i++)
+		ctx->args[i] = ctx->sv_x[ABI_RV_A0 + i];
+}
 #else
 /* x86_64 SysV style calling convention shared by the BSDs and illumos */
 static inline void abi_decode_sysv(struct abi_ctx *ctx)

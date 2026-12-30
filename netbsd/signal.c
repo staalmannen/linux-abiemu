@@ -1105,6 +1105,130 @@ long netbsd_sys_setcontext(struct abi_ctx *ctx)
 		ret = netbsd_sigreturn_frame(ctx, ctx->args[0]);
 	return ret == -EINVAL ? -ENOSYS : ret;
 }
+#elif defined(ABI_ARCH_RISCV)
+/*
+ * riscv64 frames: NetBSD pushes the siginfo, then the ucontext above it,
+ * and enters the handler with a0 the signal, a1 the siginfo, a2 the
+ * ucontext and ra at the trampoline (ours, not libc's).  The mcontext's
+ * registers are x1-x31 and then the pc; the FP registers stay in the
+ * Linux frame (no _UC_FPU).
+ */
+#define NB_RV_PC	31
+
+struct netbsd_ucontext {
+	u32	uc_flags;
+	u32	pad0;
+	u64	uc_link;
+	u32	uc_sigmask[4];
+	u64	ss_sp;
+	u64	ss_size;
+	s32	ss_flags;
+	u32	pad1;
+	u64	gregs[32];
+	u64	fregs[33];
+	u64	spare[7];
+};
+
+struct netbsd_sigframe {
+	struct netbsd_siginfo	si;
+	struct netbsd_ucontext	uc;
+	u64			magic;
+	u64			lframe;
+};
+
+#define NETBSD_FRAME_MAGIC	0x6162696e65746273ULL
+
+int netbsd_sig_deliver(struct abi_ctx *ctx, int lsig, unsigned long handler,
+		       unsigned long lframe)
+{
+	struct pt_regs *regs = ctx->regs;
+	struct abi_linux_sigframe *lf;
+	struct netbsd_sigframe *f;
+	unsigned long *x, sp;
+	int err = -EFAULT;
+
+	lf = kmalloc(sizeof(*lf), GFP_KERNEL);
+	f = kzalloc(sizeof(*f), GFP_KERNEL);
+	if (!lf || !f) {
+		err = -ENOMEM;
+		goto out;
+	}
+	if (copy_from_user(lf, (void __user *)lframe, sizeof(*lf)))
+		goto out;
+	x = (unsigned long *)&lf->uc.uc_mcontext.sc_regs;
+	f->magic = NETBSD_FRAME_MAGIC;
+	f->lframe = lframe;
+	f->uc.uc_flags = NETBSD_UC_SIGMASK | NETBSD_UC_STACK | NETBSD_UC_CPU;
+	abi_bsd_sigset_from_linux(lf->uc.uc_sigmask.sig[0], f->uc.uc_sigmask);
+	f->uc.ss_sp = (unsigned long)lf->uc.uc_stack.ss_sp;
+	f->uc.ss_size = lf->uc.uc_stack.ss_size;
+	f->uc.ss_flags = (lf->uc.uc_stack.ss_flags & SS_ONSTACK) ?
+			 NETBSD_SS_ONSTACK : 0;
+	memcpy(f->uc.gregs, x + 1, 31 * 8);
+	f->uc.gregs[NB_RV_PC] = x[0];
+	netbsd_fill_siginfo(&f->si, lsig, (kernel_siginfo_t *)&lf->info, 0);
+
+	sp = (lframe - sizeof(*f)) & ~15UL;
+	if (copy_to_user((void __user *)sp, f, sizeof(*f)))
+		goto out;
+	regs->sp = sp;
+	regs->epc = handler;
+	regs->a0 = f->si.nsi_signo;
+	regs->a1 = sp + offsetof(struct netbsd_sigframe, si);
+	regs->a2 = sp + offsetof(struct netbsd_sigframe, uc);
+	regs->ra = ABI_TRAMP_RETURN;
+	err = 0;
+out:
+	kfree(lf);
+	kfree(f);
+	return err;
+}
+
+static long netbsd_sigreturn_frame(struct abi_ctx *ctx, unsigned long uc)
+{
+	unsigned long base = uc - offsetof(struct netbsd_sigframe, uc);
+	struct netbsd_sigframe *f;
+	unsigned long luc, x[32];
+	long ret = -ENOMEM;
+
+	f = kmalloc(sizeof(*f), GFP_KERNEL);
+	if (!f)
+		goto out;
+	ret = -EFAULT;
+	if (copy_from_user(f, (void __user *)base, sizeof(*f)))
+		goto out;
+	ret = -EINVAL;
+	if (f->magic != NETBSD_FRAME_MAGIC)
+		goto out;
+	luc = f->lframe + offsetof(struct abi_linux_sigframe, uc);
+	x[0] = f->uc.gregs[NB_RV_PC];
+	memcpy(x + 1, f->uc.gregs, 31 * 8);
+	ret = -EFAULT;
+	if (copy_to_user((void __user *)(luc +
+			 offsetof(struct ucontext, uc_mcontext.sc_regs)),
+			 x, sizeof(x)) ||
+	    put_user(abi_bsd_sigset_to_linux(f->uc.uc_sigmask),
+		     (u64 __user *)(luc + offsetof(struct ucontext, uc_sigmask))))
+		goto out;
+	ret = abi_sigreturn(ctx, f->lframe);
+out:
+	kfree(f);
+	return ret;
+}
+
+/* The handler returned into the trampoline: sp is at the frame again. */
+long netbsd_sig_return(struct abi_ctx *ctx)
+{
+	return netbsd_sigreturn_frame(ctx, ctx->regs->sp +
+				      offsetof(struct netbsd_sigframe, uc));
+}
+
+long netbsd_sys_setcontext(struct abi_ctx *ctx)
+{
+	long ret = netbsd_sigreturn_frame(ctx, ctx->args[0]);
+
+	return ret == -EINVAL ? -ENOSYS : ret;
+}
 #else
 
 enum {

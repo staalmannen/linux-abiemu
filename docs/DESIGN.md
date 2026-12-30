@@ -1123,6 +1123,52 @@ compat tasks (`TIF_32BIT`, ELF `EM_PPC` or `Q_MAGIC`):
   in r3-r8. OpenBSD has argc, argv, envp and the environment count in
   r3-r6, with `r1` 32 bytes below the arguments.
 
+## riscv64
+
+The riscv64 port (`ABI_ARCH_RISCV`) is for a 64-bit riscv kernel with
+the generic entry code, and runs FreeBSD, NetBSD and OpenBSD programs
+(9front has no risc-v compiler, so the Plan 9 modules are left out):
+
+* Calls arrive by `ecall`. Linux takes its number from `a7`, copies
+  `a0` to `orig_a0` and puts `-ENOSYS` in `a0` before the `sys_enter`
+  tracepoint, so the core saves `a0` from `orig_a0` and the signal
+  trampoline reads the signal number there too (`abi_regs_arg0`).
+  Linux skips a call when `a7` is -1; `a7` is a user register (the
+  BSDs' eighth argument), so skipping keeps it in `badaddr`, which
+  means nothing at an `ecall`, and the exit wrapper puts it back.
+  `cause` is set to -1 so that `arch_do_signal_or_restart()` leaves the
+  restarting to the core.
+* FreeBSD and OpenBSD pass the number in `t0` (0 and 198 take it from
+  `a0`), the arguments in `a0`-`a7`, and return a result in `a0` (and
+  `a1`) with `t0` 0, or an errno with `t0` 1. NetBSD passes the number
+  in `t6` and has no error flag: its stubs put a `tail __cerror` (8
+  bytes) after the `ecall`, its kernel returns to that jump for an
+  error and past it on success, and a fork child or a saved context
+  (`getcontext`) also resumes past it (`rv_pc_err` in
+  `struct abi_bsd_ops`).
+* The asm-generic call table has no `renameat` (arm64 still does), so
+  it joins the legacy calls that `core/legacy.c` turns into the newer
+  ones.
+* The syscall wrappers (`__riscv_sys_*`) take their first argument
+  from `orig_a0`, which matters for a `pt_regs` built by a module
+  (`sys_futex` for FreeBSD's robust mutexes).
+* Signals: Linux's frame is `{ siginfo; ucontext }` with the registers
+  in `pt_regs` order (pc, x1-x31); there is no `SA_RESTORER`, handlers
+  return through the vdso. The BSDs' frames take the handler's
+  arguments in `a0`-`a2` and return through `ra`, set to the
+  trampoline. FreeBSD's mcontext lists ra, sp, gp, tp, t0-t6, s0-s11,
+  a0-a7, sepc and sstatus; OpenBSD's sigcontext is close to it; NetBSD's
+  has x1-x31 and then the pc.
+* Threads: the thread pointer is `tp`. FreeBSD's `thr_new` puts it 16
+  bytes past the TLS block (`TP_OFFSET`, its tcb), OpenBSD's `__tfork`
+  at the tcb, NetBSD's `_lwp_makecontext` in the context's `tp`, with
+  `ra` at `_lwp_exit`.
+* Exec: FreeBSD's `_start(ap, obj_main, cleanup)` (its rtld passes the
+  cleanup in `a2`); NetBSD's `___start(cleanup, ps_strings)`; OpenBSD
+  enters with all registers 0 but `sp`, and its `ld.so` passes the
+  cleanup in `a3`. FreeBSD's riscv64 programs have OS/ABI 0 in their
+  header and are recognised by their ABI note.
+
 ## OpenBSD's dynamic linker
 
 OpenBSD's `ld.so` was first run here with the i386 base set. It needs:

@@ -63,7 +63,7 @@ static bool abi_elf_ok(const struct elfhdr *eh)
 #define ABI_EM32	EM_SPARC32PLUS	/* (and EM_SPARC, below) */
 #elif defined(CONFIG_PPC64) && defined(CONFIG_COMPAT)
 #define ABI_EM32	EM_PPC
-#elif defined(CONFIG_COMPAT)
+#elif defined(CONFIG_ARM64) && defined(CONFIG_COMPAT)
 #define ABI_EM32	EM_ARM
 #else
 #define ABI_EM32	(-1)

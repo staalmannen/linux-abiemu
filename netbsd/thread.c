@@ -38,6 +38,11 @@ enum { X0 = 0, X30 = 30, XSP, XPC, XSPSR, XTPIDR };
 #define NR_GREGS	21		/* ccr pc npc y g1-g7 o0-o7 asi fprs */
 #define UC_SIZE		736
 enum { S_PC = 1, S_G7 = 10, S_O0 = 11, S_O6 = 17, S_O7 = 18 };
+#elif defined(ABI_ARCH_RISCV)
+#define UC_GREGS	56
+#define NR_GREGS	32		/* x1-x31, pc */
+#define UC_SIZE		(UC_GREGS + (32 + 33 + 7) * 8)
+enum { R_RA = 0, R_SP = 1, R_TP = 3, R_A0 = 9, R_PC = 31 };
 #else
 #define UC_GREGS	56
 #define NR_GREGS	26
@@ -178,6 +183,18 @@ long netbsd_sys_lwp_create(struct abi_ctx *ctx)
 	ctx->post = lwp_create_post;
 	return abi_bsd_clone_thread(ctx, gregs[S_PC], gregs[S_O0],
 				    gregs[S_O6], tls, ctx->args[2], 0, false);
+#elif defined(ABI_ARCH_RISCV)
+	/*
+	 * _lwp_makecontext() sets pc, a0 the argument, sp, ra _lwp_exit
+	 * and tp the thread pointer.
+	 */
+	if (flags & NETBSD_UC_TLSBASE)
+		tls = gregs[R_TP];
+	ctx->flags |= BSD_F_RA;
+	ctx->priv[5] = gregs[R_RA];
+	ctx->post = lwp_create_post;
+	return abi_bsd_clone_thread(ctx, gregs[R_PC], gregs[R_A0],
+				    gregs[R_SP], tls, ctx->args[2], 0, false);
 #else
 	return -ENOSYS;		/* (mips: N32 programs need 32-bit tasks) */
 #endif
@@ -398,6 +415,17 @@ long netbsd_sys_getcontext(struct abi_ctx *ctx)
 		g[XPC] = regs->pc;
 		g[XSPSR] = regs->pstate & ~ABI_PSR_C;
 		g[XTPIDR] = current->thread.uw.tp_value;
+	}
+#elif defined(ABI_ARCH_RISCV)
+	{
+		int i;
+
+		for (i = 1; i < 32; i++)
+			g[i - 1] = ctx->sv_x[i];
+		g[R_SP] = regs->sp;
+		g[R_TP] = regs->tp;
+		g[R_A0] = 0;
+		g[R_PC] = regs->epc + 8;	/* (past the jump to cerror) */
 	}
 #elif !defined(ABI_ARCH_X86_64)
 	ret = -ENOSYS;

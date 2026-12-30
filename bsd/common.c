@@ -97,6 +97,17 @@ int abi_bsd_decode(struct abi_ctx *ctx)
 		ctx->args[7] = abi_bsd_stackarg(ctx, 8);
 	}
 	return 0;
+#elif defined(ABI_ARCH_RISCV)
+	/* t0 (NetBSD: t6) the number, a0-a7; 0 and 198 take it from a0 */
+	abi_decode_riscv(ctx);
+	if (abi_bsd_ops(ctx)->rv_pc_err)
+		ctx->nr = ctx->sv_x[31];
+	if (ctx->nr == 0 || ctx->nr == 198) {
+		ctx->nr = ctx->args[0];
+		memmove(&ctx->args[0], &ctx->args[1], 7 * sizeof(long));
+		ctx->args[7] = 0;
+	}
+	return 0;
 #else
 	if (abi_user32(ctx->regs))
 		return abi_bsd_decode32(ctx);
@@ -202,6 +213,23 @@ void abi_bsd_set_result(struct abi_ctx *ctx, long ret)
 	/* OpenBSD's stubs test r0, which holds the errno too */
 	if (abi_bsd_ops(ctx)->ppc_r0_err)
 		regs->gpr[0] = abi_is_error(ret) ? regs->gpr[3] : 0;
+#elif defined(ABI_ARCH_RISCV)
+	/* a0, with t0 1 for an error and 0 otherwise (a1 a second value) */
+	if (abi_is_error(ret)) {
+		int err = abi_errno(ctx->pers, ret);
+
+		if (err == -ret && err >= 35)
+			err = EIO;
+		regs->a0 = err;
+		if (!abi_bsd_ops(ctx)->rv_pc_err)
+			regs->t0 = 1;
+	} else {
+		regs->a0 = ret;
+		if (abi_bsd_ops(ctx)->rv_pc_err)
+			regs->epc += 8;		/* past the jump to cerror */
+		else
+			regs->t0 = 0;
+	}
 #else
 	if (abi_is_error(ret)) {
 		int err = abi_errno(ctx->pers, ret);
@@ -288,6 +316,20 @@ void abi_bsd_fork_child(struct abi_ctx *parent, struct pt_regs *child)
 		child->gpr[4] = 0;
 		if (parent->flags & BSD_F_RA)
 			child->link = parent->priv[5];
+	}
+#elif defined(ABI_ARCH_RISCV)
+	/* a0 0 and a1 1; a new thread starts with its argument in a0 */
+	child->a0 = 0;
+	child->a1 = 1;
+	child->t0 = 0;
+	if (abi_bsd_ops(parent)->rv_pc_err)
+		child->epc += 8;		/* (success, NetBSD) */
+	if (parent->flags & BSD_F_THREAD) {
+		child->epc = parent->priv[3];
+		child->a0 = parent->priv[4];
+		child->a1 = 0;
+		if (parent->flags & BSD_F_RA)
+			child->ra = parent->priv[5];
 	}
 #else
 	child->ax = 0;

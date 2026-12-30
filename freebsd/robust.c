@@ -86,6 +86,10 @@ static void rb_wake(u32 __user *uaddr)
 #elif defined(ABI_ARCH_PPC)
 	struct pt_regs r = { .gpr = { [3] = (unsigned long)uaddr,
 				      [4] = FUTEX_WAKE, [5] = INT_MAX } };
+#elif defined(ABI_ARCH_RISCV)
+	/* (the wrappers take the first argument from orig_a0) */
+	struct pt_regs r = { .orig_a0 = (unsigned long)uaddr,
+			     .a1 = FUTEX_WAKE, .a2 = INT_MAX };
 #else
 	struct pt_regs r = { .di = (unsigned long)uaddr, .si = FUTEX_WAKE,
 			     .dx = INT_MAX };
@@ -290,6 +294,8 @@ int freebsd_robust_init(void)
 	sys_futex = rb_lookup("__arm64_sys_futex");
 #elif defined(ABI_ARCH_PPC)
 	sys_futex = rb_lookup("sys_futex");
+#elif defined(ABI_ARCH_RISCV)
+	sys_futex = rb_lookup("__riscv_sys_futex");
 #else
 	sys_futex = rb_lookup("__x64_sys_futex");
 #endif

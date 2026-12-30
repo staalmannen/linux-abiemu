@@ -885,6 +885,151 @@ long openbsd_sys_sigreturn(struct abi_ctx *ctx)
 		return -ENOSYS;
 	return openbsd_sigreturn_frame(ctx, ctx->args[0]);
 }
+#elif defined(ABI_ARCH_RISCV)
+/*
+ * riscv64 frames: OpenBSD's struct sigframe { signum; sigcontext;
+ * siginfo }; the handler gets a0 the signal, a1 the siginfo, a2 the
+ * sigcontext, sp the frame and returns (ra) into our trampoline.  The
+ * FP registers stay in the Linux frame.
+ */
+struct openbsd_sigcontext {
+	int	__sc_unused;
+	int	sc_mask;
+	u64	sc_ra, sc_sp, sc_gp, sc_tp;
+	u64	sc_t[7], sc_s[12], sc_a[8];
+	u64	sc_sepc;
+	u64	sc_f[32];
+	u64	sc_fcsr;
+	s64	sc_cookie;
+};
+
+struct openbsd_sigframe {
+	u64				signum;
+	struct openbsd_sigcontext	sc;
+	struct openbsd_siginfo		si;
+	u64				magic;
+	u64				lframe;
+};
+
+#define OPENBSD_FRAME_MAGIC	0x6162696f70656e62ULL
+
+/* t0-t6 and s0-s11 among x1-x31 (Linux's order, pc in slot 0) */
+static const u8 ob_rv_t[7] = { 5, 6, 7, 28, 29, 30, 31 };
+static const u8 ob_rv_s[12] = { 8, 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27 };
+
+int openbsd_sig_deliver(struct abi_ctx *ctx, int lsig, unsigned long handler,
+			unsigned long lframe)
+{
+	struct pt_regs *regs = ctx->regs;
+	struct abi_linux_sigframe *lf;
+	struct openbsd_sigframe *f;
+	struct openbsd_sigcontext *o;
+	unsigned long *x, sp;
+	int i, err = -EFAULT;
+
+	lf = kmalloc(sizeof(*lf), GFP_KERNEL);
+	f = kzalloc(sizeof(*f), GFP_KERNEL);
+	if (!lf || !f) {
+		err = -ENOMEM;
+		goto out;
+	}
+	if (copy_from_user(lf, (void __user *)lframe, sizeof(*lf)))
+		goto out;
+	x = (unsigned long *)&lf->uc.uc_mcontext.sc_regs;
+	f->magic = OPENBSD_FRAME_MAGIC;
+	f->lframe = lframe;
+	o = &f->sc;
+	o->sc_sepc = x[0];
+	o->sc_ra = x[1];
+	o->sc_sp = x[2];
+	o->sc_gp = x[3];
+	o->sc_tp = x[4];
+	for (i = 0; i < 7; i++)
+		o->sc_t[i] = x[ob_rv_t[i]];
+	for (i = 0; i < 12; i++)
+		o->sc_s[i] = x[ob_rv_s[i]];
+	for (i = 0; i < 8; i++)
+		o->sc_a[i] = x[10 + i];
+	o->sc_mask = openbsd_sigset_from_linux(lf->uc.uc_sigmask.sig[0]);
+	o->sc_cookie = (s64)(f->magic ^ lframe);
+	openbsd_fill_siginfo(&f->si, lsig, (kernel_siginfo_t *)&lf->info, 0);
+	f->signum = f->si.osi_signo;
+
+	sp = (lframe - sizeof(*f)) & ~15UL;
+	if (copy_to_user((void __user *)sp, f, sizeof(*f)))
+		goto out;
+	regs->sp = sp;
+	regs->epc = handler;
+	regs->a0 = f->si.osi_signo;
+	regs->a1 = sp + offsetof(struct openbsd_sigframe, si);
+	regs->a2 = sp + offsetof(struct openbsd_sigframe, sc);
+	regs->ra = ABI_TRAMP_RETURN;
+	err = 0;
+out:
+	kfree(lf);
+	kfree(f);
+	return err;
+}
+
+static long openbsd_sigreturn_frame(struct abi_ctx *ctx, unsigned long usc)
+{
+	unsigned long base = usc - offsetof(struct openbsd_sigframe, sc);
+	struct openbsd_sigframe *f;
+	struct openbsd_sigcontext *o;
+	unsigned long luc, x[32];
+	long ret = -ENOMEM;
+	int i;
+
+	f = kmalloc(sizeof(*f), GFP_KERNEL);
+	if (!f)
+		goto out;
+	ret = -EFAULT;
+	if (copy_from_user(f, (void __user *)base, sizeof(*f)))
+		goto out;
+	ret = -EINVAL;
+	if (f->magic != OPENBSD_FRAME_MAGIC)
+		goto out;
+	luc = f->lframe + offsetof(struct abi_linux_sigframe, uc);
+	ret = -EFAULT;
+	if (copy_from_user(x, (void __user *)(luc +
+			   offsetof(struct ucontext, uc_mcontext.sc_regs)),
+			   sizeof(x)))
+		goto out;
+	o = &f->sc;
+	x[0] = o->sc_sepc;
+	x[1] = o->sc_ra;
+	x[2] = o->sc_sp;
+	x[3] = o->sc_gp;
+	x[4] = o->sc_tp;
+	for (i = 0; i < 7; i++)
+		x[ob_rv_t[i]] = o->sc_t[i];
+	for (i = 0; i < 12; i++)
+		x[ob_rv_s[i]] = o->sc_s[i];
+	for (i = 0; i < 8; i++)
+		x[10 + i] = o->sc_a[i];
+	if (copy_to_user((void __user *)(luc +
+			 offsetof(struct ucontext, uc_mcontext.sc_regs)),
+			 x, sizeof(x)) ||
+	    put_user(openbsd_sigset_to_linux(o->sc_mask),
+		     (u64 __user *)(luc + offsetof(struct ucontext, uc_sigmask))))
+		goto out;
+	ret = abi_sigreturn(ctx, f->lframe);
+out:
+	kfree(f);
+	return ret;
+}
+
+/* The handler returned into the trampoline: sp is at the frame again. */
+long openbsd_sig_return(struct abi_ctx *ctx)
+{
+	return openbsd_sigreturn_frame(ctx, ctx->regs->sp +
+				       offsetof(struct openbsd_sigframe, sc));
+}
+
+long openbsd_sys_sigreturn(struct abi_ctx *ctx)
+{
+	return openbsd_sigreturn_frame(ctx, ctx->args[0]);
+}
 #else
 struct openbsd_sigcontext {
 	u64	sc_rdi, sc_rsi, sc_rdx, sc_rcx, sc_r8, sc_r9, sc_r10, sc_r11,

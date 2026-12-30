@@ -93,31 +93,6 @@ static inline unsigned long abi_regs_arg0(struct pt_regs *r)	{ return r->regs[0]
 #define ABI_ARCH_SAVED_REGS \
 	unsigned long sv_nr, sv_x[18];
 
-/*
- * The calls arm64 has only in their newer form: numbers of our own,
- * which abi_native() turns into the newer call (core/legacy.c), so
- * that the personalities can name them as on x86-64.
- */
-#include <asm/unistd.h>
-#define ABI_NR_LEGACY		0x20000
-#define __NR_chmod		(ABI_NR_LEGACY + 0)
-#define __NR_chown		(ABI_NR_LEGACY + 1)
-#define __NR_lchown		(ABI_NR_LEGACY + 2)
-#define __NR_dup2		(ABI_NR_LEGACY + 3)
-#define __NR_fork		(ABI_NR_LEGACY + 4)
-#define __NR_vfork		(ABI_NR_LEGACY + 5)
-#define __NR_getpgrp		(ABI_NR_LEGACY + 6)
-#define __NR_link		(ABI_NR_LEGACY + 7)
-#define __NR_mkdir		(ABI_NR_LEGACY + 8)
-#define __NR_poll		(ABI_NR_LEGACY + 9)
-#define __NR_readlink		(ABI_NR_LEGACY + 10)
-#define __NR_rename		(ABI_NR_LEGACY + 11)
-#define __NR_rmdir		(ABI_NR_LEGACY + 12)
-#define __NR_select		(ABI_NR_LEGACY + 13)
-#define __NR_symlink		(ABI_NR_LEGACY + 14)
-#define __NR_unlink		(ABI_NR_LEGACY + 15)
-#define __NR_utimes		(ABI_NR_LEGACY + 16)
-
 #elif defined(CONFIG_MIPS) && defined(CONFIG_64BIT)
 
 #include <linux/sched/task_stack.h>
@@ -393,9 +368,90 @@ void abi_ppc_watch_file(struct file *file);
 #undef __NR_select
 #define __NR_select		__NR__newselect
 
+#elif defined(CONFIG_RISCV) && defined(CONFIG_64BIT)
+
+#include <asm/csr.h>
+
+#include <linux/sched/task_stack.h>	/* (current_pt_regs) */
+#define ABI_ARCH_RISCV		1
+#define ABI_ARCH_NAME		"riscv64"
+#define ABI_SC_INSN_LEN		4	/* ecall */
+#define ABI_REDZONE		0
+
+#define abi_arch_user32(r)	false
+
+/*
+ * The first 32 words of struct pt_regs: epc, then x1-x31 (ra, sp, gp,
+ * tp, t0-t2, s0, s1, a0-a7, s2-s11, t3-t6).
+ */
+#define ABI_RV_X(r)		((unsigned long *)(r))
+enum { ABI_RV_SP = 2, ABI_RV_TP = 4, ABI_RV_T0 = 5, ABI_RV_A0 = 10,
+       ABI_RV_A7 = 17 };
+
+/*
+ * The BSDs pass their number in t0; Linux reads its own from a7 and
+ * skips a call when a7 is -1.  a7 is a user register (the BSDs' eighth
+ * argument): skipping keeps it in regs->badaddr, which means nothing at
+ * an ecall, and the core puts it back at sys_exit.  cause -1 keeps
+ * arch_do_signal_or_restart() from restarting the call itself.
+ */
+static inline unsigned long abi_regs_nr(struct pt_regs *r)	{ return r->t0; }
+static inline unsigned int abi_sc_insn_len(struct pt_regs *r)	{ return ABI_SC_INSN_LEN; }
+static inline void abi_regs_skip(struct pt_regs *r)
+{
+	if (r->a7 != -1UL)
+		r->badaddr = r->a7;
+	r->a7 = -1UL;
+	r->cause = -1UL;
+}
+static inline unsigned long abi_regs_sp(struct pt_regs *r)	{ return r->sp; }
+static inline void abi_regs_set_sp(struct pt_regs *r, unsigned long v) { r->sp = v; }
+static inline unsigned long abi_regs_pc(struct pt_regs *r)	{ return r->epc; }
+static inline void abi_regs_set_pc(struct pt_regs *r, unsigned long v) { r->epc = v; }
+static inline unsigned long abi_regs_ret(struct pt_regs *r)	{ return r->a0; }
+static inline void abi_regs_set_ret(struct pt_regs *r, unsigned long v) { r->a0 = v; }
+/* (at the ecall: the kernel has put -ENOSYS in a0, and a0 in orig_a0) */
+static inline unsigned long abi_regs_arg0(struct pt_regs *r)	{ return r->orig_a0; }
+
+/* sv_x: epc and x1-x31 at the ecall (a0 as it was, from orig_a0) */
+#define ABI_ARCH_SAVED_REGS \
+	unsigned long sv_nr, sv_x[32];
+
 #else
-#error "abiemu supports x86_64, arm64, mips64, sparc64 and ppc64"
+#error "abiemu supports x86_64, arm64, mips64, sparc64, ppc64 and riscv64"
 #endif
+
+#if defined(ABI_ARCH_ARM64) || defined(ABI_ARCH_RISCV)
+/*
+ * The calls arm64 and riscv64 (asm-generic/unistd.h) have only in their
+ * newer form: numbers of our own,
+ * which abi_native() turns into the newer call (core/legacy.c), so
+ * that the personalities can name them as on x86-64.
+ */
+#include <asm/unistd.h>
+#define ABI_NR_LEGACY		0x20000
+#define __NR_chmod		(ABI_NR_LEGACY + 0)
+#define __NR_chown		(ABI_NR_LEGACY + 1)
+#define __NR_lchown		(ABI_NR_LEGACY + 2)
+#define __NR_dup2		(ABI_NR_LEGACY + 3)
+#define __NR_fork		(ABI_NR_LEGACY + 4)
+#define __NR_vfork		(ABI_NR_LEGACY + 5)
+#define __NR_getpgrp		(ABI_NR_LEGACY + 6)
+#define __NR_link		(ABI_NR_LEGACY + 7)
+#define __NR_mkdir		(ABI_NR_LEGACY + 8)
+#define __NR_poll		(ABI_NR_LEGACY + 9)
+#define __NR_readlink		(ABI_NR_LEGACY + 10)
+#define __NR_rename		(ABI_NR_LEGACY + 11)
+#define __NR_rmdir		(ABI_NR_LEGACY + 12)
+#define __NR_select		(ABI_NR_LEGACY + 13)
+#define __NR_symlink		(ABI_NR_LEGACY + 14)
+#define __NR_unlink		(ABI_NR_LEGACY + 15)
+#define __NR_utimes		(ABI_NR_LEGACY + 16)
+#ifndef __NR_renameat			/* (arm64 has it, riscv64 not) */
+#define __NR_renameat		(ABI_NR_LEGACY + 17)
+#endif
+#endif
+
 
 /*
  * A kernel function found through a kprobe (kp.addr), made fit for an

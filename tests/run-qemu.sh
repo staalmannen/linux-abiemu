@@ -18,7 +18,8 @@
 #              script runs (e.g. "netfs 9pnet 9pnet_fd 9p")
 #   APPEND     extra kernel command line, e.g. "vga=0x318" for a frame buffer
 #   ARCH       x86_64 (default), arm64, mips64el, mips64 (big-endian),
-#              sparc64 or ppc64 (big-endian): the guest's architecture
+#              sparc64, ppc64 (big-endian) or riscv64: the guest's
+#              architecture
 #   MODTOP     where the abiemu modules were built (default: the source
 #              tree; for arm64, the cross build's tree)
 #   KMODDIR    the modules of $KVER (default /lib/modules/$KVER)
@@ -102,6 +103,10 @@ sparc64)
 	# sun4u (KERNEL a vmlinux, which OpenBIOS loads), one CPU
 	QEMU="qemu-system-sparc64 -M sun4u"
 	SMP=1
+	CONSOLE=ttyS0 ;;
+riscv64)
+	# virt (KERNEL an Image), with QEMU's own OpenSBI
+	QEMU="qemu-system-riscv64 -M virt -cpu rv64"
 	CONSOLE=ttyS0 ;;
 ppc64)
 	# pseries (KERNEL a vmlinux), POWER9

@@ -167,6 +167,10 @@ static void openbsd_exec_setup(struct pt_regs *regs)
 		regs->gpr[1] = ((sp - 8) & ~15UL) - 32;
 		put_user(0, (u32 __user *)regs->gpr[1]);
 	}
+#elif defined(ABI_ARCH_RISCV)
+	/* setregs(): all registers 0 but sp, and ra the entry */
+	regs->a0 = 0;
+	regs->ra = regs->epc;
 #else
 	regs->dx = 0;		/* no cleanup function */
 #endif

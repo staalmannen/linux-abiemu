@@ -48,6 +48,8 @@
 #          OpenBSD's powerpc64 is little-endian).  By name only.
 # bsdppc:  32-bit powerpc NetBSD (evbppc) and OpenBSD (macppc), for a
 #          big-endian ppc64 kernel, as 32-bit tasks.  By name only.
+# bsdriscv64: FreeBSD, NetBSD (11.1, its first riscv64 release) and
+#          OpenBSD riscv64, for a riscv64 kernel.  By name only.
 # illumossparc: an illumos SPARC root (core commands, mostly 32-bit,
 #          some 64-bit; the core libraries; ksh93; ps, the p-tools,
 #          truss and mdb) from Tribblix's package repositories
@@ -341,6 +343,12 @@ if want bsdppc; then
 fi
 if want bsdppc64; then
 	bsdset bsdppc64 freebsd https://download.freebsd.org/releases/powerpc/powerpc64/14.5-RELEASE/base.txz
+fi
+if want bsdriscv64; then
+	bsdset bsdriscv64 freebsd https://download.freebsd.org/releases/riscv/riscv64/14.5-RELEASE/base.txz
+	bsdset bsdriscv64 netbsd https://cdn.netbsd.org/pub/NetBSD/NetBSD-11.1/riscv-riscv64/binary/sets/base.tgz
+	bsdset bsdriscv64 openbsd https://cdn.openbsd.org/pub/OpenBSD/7.9/riscv64/base79.tgz
+	chmod a+x "$DEST/bsdriscv64/openbsd/usr/libexec/ld.so" 2>/dev/null || true
 fi
 if want illumossparc && [ ! -e "$DEST/illumossparc/lib/sparcv9/libc.so.1" ]; then
 	echo "== illumos SPARC (Tribblix packages)"

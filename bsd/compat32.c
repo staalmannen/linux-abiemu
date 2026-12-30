@@ -566,6 +566,11 @@ long abi_bsd_set_tls(struct abi_ctx *ctx, unsigned long base)
 	ctx->regs->gpr[13] = base;
 	ctx->sv_x[13] = base;
 	return 0;
+#elif defined(ABI_ARCH_RISCV)
+	/* the thread pointer is tp, which the core does not restore */
+	ctx->regs->tp = base;
+	ctx->sv_x[ABI_RV_TP] = base;
+	return 0;
 #else
 	if (abi_user32(ctx->regs)) {
 		abi32_set_gs((u32)base);
@@ -588,6 +593,8 @@ long abi_bsd_get_tls(struct abi_ctx *ctx, unsigned long *base)
 	*base = ctx->regs->u_regs[UREG_G7];
 #elif defined(ABI_ARCH_PPC)
 	*base = abi_user32(ctx->regs) ? ctx->regs->gpr[2] : ctx->regs->gpr[13];
+#elif defined(ABI_ARCH_RISCV)
+	*base = ctx->regs->tp;
 #else
 	*base = current->thread.gsbase;
 #endif

@@ -575,6 +575,53 @@ long abi_native(struct abi_ctx *ctx, int nr, unsigned long a0,
 	return 0;
 }
 EXPORT_SYMBOL_GPL(abi_native);
+#elif defined(ABI_ARCH_RISCV)
+static void abi_save_regs(struct abi_ctx *ctx, struct pt_regs *regs)
+{
+	memcpy(ctx->sv_x, ABI_RV_X(regs), sizeof(ctx->sv_x));
+	ctx->sv_x[ABI_RV_A0] = regs->orig_a0;	/* a0 is -ENOSYS by now */
+	ctx->sv_nr = regs->t0;
+}
+
+/*
+ * x1-x31 but sp and tp, which clone() may have set in a new thread
+ * (and epc, which says where the call returns)
+ */
+static void abi_restore_regs(struct abi_ctx *ctx, struct pt_regs *regs)
+{
+	int i;
+
+	for (i = 1; i < 32; i++)
+		if (i != ABI_RV_SP && i != ABI_RV_TP)
+			ABI_RV_X(regs)[i] = ctx->sv_x[i];
+}
+
+long abi_native(struct abi_ctx *ctx, int nr, unsigned long a0,
+		unsigned long a1, unsigned long a2, unsigned long a3,
+		unsigned long a4, unsigned long a5)
+{
+	struct pt_regs *regs = ctx->regs;
+	unsigned long a[6] = { a0, a1, a2, a3, a4, a5 };
+	int i;
+
+	/* the calls riscv64 has only in their newer form */
+	if (nr >= ABI_NR_LEGACY) {
+		long ret = abi_native_legacy(ctx, &nr, a);
+
+		if (ret)
+			return ret;
+	}
+	/* (flags, sp, ptid, ctid, tls) as on x86-64; riscv has tls first */
+	if (nr == __NR_clone)
+		swap(a[3], a[4]);
+	regs->a7 = nr;
+	regs->orig_a0 = a[0];
+	for (i = 0; i < 6; i++)
+		ABI_RV_X(regs)[ABI_RV_A0 + i] = a[i];
+	ctx->state = ABI_ST_NATIVE;
+	return 0;
+}
+EXPORT_SYMBOL_GPL(abi_native);
 #else
 static void abi_save_regs(struct abi_ctx *ctx, struct pt_regs *regs)
 {
@@ -1030,6 +1077,21 @@ void abi_sys_exit(void *data, struct pt_regs *regs, long ret)
 		memcpy(&regs->gpr[9], t->ctx.sv_hi, sizeof(t->ctx.sv_hi));
 		t->ctx.sv_hi_ok = false;
 	}
+}
+
+static void __abi_sys_exit(void *data, struct pt_regs *regs, long ret)
+#elif defined(ABI_ARCH_RISCV)
+static void __abi_sys_exit(void *data, struct pt_regs *regs, long ret);
+
+/* a7 is a user register again: put back what abi_regs_skip() kept */
+void abi_sys_exit(void *data, struct pt_regs *regs, long ret)
+{
+	if (likely(!abi_per_foreign(current->personality & PER_MASK)))
+		return;
+	__abi_sys_exit(data, regs, ret);
+	if (regs->a7 == -1UL)
+		regs->a7 = regs->badaddr;
+	regs->badaddr = 0;
 }
 
 static void __abi_sys_exit(void *data, struct pt_regs *regs, long ret)

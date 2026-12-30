@@ -71,6 +71,7 @@ static const struct abi_bsd_ops netbsd_bsd_ops = {
 	.msg_nosignal	= 0x400,
 	.f_dupfd_cloexec = 12,
 	.a64_conv	= BSD_A64_SVC_IMM,	/* svc #number; 0/198 take it from x17 */
+	.rv_pc_err	= true,
 	.a32_conv	= BSD_A32_SWI_IMM,	/* svc #0xa000nn */
 	.a32_cmsg_align	= 8,
 };
@@ -325,7 +326,7 @@ static void netbsd_exec_setup(struct pt_regs *regs)
 		regs->gpr[8] = page;
 		regs->gpr[1] = (sp - 8) & ~15UL;
 		put_user(0, (u32 __user *)regs->gpr[1]);
-#else
+#elif defined(ABI_ARCH_ARM64)
 		regs->regs[0] = page;	/* arm: as NetBSD's setregs() */
 #endif
 		return;
@@ -361,6 +362,10 @@ static void netbsd_exec_setup(struct pt_regs *regs)
 	regs->u_regs[UREG_I0] = 0;
 	regs->u_regs[UREG_I1] = 0;
 	regs->u_regs[UREG_I2] = 0;
+#elif defined(ABI_ARCH_RISCV)
+	/* as setregs(): ___start(cleanup, ps_strings) */
+	regs->a0 = 0;
+	regs->a1 = page;
 #elif defined(ABI_ARCH_X86_64)
 	regs->bx = page;
 	regs->dx = 0;		/* no cleanup function */
