@@ -474,6 +474,20 @@ int main(int argc, char **argv)
 	fd = p9sys(SYS(open), "/tmp/bindtgt/marker", OREAD);
 	check(fd == -1, "the bind is not visible outside");
 
+	/* a new root: later lookups start in the directory bound on / */
+	pid = p9sys(SYS(rfork), RFPROC | RFFDG | RFNAMEG);
+	if (pid == 0) {
+		if (p9sys(SYS(bind), "/tmp/bindsrc", "/", 0L) < 0)
+			p9sys(SYS(exits), "bind failed");
+		fd = p9sys(SYS(open), "/marker", OREAD);
+		p9sys(SYS(exits), fd >= 0 ? 0 : "marker missing");
+	}
+	n = p9sys(SYS(await), buf, sizeof(buf) - 1);
+	buf[n > 0 ? n : 0] = 0;
+	check(n > 0 && contains((char *)buf, n, "''"), "bind on /");
+	fd = p9sys(SYS(open), "/marker", OREAD);
+	check(fd == -1, "the new root is not visible outside");
+
 	/* in a union fd2path gives the name that the file was opened by */
 	pid = p9sys(SYS(rfork), RFPROC | RFFDG | RFNAMEG);
 	if (pid == 0) {
