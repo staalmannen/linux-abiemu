@@ -7,7 +7,8 @@ This started as a revival of [linux-abi][1] (itself the successor of iBCS).
 That 2.6-era code hooked into exec domains and the `lcall7` gate, and both
 are long gone. It has been rewritten from scratch as loadable modules for
 current kernels (developed and tested on 6.17) that need **no kernel
-patches**. The old tree is kept in `legacy/` for reference.
+patches**. The old tree is in the git history (`legacy/` up to commit
+ef138b1).
 
 | module            | runs                                   | tested with                                   |
 |-------------------|----------------------------------------|-----------------------------------------------|
@@ -720,6 +721,12 @@ architectures, in this order:
 6. **power64**, **power** (`9c`/`9l` and `qc`/`ql` for Plan 9).
 7. **risc-v** (FreeBSD, NetBSD and OpenBSD have riscv64 releases; 9front
    has no risc-v compiler).
+8. **m68k**, last: 9front still has 68000 and 68020 compilers
+   (`1c`/`1l`, `2c`/`2l`) and a libc for both, so Plan 9 m68k programs
+   could run on a Linux m68k kernel (Atari, Amiga, Macintosh, or
+   QEMU's `q800` and `virt` machines). Of little practical use today,
+   but cheap once the others are done. NetBSD still has m68k ports
+   (amiga, atari, mac68k, ...), which could follow.
 
 What a port needs (arm64 shows how):
 * The system call interception (tracepoints on `sys_enter`/`sys_exit`)

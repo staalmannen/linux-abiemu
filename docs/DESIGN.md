@@ -19,7 +19,6 @@ freebsd/ netbsd/ openbsd/ illumos/ plan9/
                           scripts/gen-syscall-nr.py from the upstream tables
 p9net/  p9draw/           Plan 9 /net and /dev/draw
 tests/                    QEMU based test suites
-legacy/                   the 2.6-era linux-abi tree, for reference
 ```
 
 ## Marking foreign tasks
