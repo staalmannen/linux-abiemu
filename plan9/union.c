@@ -952,11 +952,7 @@ out:
 /* the address of a kernel function we may call indirectly, or NULL */
 static void *callable(void *addr)
 {
-	/* with IBT, an indirect call must land on an endbr64 */
-	if (addr && IS_ENABLED(CONFIG_X86_KERNEL_IBT) &&
-	    memcmp(addr, "\xf3\x0f\x1e\xfa", 4))
-		return NULL;
-	return addr;
+	return abi_kprobe_callable(addr);
 }
 
 static void *kprobe_lookup(const char *name)

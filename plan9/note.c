@@ -12,6 +12,8 @@
 #include <asm/trap_pf.h>
 #elif defined(CONFIG_ARM64)
 #include <asm/esr.h>
+#elif defined(CONFIG_PPC64)
+#include <asm/reg.h>
 #endif
 #include <linux/kernel.h>
 #include <linux/uaccess.h>
@@ -29,6 +31,8 @@
  * keeps the FPU state elsewhere; the registers before arm64's records */
 #ifdef ABI_ARCH_ARM64
 #define P9_SC_REGS	offsetof(struct sigcontext, __reserved)
+#elif defined(ABI_ARCH_PPC)
+#define P9_SC_REGS	offsetof(struct sigcontext, fp_regs)
 #else
 #define P9_SC_REGS	sizeof(struct sigcontext)
 #endif
@@ -180,6 +184,21 @@ static const char *p9_trap_name(int lsig, char *buf, unsigned long addr,
 		return buf;
 	case SIGILL:
 		what = "reserved instruction";
+		break;
+	}
+#elif defined(ABI_ARCH_PPC)
+	/* (a store: p9_sig_deliver64() makes it "write" from the DSISR) */
+	switch (lsig) {
+	case SIGSEGV:
+	case SIGBUS:
+		snprintf(buf, P9_ERRMAX, "sys: trap: fault read addr=%#lx pc=%#lx",
+			 addr, pc);
+		return buf;
+	case SIGFPE:
+		snprintf(buf, P9_ERRMAX, "sys: fp: trap pc=%#lx", pc);
+		return buf;
+	case SIGILL:
+		what = "program interrupt";
 		break;
 	}
 #else
@@ -604,6 +623,25 @@ static int p9_sig_deliver64(struct abi_ctx *ctx, int lsig,
 	u.type = current->thread.fault_code;	/* the ESR */
 	strscpy(note, p9_note_name(lsig, buf, (unsigned long)lf->info.si_addr,
 				   sc->pc), sizeof(note));
+#elif defined(ABI_ARCH_PPC)
+	memcpy(u.r, sc->gp_regs, sizeof(u.r));
+	u.pc = sc->gp_regs[PT_NIP];
+	u.msr = sc->gp_regs[PT_MSR];
+	u.lr = sc->gp_regs[PT_LNK];
+	u.ctr = sc->gp_regs[PT_CTR];
+	u.xer = sc->gp_regs[PT_XER];
+	u.cr = sc->gp_regs[PT_CCR];
+	u.cause = sc->gp_regs[PT_TRAP];
+	strscpy(note, p9_note_name(lsig, buf, (unsigned long)lf->info.si_addr,
+				   u.pc), sizeof(note));
+	/* a data storage interrupt's DSISR says whether it was a store */
+	if ((lsig == SIGSEGV || lsig == SIGBUS) &&
+	    (sc->gp_regs[PT_DSISR] & DSISR_ISSTORE) &&
+	    !strncmp(note, "sys: trap: fault read ", 22)) {
+		snprintf(buf, sizeof(buf), "sys: trap: fault write %s",
+			 note + 22);
+		strscpy(note, buf, sizeof(note));
+	}
 #else
 	u.ax = sc->ax; u.bx = sc->bx; u.cx = sc->cx; u.dx = sc->dx;
 	u.si = sc->si; u.di = sc->di; u.bp = sc->bp; u.r8 = sc->r8;
@@ -633,11 +671,19 @@ static int p9_sig_deliver64(struct abi_ctx *ctx, int lsig,
 
 	t->note_ureg = nureg;
 	t->notified = true;
+#ifndef ABI_ARCH_PPC
 	regs->sp = sp;
+#endif
 #ifdef ABI_ARCH_ARM64
 	regs->pc = handler;
 	regs->regs[0] = nureg;		/* first argument in R0 */
 	regs->regs[30] = 0;		/* as notify() sets the link */
+#elif defined(ABI_ARCH_PPC)
+	regs->gpr[0] = 0;		/* (9l's r0iszero) */
+	regs->gpr[1] = sp;
+	regs->nip = handler;
+	regs->gpr[3] = nureg;		/* first argument in R3 */
+	regs->link = 0;
 #else
 	regs->ip = handler;
 	regs->bp = nureg;		/* first argument in RARG */
@@ -663,7 +709,7 @@ int p9_sig_deliver(struct abi_ctx *ctx, int lsig, unsigned long handler,
 		return p9_sig_deliver386(ctx, lsig, handler, lframe);
 #elif defined(ABI_ARCH_MIPS)
 	return p9_sig_deliver_mips(ctx, lsig, handler, lframe);
-#elif defined(CONFIG_COMPAT)
+#elif defined(ABI_ARCH_ARM64) && defined(CONFIG_COMPAT)
 	if (abi_user32(ctx->regs))
 		return p9_sig_deliver_arm(ctx, lsig, handler, lframe);
 #endif
@@ -742,6 +788,13 @@ static long p9_noted64(struct abi_ctx *ctx, struct p9_task *t,
 	struct {			/* struct sigcontext up to __reserved */
 		u64 fault_address, regs[31], sp, pc, pstate;
 	} sc;
+#elif defined(ABI_ARCH_PPC)
+	struct {			/* struct sigcontext up to fp_regs */
+		unsigned long _unused[4];
+		int signal, _pad0;
+		unsigned long handler, oldmask, regs;
+		elf_gregset_t gp_regs;
+	} sc;
 #else
 	struct sigcontext sc;
 #endif
@@ -781,6 +834,18 @@ static long p9_noted64(struct abi_ctx *ctx, struct p9_task *t,
 	if (arg == P9_NSAVE) {
 		sc.sp = nureg - 4 * 8 - P9_ERRMAX;
 		sc.regs[0] = nureg;	/* first argument in R0 */
+#elif defined(ABI_ARCH_PPC)
+	if (copy_from_user(&sc, &luc->uc_mcontext, P9_SC_COPY))
+		return -EFAULT;
+	memcpy(sc.gp_regs, u.r, sizeof(u.r));
+	sc.gp_regs[PT_NIP] = u.pc;
+	sc.gp_regs[PT_LNK] = u.lr;
+	sc.gp_regs[PT_CTR] = u.ctr;
+	sc.gp_regs[PT_XER] = u.xer;
+	sc.gp_regs[PT_CCR] = u.cr;
+	if (arg == P9_NSAVE) {
+		sc.gp_regs[1] = nureg - 4 * 8 - P9_ERRMAX;
+		sc.gp_regs[3] = nureg;	/* first argument in R3 */
 #else
 	if (copy_from_user(&sc, &luc->uc_mcontext, P9_SC_COPY))
 		return -EFAULT;
@@ -795,7 +860,12 @@ static long p9_noted64(struct abi_ctx *ctx, struct p9_task *t,
 #endif
 		args[0] = 0;
 		args[1] = nureg;
+#ifdef ABI_ARCH_PPC
+		if (copy_to_user((void __user *)sc.gp_regs[1], args,
+				 sizeof(args)))
+#else
 		if (copy_to_user((void __user *)sc.sp, args, sizeof(args)))
+#endif
 			return -EFAULT;
 	} else {
 		t->note_ureg = prev;
@@ -819,7 +889,7 @@ long p9_sys_noted(struct abi_ctx *ctx)
 		return p9_noted386(ctx, t, arg);
 #elif defined(ABI_ARCH_MIPS)
 	return p9_noted_mips(ctx, t, arg);
-#elif defined(CONFIG_COMPAT)
+#elif defined(ABI_ARCH_ARM64) && defined(CONFIG_COMPAT)
 	if (abi_user32(ctx->regs))
 		return p9_noted_arm(ctx, t, arg);
 #endif

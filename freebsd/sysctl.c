@@ -7,6 +7,7 @@
  * Only a small, fixed set of nodes is provided.
  */
 #include <linux/kernel.h>
+#include <linux/uio.h>
 #include <linux/uaccess.h>
 #include <linux/utsname.h>
 #include <linux/random.h>
@@ -25,6 +26,7 @@
 #define CTL_KERN	1
 #define CTL_VM		2
 #define CTL_HW		6
+#define CTL_MACHDEP	7
 #define CTL_USER	8
 #define FBSD_CTL_MAXNAME	24
 
@@ -35,7 +37,7 @@ enum {
 	N_ARND, N_USRSTACK, N_NGROUPS, N_IOV_MAX, N_CLOCKRATE, N_ARGMAX,
 	N_BOOTTIME, N_NCPU, N_IDENT, N_MACHINE, N_MACHINE_ARCH, N_MODEL, N_BYTEORDER,
 	N_PHYSMEM, N_PAGESIZE, N_PAGESIZES, N_OVERCOMMIT, N_CS_PATH,
-	N_MAXFILES, N_ZERO, N_AVAILPAGES,
+	N_MAXFILES, N_ZERO, N_AVAILPAGES, N_CACHELINE,
 };
 
 static const struct freebsd_sysctl_node {
@@ -73,6 +75,8 @@ static const struct freebsd_sysctl_node {
 	{ "hw.realmem",		{ CTL_HW, 12 },		N_PHYSMEM },
 	{ "hw.pagesizes",	{ CTL_HW, PSEUDO + 0 },	N_PAGESIZES },
 	{ "hw.availpages",	{ CTL_HW, PSEUDO + 1 },	N_AVAILPAGES },
+	/* powerpc's libc asks for the size of a cache line */
+	{ "machdep.cacheline_size", { CTL_MACHDEP, 1 },	N_CACHELINE },
 	{ "vm.overcommit",	{ CTL_VM, PSEUDO + 0 },	N_OVERCOMMIT },
 	{ "user.cs_path",	{ CTL_USER, 1 },	N_CS_PATH },
 };
@@ -110,8 +114,16 @@ static int freebsd_sysctl_value(int what, void *buf, size_t want)
 	case N_OSREV:		return sc_int(buf, 199506);
 	case N_OSRELDATE:	return sc_int(buf, FREEBSD_OSRELDATE);
 	case N_IDENT:		return sc_str(buf, "ABIEMU");
+#ifdef ABI_ARCH_PPC
+	case N_MACHINE:		return sc_str(buf, "powerpc");
+	case N_MACHINE_ARCH:	return sc_str(buf, abi_user32(current_pt_regs()) ?
+					      "powerpc" : "powerpc64");
+	case N_CACHELINE:	return sc_int(buf, 128);
+#else
 	case N_MACHINE:		return sc_str(buf, abi_bsd_machine("arm"));
 	case N_MACHINE_ARCH:	return sc_str(buf, abi_bsd_machine("armv7"));
+	case N_CACHELINE:	return sc_int(buf, 64);
+#endif
 	case N_AVAILPAGES:	return sc_long(buf, totalram_pages());
 	case N_MODEL:		return sc_str(buf, "Linux abiemu virtual CPU");
 	case N_NCPU:		return sc_int(buf, num_online_cpus());

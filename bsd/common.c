@@ -86,6 +86,17 @@ int abi_bsd_decode(struct abi_ctx *ctx)
 		ctx->args[7] = abi_bsd_stackarg(ctx, 8);
 	}
 	return 0;
+#elif defined(ABI_ARCH_PPC)
+	/* r0 the number, r3-r10; 0 and 198 take it from r3 */
+	abi_decode_ppc(ctx);
+	if (abi_user32(ctx->regs))
+		return abi_bsd_decode32(ctx);
+	if (ctx->nr == 0 || ctx->nr == 198) {
+		ctx->nr = ctx->args[0];
+		memmove(&ctx->args[0], &ctx->args[1], 7 * sizeof(long));
+		ctx->args[7] = abi_bsd_stackarg(ctx, 8);
+	}
+	return 0;
 #else
 	if (abi_user32(ctx->regs))
 		return abi_bsd_decode32(ctx);
@@ -167,6 +178,27 @@ void abi_bsd_set_result(struct abi_ctx *ctx, long ret)
 		}
 		regs->u_regs[UREG_I0] = (u32)regs->u_regs[UREG_I0];
 	}
+#elif defined(ABI_ARCH_PPC)
+	/* r3, with CR0[SO] set for an error (and r4 a second value) */
+	if (abi_is_error(ret)) {
+		int err = abi_errno(ctx->pers, ret);
+
+		if (err == -ret && err >= 35)
+			err = EIO;
+		regs->gpr[3] = err;
+		regs->ccr |= ABI_PPC_SO;
+	} else {
+		regs->gpr[3] = ret;
+		regs->ccr &= ~ABI_PPC_SO;
+	}
+	if (abi_user32(regs)) {
+		if ((ctx->flags & BSD_F_RET64) && !abi_is_error(ret)) {
+			/* a 64-bit value: the high word in r3 */
+			regs->gpr[4] = (u32)ret;
+			regs->gpr[3] = (u32)((u64)ret >> 32);
+		}
+		regs->gpr[3] = (u32)regs->gpr[3];
+	}
 #else
 	if (abi_is_error(ret)) {
 		int err = abi_errno(ctx->pers, ret);
@@ -236,6 +268,22 @@ void abi_bsd_fork_child(struct abi_ctx *parent, struct pt_regs *child)
 		child->u_regs[UREG_I1] = 0;
 		if (parent->flags & BSD_F_RA)
 			child->u_regs[UREG_I7] = parent->priv[5];
+	}
+#elif defined(ABI_ARCH_PPC)
+	/*
+	 * r3 0 and r4 1; a new thread starts with its argument in r3, and
+	 * the entry in r12 too (an ELFv2 function computes its TOC from it)
+	 */
+	child->gpr[3] = 0;
+	child->gpr[4] = 1;
+	child->ccr &= ~ABI_PPC_SO;
+	if (parent->flags & BSD_F_THREAD) {
+		child->nip = parent->priv[3];
+		child->gpr[12] = parent->priv[3];
+		child->gpr[3] = parent->priv[4];
+		child->gpr[4] = 0;
+		if (parent->flags & BSD_F_RA)
+			child->link = parent->priv[5];
 	}
 #else
 	child->ax = 0;

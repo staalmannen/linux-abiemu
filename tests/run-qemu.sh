@@ -17,8 +17,8 @@
 #   KMODS      kernel modules of $KVER to add, loaded in order before the
 #              script runs (e.g. "netfs 9pnet 9pnet_fd 9p")
 #   APPEND     extra kernel command line, e.g. "vga=0x318" for a frame buffer
-#   ARCH       x86_64 (default), arm64, mips64el, mips64 (big-endian) or
-#              sparc64: the guest's architecture
+#   ARCH       x86_64 (default), arm64, mips64el, mips64 (big-endian),
+#              sparc64 or ppc64 (big-endian): the guest's architecture
 #   MODTOP     where the abiemu modules were built (default: the source
 #              tree; for arm64, the cross build's tree)
 #   KMODDIR    the modules of $KVER (default /lib/modules/$KVER)
@@ -103,6 +103,10 @@ sparc64)
 	QEMU="qemu-system-sparc64 -M sun4u"
 	SMP=1
 	CONSOLE=ttyS0 ;;
+ppc64)
+	# pseries (KERNEL a vmlinux), POWER9
+	QEMU="qemu-system-ppc64 -M pseries,cap-cfpc=broken,cap-sbbc=broken,cap-ibs=broken,cap-ccf-assist=off -cpu POWER9"
+	CONSOLE=hvc0 ;;
 *)
 	QEMU="qemu-system-x86_64 -cpu max"
 	CONSOLE=ttyS0 ;;

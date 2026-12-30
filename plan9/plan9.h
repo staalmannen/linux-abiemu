@@ -31,6 +31,22 @@ static inline void p9_ksys_args(struct pt_regs *r, unsigned long a0,
 	r->regs[0] = a0; r->regs[1] = a1; r->regs[2] = a2;
 	r->regs[3] = a3; r->regs[4] = a4;
 }
+#elif defined(ABI_ARCH_PPC)
+/*
+ * ppc64: with COMPAT (as here) no syscall wrappers, sys_*() take their
+ * arguments as such; the pt_regs only carries them to p9_ksys_call()
+ */
+#ifdef CONFIG_ARCH_HAS_SYSCALL_WRAPPER
+#error "abi_plan9 on ppc64 expects sys_*() without wrappers (COMPAT)"
+#endif
+#define P9_KSYS(name)	"sys_" name
+static inline void p9_ksys_args(struct pt_regs *r, unsigned long a0,
+				unsigned long a1, unsigned long a2,
+				unsigned long a3, unsigned long a4)
+{
+	r->gpr[3] = a0; r->gpr[4] = a1; r->gpr[5] = a2;
+	r->gpr[6] = a3; r->gpr[7] = a4;
+}
 #elif defined(ABI_ARCH_MIPS)
 /* no syscall wrappers on mips: sys_*() take their arguments as such */
 #define P9_KSYS(name)	"sys_" name
@@ -58,6 +74,10 @@ static inline long p9_ksys_call(void *fn, const struct pt_regs *r)
 	return ((long (*)(unsigned long, unsigned long, unsigned long,
 			  unsigned long, unsigned long))fn)
 		(r->regs[4], r->regs[5], r->regs[6], r->regs[7], r->regs[8]);
+#elif defined(ABI_ARCH_PPC)
+	return ((long (*)(unsigned long, unsigned long, unsigned long,
+			  unsigned long, unsigned long))fn)
+		(r->gpr[3], r->gpr[4], r->gpr[5], r->gpr[6], r->gpr[7]);
 #else
 	return ((long (*)(const struct pt_regs *))fn)(r);
 #endif
@@ -75,6 +95,16 @@ static inline long p9_ksys_call(void *fn, const struct pt_regs *r)
 #define P9_MAGIC	0x8c47		/* R_MAGIC: arm64, with HDR_MAGIC */
 #define P9_UTZERO	0x10000UL
 #define P9_DATARND	0x10000UL
+#define P9_TOS_PAGE	((64UL << 30) - PAGE_SIZE)
+#elif defined(ABI_ARCH_PPC)
+/*
+ * power64 binaries (9l): text at 4 KB + the 40 byte header, data on the
+ * next 4 KB, as for 386 (the kernel has 4 KB pages).  The Tos page at
+ * 64 GB as on arm64.
+ */
+#define P9_MAGIC	0x8b6b		/* T_MAGIC: power64, with HDR_MAGIC */
+#define P9_UTZERO	0x1000UL
+#define P9_DATARND	0x1000UL
 #define P9_TOS_PAGE	((64UL << 30) - PAGE_SIZE)
 #elif defined(ABI_ARCH_MIPS)
 /* no 64-bit Plan 9 programs on mips: 9front has no mips64 compiler */
@@ -124,13 +154,17 @@ static inline long p9_ksys_call(void *fn, const struct pt_regs *r)
 #define P9_TOS386_PID	48
 
 /*
- * a call's result: in RARG (AX, R0), but in R1 on mips, sign-extended
- * as an o32 task's registers must be
+ * a call's result: in RARG (AX, R0, R3), but in R1 on mips, sign-extended
+ * as an o32 task's registers must be; on power as it is, -1 included
+ * (not Linux's positive errno with CR0.SO)
  */
 static inline void p9_set_ret(struct pt_regs *regs, unsigned long v)
 {
 #ifdef ABI_ARCH_MIPS
 	regs->regs[1] = (long)(s32)v;
+#elif defined(ABI_ARCH_PPC)
+	regs->gpr[3] = v;
+	regs->ccr &= ~ABI_PPC_SO;
 #else
 	abi_regs_set_ret(regs, v);
 #endif
@@ -207,6 +241,15 @@ struct p9_ureg {
 	u64	sp, pc, psr, type;
 };
 #define P9_PSR_USER	0xf0000000UL	/* NZCV: what a Ureg may change */
+#elif defined(ABI_ARCH_PPC)
+/* /power64/include/ureg.h */
+struct p9_ureg {
+	u64	cause, msr, pc, unused, lr;
+	u32	pad, cr;
+	u64	xer, ctr;
+	u64	r[32];
+};
+#define P9_UREG_SP(u)	((u)->r[1])
 #elif defined(ABI_ARCH_MIPS)
 /*
  * /spim/include/ureg.h: status, pc, sp, cause, badvaddr, tlbvirt, hi,

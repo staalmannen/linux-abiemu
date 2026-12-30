@@ -172,6 +172,25 @@ run-sparc64:
 			$$(ls xlink/sparc64/*-illumos 2>/dev/null) | grep -a -E '^(RESULT [a-z0-9]+-|\[)'; \
 	else echo "RESULT illumossparc: SKIP (no MODTOP or roots/illumossparc)"; fi
 
+# ppc64: the BSD workload and the threads tests on FreeBSD powerpc64
+# (fetch-roots.sh roots bsdppc64) in qemu-system-ppc64 (pseries, a
+# big-endian ELFv2 kernel), with a static ppc64 busybox and modules built
+# with powerpc64-linux-gnu-:
+#   make run-ppc64 KERNEL=vmlinux BUSYBOX=ppc/busybox MODTOP=build-ppc
+run-ppc64:
+	@if [ -z "$(MODTOP)" ]; then echo "RESULT ppc64: SKIP (no MODTOP)"; \
+	elif [ ! -d roots/bsdppc64/freebsd/bin ]; then echo "RESULT ppc64: SKIP (no roots/bsdppc64)"; \
+	else \
+		ARCH=ppc64 ./run-qemu.sh -r freebsd=roots/bsdppc64/freebsd bsdppc64/guest.sh \
+			workload.sh expected.txt ../scripts/abiemu-chroot | grep -a -E '^(RESULT|MISSING|\[)'; \
+		$(MAKE) -s -C xlink ppc64 >/dev/null; \
+		ARCH=ppc64 ./run-qemu.sh -r freebsd=roots/bsdppc64/freebsd xlink/guest.sh \
+			$$(ls xlink/ppc64/*-freebsd 2>/dev/null) | grep -a -E '^(RESULT [a-z0-9]+-|counter|\[)'; \
+	fi
+	@if [ -z "$(MODTOP)" ]; then :; \
+	elif [ -x roots/9front386/amd64/bin/9c ]; then sh 9frontcross/run.sh power64; \
+	else echo "RESULT 9frontpower64: SKIP (no power64 in roots/9front386)"; fi
+
 # BSD networking between the FreeBSD and NetBSD roots
 run-bsdnet:
 	@if [ -d roots/freebsd/bin ] && [ -e roots/netbsd/usr/bin/nc ]; then \
@@ -194,4 +213,4 @@ run-threads:
 			grep -a -E '^(RESULT|counter|\[)'; \
 	else echo "RESULT threads: SKIP (needs roots/freebsd, netbsd or illumos)"; fi
 
-.PHONY: run-mips64el run-mips64 run-sparc64 run run-rawsys run-plan9 run-9front run-9front386 run-bsdnet run-threads run-omnios
+.PHONY: run-mips64el run-mips64 run-sparc64 run-ppc64 run run-rawsys run-plan9 run-9front run-9front386 run-bsdnet run-threads run-omnios

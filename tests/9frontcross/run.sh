@@ -1,12 +1,14 @@
 #!/bin/sh
-# run.sh arm64|arm|spim|mips: Plan 9 programs for arm64, arm or 32-bit
-# mips (little- or big-endian) built by 9front's own compilers, in two
+# run.sh arm64|arm|spim|mips|power64: Plan 9 programs for arm64, arm,
+# 32-bit mips (little- or big-endian) or power64 built by 9front's own
+# compilers, in two
 # guests:
 #  1. x86 (the host's kernel): the amd64 compilers in roots/9front386
 #     cross-build libraries, commands, the compiler and a test program
 #     (build.rc); guest-build.sh prints them packed between markers
 #  2. arm64 (ARCH=arm64 and its KERNEL, KMODDIR, BUSYBOX, MODTOP), or
-#     mips64el for spim and mips64 (big-endian) for mips: they run there
+#     mips64el for spim, mips64 (big-endian) for mips and ppc64 for
+#     power64: they run there
 #     (guest.sh, run.rc), the compiler included; arm programs as 32-bit
 #     (AArch32) tasks, spim and mips ones as o32 tasks.
 # Run from tests/ by "make run-arm64", "make run-mips64el" and
@@ -18,7 +20,8 @@ arm64)	O=7 ;;
 arm)	O=5 ;;
 spim)	O=0 ; GUEST=mips64el ;;
 mips)	O=v ; GUEST=mips64 ;;
-*)	echo "usage: run.sh arm64|arm|spim|mips" >&2; exit 1 ;;
+power64) O=9 ; GUEST=ppc64 ;;
+*)	echo "usage: run.sh arm64|arm|spim|mips|power64" >&2; exit 1 ;;
 esac
 # the compiler's own name: spim's 0c and 0l are vc -l and vl -L
 C=$O; [ $1 = spim ] && C=v

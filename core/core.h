@@ -44,6 +44,11 @@ int abi_sparc_init(void);
 void abi_sparc_exit(void);
 #define abi_arch_entry_init	abi_sparc_init
 #define abi_arch_entry_exit	abi_sparc_exit
+#elif defined(CONFIG_PPC64)
+int abi_ppc_init(void);
+void abi_ppc_exit(void);
+#define abi_arch_entry_init	abi_ppc_init
+#define abi_arch_entry_exit	abi_ppc_exit
 #else
 static inline int abi_arch_entry_init(void) { return 0; }
 static inline void abi_arch_entry_exit(void) { }
