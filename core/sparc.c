@@ -134,11 +134,25 @@ static void *abi_kprobe_lookup(const char *name)
 	return addr;
 }
 
+/*
+ * mprotect() of the current process's memory from the kernel (sparc64
+ * has no syscall wrappers: sys_mprotect takes its arguments as they
+ * are): illumos' watchpoints take page permissions away.
+ */
+static long (*abi_mprotect_p)(unsigned long, size_t, unsigned long);
+
+long abi_mprotect(unsigned long start, size_t len, unsigned long prot)
+{
+	return abi_mprotect_p ? abi_mprotect_p(start, len, prot) : -ENOSYS;
+}
+EXPORT_SYMBOL_GPL(abi_mprotect);
+
 int abi_sparc_init(void)
 {
 	abi_task_work_add_p = abi_kprobe_lookup("task_work_add");
 	if (!abi_task_work_add_p)
 		pr_warn("task_work_add not found: no restarts\n");
+	abi_mprotect_p = abi_kprobe_lookup("sys_mprotect");
 	return register_die_notifier(&abi_sparc_nb);
 }
 

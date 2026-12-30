@@ -90,8 +90,21 @@ static long freebsd_sys_thr_new(struct abi_ctx *ctx)
 	/* entered as if called: (sp + 8) is 16 byte aligned */
 #ifdef ABI_ARCH_ARM64
 	sp = (p.stack_base + p.stack_size) & ~15UL;	/* lr, not the stack */
+#elif defined(ABI_ARCH_PPC)
+	/* room for a back chain and the saved LR (cpu_set_upcall) */
+	sp = (p.stack_base + p.stack_size - 48) & ~0x1fUL;
+	/* the thread pointer is 0x7010 past the TLS block (cpu_set_user_tls) */
+	if (p.tls_base)
+		p.tls_base += 0x7010;
 #else
 	sp = ((p.stack_base + p.stack_size) & ~15UL) - 8;
+#endif
+#ifdef __BIG_ENDIAN
+	/* (the low half of a long, where Linux's 32-bit tid goes) */
+	if (p.child_tid)
+		p.child_tid += 4;
+	if (p.parent_tid)
+		p.parent_tid += 4;
 #endif
 	return abi_bsd_clone_thread(ctx, p.start_func, p.arg, sp, p.tls_base,
 				    p.parent_tid, p.child_tid, false);
@@ -607,6 +620,10 @@ static long umtx_op(struct abi_ctx *ctx)
 				return -EFAULT;
 			if (cur != (long)val)
 				return 0;
+#ifdef __BIG_ENDIAN
+			/* the futex word at @obj is the high half */
+			val >>= 32;
+#endif
 		}
 		return abi_futex_wait(ctx, obj, val, ctx->args[4], ctx->args[3],
 				      true);

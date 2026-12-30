@@ -7,19 +7,40 @@ This started as a revival of [linux-abi][1] (itself the successor of iBCS).
 That 2.6-era code hooked into exec domains and the `lcall7` gate, and both
 are long gone. It has been rewritten from scratch as loadable modules for
 current kernels (developed and tested on 6.17) that need **no kernel
-patches**. The old tree is kept in `legacy/` for reference.
+patches**. The old tree is in the git history (`legacy/` up to commit
+ef138b1).
 
-| module            | runs                                   | tested with                                   |
-|-------------------|----------------------------------------|-----------------------------------------------|
-| `abiemu.ko`       | core: interception, exec, signals      | everything below                              |
-| `abi_bsd.ko`      | code shared by the BSDs                |                                               |
-| `abi_freebsd.ko`  | FreeBSD/amd64 ELF                      | FreeBSD 14.3 base system: `sh`, `ls`, `cp`, `dd`, `fetch`, `bsdtar`, `pwait`; libthr, kqueue |
-| `abi_netbsd.ko`   | NetBSD/amd64 ELF                       | NetBSD 10.1 base system: `sh`, `ls`, `df`, `httpd`, `ftp`, `nc`, `xz -T2`, `tail -F`; libpthread, kqueue |
-| `abi_openbsd.ko`  | OpenBSD/amd64 ELF                      | raw system call test programs (incl. sockets, threads, kqueue) |
-| `abi_illumos.ko`  | illumos/amd64 ELF (OmniOS, SmartOS…)   | the real `ld.so.1`, `libc`, `libsocket` and `libproc`: pthreads, TCP/UDP/IPv6, fd passing, doors, `/proc`; raw system call tests |
-| `abi_plan9.ko`    | Plan 9 (9front) amd64 a.out            | 9front's own `rc`, coreutils, `mk`, `ramfs`, `ps`, `kill`, `ns`, `clock`, `colors`, `acme` (typing works) |
-| `abi_p9net.ko`    | Plan 9 `/net` (`cs`, `tcp`, `udp`)     | dial/announce/listen from a Plan 9 a.out      |
-| `abi_p9draw.ko`   | Plan 9 `/dev/draw`, `/dev/mouse`, `/dev/cursor`, keyboard `/dev/cons` | draw(3) protocol, output on the Linux frame buffer |
+The modules work the same on every Linux architecture they are built
+for. Each personality runs the programs of the architectures below, on
+a Linux kernel of the same family (32-bit programs on a 64-bit kernel,
+as Linux runs its own compat tasks):
+
+| module            | runs                                   | programs (Linux kernel)                         |
+|-------------------|----------------------------------------|-------------------------------------------------|
+| `abiemu.ko`       | core: interception, exec, signals      | x86-64, arm64, mips64 (both byte orders), sparc64, ppc64 (big-endian) |
+| `abi_bsd.ko`      | code shared by the BSDs                |                                                 |
+| `abi_freebsd.ko`  | FreeBSD ELF                            | amd64, i386 (x86-64); arm64, armv7 (arm64); powerpc64 (ppc64) |
+| `abi_netbsd.ko`   | NetBSD ELF                             | amd64, i386 (x86-64); arm64, armv7 (arm64); evbmips N32 (mips64, mips64el); sparc64 |
+| `abi_openbsd.ko`  | OpenBSD ELF                            | amd64, i386 (x86-64); arm64, armv7 (arm64); loongson, octeon (mips64el, mips64); sparc64 |
+| `abi_illumos.ko`  | illumos ELF (OmniOS, SmartOS, Tribblix…) | amd64, i386 (x86-64); sparcv9, V8+ (sparc64)  |
+| `abi_plan9.ko`    | Plan 9 (9front) a.out                  | amd64, 386 (x86-64); arm64, arm (arm64); spim, mips (mips64el, mips64); power64 (ppc64) |
+| `abi_p9net.ko`    | Plan 9 `/net` (`cs`, `tcp`, `udp`)     | with `abi_plan9.ko` (tested on x86-64 and arm64) |
+| `abi_p9draw.ko`   | Plan 9 `/dev/draw`, `/dev/mouse`, `/dev/cursor`, keyboard `/dev/cons` | the same; output on the Linux frame buffer |
+
+What has been run, on each:
+
+* FreeBSD (14.3 to 14.5): the base system's `sh`, `ls`, `cp`, `dd`,
+  `fetch`, `bsdtar`, `pwait`; libthr, kqueue.
+* NetBSD (10.1, 10.2): `sh`, `ls`, `df`, `httpd`, `ftp`, `nc`, `xz -T2`,
+  `tail -F`; libpthread, kqueue.
+* OpenBSD (7.x): the base system's commands, with its own `ld.so` and
+  libc; libpthread, kqueue; raw system call tests.
+* illumos: the real `ld.so.1`, `libc`, `libsocket` and `libproc`:
+  pthreads, TCP/UDP/IPv6, fd passing, doors, `/proc` with `ps`, the
+  p-tools, `truss` and `mdb` (breakpoints and watchpoints).
+* Plan 9: 9front's own `rc`, coreutils, `mk`, the compilers, `ramfs`,
+  `ps`, `kill`, `ns`, `clock`, `colors`, `acme` (typing works);
+  dial/announce/listen through `/net`; the draw(3) protocol.
 
 Real FreeBSD and NetBSD userlands pass the same shell workload: pipes, file
 operations, symlinks, traps and signal handlers, job control, `wait`
@@ -107,6 +128,7 @@ scripts/fetch-roots.sh /srv/roots bsdmips64el  # mips64el NetBSD and OpenBSD
 scripts/fetch-roots.sh /srv/roots bsdmips64    # big-endian mips64 NetBSD and OpenBSD
 scripts/fetch-roots.sh /srv/roots bsdsparc64   # sparc64 NetBSD and OpenBSD
 scripts/fetch-roots.sh /srv/roots illumossparc # illumos SPARC (Tribblix packages)
+scripts/fetch-roots.sh /srv/roots bsdppc64     # FreeBSD powerpc64 (big-endian)
 ```
 
 For BSD and illumos roots, `abiemu-chroot` also gives `/dev/fd` and
@@ -372,6 +394,19 @@ make -C tests run-sparc64 KERNEL=/path/to/linux/vmlinux \
 	BUSYBOX=/path/to/sparc64/busybox MODTOP=$PWD/build-sparc
 ```
 
+`make -C tests run-ppc64` runs the workload and the threads tests on
+the FreeBSD powerpc64 root (`fetch-roots.sh tests/roots bsdppc64`), and
+the Plan 9 power64 programs, in `qemu-system-ppc64 -M pseries -cpu
+POWER9`, with a big-endian kernel built from `ppc64_defconfig` (ELFv2,
+`COMPAT`) plus `FTRACE_SYSCALLS` and `KPROBES`, made with
+`gcc-powerpc64-linux-gnu`, and a static big-endian ppc64 busybox:
+
+```
+scripts/cross-build.sh build-ppc /path/to/linux powerpc powerpc64-linux-gnu-
+make -C tests run-ppc64 KERNEL=/path/to/linux/vmlinux \
+	BUSYBOX=/path/to/ppc64/busybox MODTOP=$PWD/build-ppc
+```
+
 ## Status and limitations
 
 Working (tested):
@@ -612,12 +647,31 @@ Working (tested):
   among them, with pipelines, traps, background jobs, threads, doors
   and sockets in both models, and `/proc` with its tools: `ps`, the
   p-tools (`pfiles`, `pstack`, `pmap`, `pldd`, ...), `truss` (`-f`,
-  `-p`) and `mdb` (breakpoints, `::step`, `-p`) on 32- and 64-bit
-  targets (`make run-sparc64`). Not yet on sparc: watchpoints.
+  `-p`) and `mdb` (breakpoints, `::step`, `-p`, watchpoints for reads,
+  writes and execution, by page protection as illumos does it) on 32-
+  and 64-bit targets (`make run-sparc64`).
   Under QEMU load the module with `machine=sun4`: with the real name
   (`sun4u`) libc picks its VIS routines, which need the `%gsr`
   register, and QEMU's sparc64 guests lose it now and then (native
   Linux programs too).
+* FreeBSD 14.5 powerpc64 programs (big-endian, ELFv2) on a big-endian
+  ppc64 kernel. Calls come with the number in `r0` and errors go back
+  with CR0.SO and a positive errno, as on Linux; numbers past Linux's
+  own table are moved aside by a kprobe before the entry code drops
+  them (`core/ppc.c`). FreeBSD's `long` thread ids and umtx words take
+  Linux's 32-bit values in their low half, which is the second word on
+  big-endian. The workload, pthreads, kqueue, the process-shared test
+  and robust mutexes pass (`make run-ppc64`).
+* Plan 9 power64 programs (`9c`/`9l`, `T_MAGIC`) on the same kernel:
+  rc, the commands, notes and `9c` itself, cross-built by 9front's amd64
+  compilers; the 27 checks pass (`make run-ppc64`). The call number is
+  in `R3` and the arguments on the stack, and results go back in `R3`
+  as they are. The stack is executable there, because Linux enters a
+  signal handler of a task without a vdso through a trampoline in the
+  frame. The `9c` and `9l` that `9c` builds for power64 are
+  miscompiled (9c drops the sign extension of a `long` made by shifts
+  when it becomes a `vlong`), so their own objects and links differ;
+  the test compares `9c -S` listings there instead.
 * OpenBSD's dynamic linker: `mquery` to find room for a library, maps
   with `__MAP_NOREPLACE`, the executable's base in `AT_BASE` for a
   static PIE, and binaries marked `ELFOSABI_OPENBSD`.
@@ -674,8 +728,8 @@ Not done yet (roughly in order of importance):
 Everything runs on x86-64, with 32-bit x86 programs of illumos, Plan 9
 and the BSDs on the same kernel. FreeBSD, NetBSD, OpenBSD and Plan 9
 also run on arm64, NetBSD, OpenBSD and Plan 9 on mips64 of either
-byte order, and NetBSD, OpenBSD and illumos (64- and 32-bit) on
-sparc64. The plan for other
+byte order, NetBSD, OpenBSD and illumos (64- and 32-bit) on
+sparc64, and FreeBSD and Plan 9 on big-endian ppc64. The plan for other
 architectures, in this order:
 
 1. **386** (32-bit x86 on an x86-64 kernel): illumos, Plan 9 and the
@@ -709,17 +763,28 @@ architectures, in this order:
    Tribblix root. Plan 9 sparc
    programs (9front's `kc`/`kl`) are left out: they cannot run
    correctly on a Linux sparc64 kernel (see "sparc64" in
-   `docs/DESIGN.md`). Still to do: watchpoints for illumos on sparc;
-   then, for older programs, Solaris itself, whose system calls and ELF files
+   `docs/DESIGN.md`). Still to do: for older programs, Solaris itself, whose system calls and ELF files
    are close to illumos' (Linux had a Solaris layer for sparc until
    2.6.25), for which no root is at hand. Other old
    Unix systems become possible where Linux still runs on their
    hardware: HP-UX on PA-RISC (Linux once had an HP-UX layer there, in
    `arch/parisc/hpux`, removed in 4.14) and AIX on POWER (XCOFF
    binaries whose system calls are imported from the kernel by name).
-6. **power64**, **power** (`9c`/`9l` and `qc`/`ql` for Plan 9).
+6. **power64**: FreeBSD powerpc64 (big-endian) and Plan 9 power64
+   done, on a big-endian ppc64 kernel (NetBSD has no 64-bit powerpc
+   release). Still to do: OpenBSD powerpc64 and FreeBSD powerpc64le,
+   which are little-endian (a little-endian kernel and harness; the
+   module code should carry over), and AIX (see 5). **power**
+   (32-bit): Plan 9 `qc`/`ql` and NetBSD evbppc programs, as 32-bit
+   tasks on ppc64.
 7. **risc-v** (FreeBSD, NetBSD and OpenBSD have riscv64 releases; 9front
    has no risc-v compiler).
+8. **m68k**, last: 9front still has 68000 and 68020 compilers
+   (`1c`/`1l`, `2c`/`2l`) and a libc for both, so Plan 9 m68k programs
+   could run on a Linux m68k kernel (Atari, Amiga, Macintosh, or
+   QEMU's `q800` and `virt` machines). Of little practical use today,
+   but cheap once the others are done. NetBSD still has m68k ports
+   (amiga, atari, mac68k, ...), which could follow.
 
 What a port needs (arm64 shows how):
 * The system call interception (tracepoints on `sys_enter`/`sys_exit`)
@@ -752,8 +817,9 @@ What a port needs (arm64 shows how):
   `ARCH=arm64` `qemu-system-aarch64 -M virt`, using a distribution kernel
   and the foreign roots of that architecture; with `ARCH=mips64el` or
   `ARCH=mips64`, `qemu-system-mips64el` or `qemu-system-mips64`
-  `-M malta` with a kernel built for it, and with `ARCH=sparc64`
-  `qemu-system-sparc64 -M sun4u`.
+  `-M malta` with a kernel built for it, with `ARCH=sparc64`
+  `qemu-system-sparc64 -M sun4u`, and with `ARCH=ppc64`
+  `qemu-system-ppc64 -M pseries`.
 
 ## History and references
 

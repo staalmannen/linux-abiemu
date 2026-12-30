@@ -221,7 +221,7 @@ static const char *const p9_argtypes[] = {
  * 4 byte slots above the return address, a vlong in two (va_arg, as the
  * Plan 9 kernel reads them).
  */
-static int p9_decode386(struct abi_ctx *ctx, const char *types)
+static int __maybe_unused p9_decode386(struct abi_ctx *ctx, const char *types)
 {
 	/*
 	 * The arguments are at 0(FP), sp + 4; but spim's stubs add 4 to sp
@@ -288,6 +288,9 @@ static int p9_decode(struct abi_ctx *ctx)
 	if (ctx->nr < ARRAY_SIZE(p9_argtypes))
 		types = p9_argtypes[ctx->nr];
 	return p9_decode386(ctx, types);
+#elif defined(ABI_ARCH_PPC)
+	/* power64: "MOVW $n, R3; SYSCALL", the arguments at 0(FP), sp + 8 */
+	ctx->nr = (u32)ctx->sv_x[3];
 #else
 	if (abi_user32(ctx->regs)) {	/* arm: SWI 0, the same as 386 */
 		ctx->nr = (u32)ctx->sv_x[0];
@@ -554,6 +557,13 @@ static void p9_set_model(bool is386)
 	clear_thread_flag(TIF_HYBRID_FPREGS);
 	set_thread_flag(TIF_32BIT_FPREGS);
 	current->thread.abi = p9_mips_abi32();
+#elif defined(ABI_ARCH_PPC)
+	/*
+	 * a 64-bit task whose entry and handlers are plain addresses, as
+	 * for an ELFv2 program (not function descriptors)
+	 */
+	clear_thread_flag(TIF_32BIT);
+	set_thread_flag(TIF_ELF2ABI);
 #elif defined(CONFIG_COMPAT)
 	/* as the ELF loader's COMPAT_SET_PERSONALITY(), or its undoing */
 	if (is386)
@@ -581,7 +591,7 @@ static int p9_load_binary(struct linux_binprm *bprm)
 							 P9_P_MAGIC) &&
 		 IS_ENABLED(CONFIG_MIPS32_O32))
 		is386 = true;
-#elif defined(CONFIG_COMPAT)
+#elif defined(ABI_ARCH_ARM64) && defined(CONFIG_COMPAT)
 	else if (be32(h) == P9_E_MAGIC &&
 		 /* system_supports_32bit_el0() but for asymmetric systems */
 		 id_aa64pfr0_32bit_el0(read_sanitised_ftr_reg(SYS_ID_AA64PFR0_EL1)))
@@ -659,8 +669,14 @@ static int p9_load_binary(struct linux_binprm *bprm)
 	 * A 386 stack ends under the Tos page, below 0xf0000000 as on
 	 * Plan 9: near 4 GB, sprint()'s buf + 65536 would wrap around.
 	 */
+	/*
+	 * (ppc64: with no vdso, Linux enters a signal handler through a
+	 * trampoline it writes into the frame on the stack, which must
+	 * then be executable)
+	 */
 	err = setup_arg_pages(bprm, is386 ? tospage : STACK_TOP,
-			      EXSTACK_DISABLE_X);
+			      IS_ENABLED(ABI_ARCH_PPC) ? EXSTACK_ENABLE_X :
+							 EXSTACK_DISABLE_X);
 	if (err)
 		return err;
 	/* after the stack moved: it may not pass another mapping */
@@ -747,6 +763,16 @@ static void p9_exec_setup(struct pt_regs *regs)
 		memset(regs->regs, 0, sizeof(regs->regs));
 		regs->regs[29] = sp;
 		regs->regs[1] = p9_tos(regs);	/* _main takes the Tos in R1 */
+	}
+#elif defined(ABI_ARCH_PPC)
+	{
+		unsigned long sp = regs->gpr[1];
+
+		/* R0 is zero (9l's r0iszero); _main takes the Tos in R3 */
+		memset(regs->gpr, 0, sizeof(regs->gpr));
+		regs->gpr[1] = sp;
+		regs->gpr[3] = p9_tos(regs);
+		regs->ctr = regs->link = regs->xer = regs->ccr = 0;
 	}
 #else
 	regs->ax = p9_tos(regs);

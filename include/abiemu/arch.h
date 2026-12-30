@@ -9,6 +9,7 @@
 #define _ABIEMU_ARCH_H
 
 #include <linux/ptrace.h>
+#include <linux/string.h>
 
 #if defined(CONFIG_X86_64)
 
@@ -300,8 +301,120 @@ static inline unsigned long abi_regs_arg0(struct pt_regs *r)	{ return r->u_regs[
 	unsigned long sv_newtpc, sv_newtnpc; \
 	bool sv_cbq;
 
+#elif defined(CONFIG_PPC64)
+
+#include <linux/sched/task_stack.h>
+#include <asm/unistd.h>
+
+#define ABI_ARCH_PPC		1
+#ifdef CONFIG_CPU_LITTLE_ENDIAN
+#define ABI_ARCH_NAME		"ppc64le"
 #else
-#error "abiemu supports x86_64, arm64, mips64 and sparc64"
+#define ABI_ARCH_NAME		"ppc64"
 #endif
+#define ABI_SC_INSN_LEN		4	/* sc */
+/* the ELF ABIs' red zone below the stack pointer */
+#define ABI_REDZONE		512
+
+#define abi_arch_user32(r)	test_thread_flag(TIF_32BIT)
+
+/* CR0[SO]: the error flag of a system call, Linux's and the BSDs' */
+#define ABI_PPC_SO		0x10000000UL
+
+/*
+ * The entry skips the sys_enter tracepoint for a number of Linux's
+ * range (r0 >= NR_syscalls): a kprobe on do_syscall_trace_enter()
+ * (core/ppc.c) moves such a foreign number into regs->result, marked
+ * in regs->dsisr, and puts a valid one (0) in r0 meanwhile.  Neither
+ * field means anything at a system call.
+ */
+#define ABI_PPC_NR_STASHED	0x61626965UL	/* "abie" */
+/* a new child's r3, kept in orig_gpr3 until its sys_exit (core) */
+#define ABI_PPC_CHILD		0x6368696cUL	/* "chil" */
+static inline unsigned long abi_regs_nr(struct pt_regs *r)
+{
+	return r->dsisr == ABI_PPC_NR_STASHED ? r->result : r->gpr[0];
+}
+static inline unsigned int abi_sc_insn_len(struct pt_regs *r)	{ return ABI_SC_INSN_LEN; }
+/*
+ * Skip the call: at sys_enter an invalid number in r0 makes the entry
+ * return r3 as the result (the core puts its own back at sys_exit);
+ * the trap's "no restart" bit keeps do_signal() out of it.  r0 is a
+ * user register again by sys_exit: what it held is kept in regs->dar
+ * and put back there (core/ppc.c).
+ */
+static inline void abi_regs_skip(struct pt_regs *r)
+{
+	if (r->gpr[0] != ~0UL)
+		r->dar = r->gpr[0];
+	r->gpr[0] = ~0UL;
+	set_trap_norestart(r);
+}
+static inline unsigned long abi_regs_sp(struct pt_regs *r)	{ return r->gpr[1]; }
+static inline void abi_regs_set_sp(struct pt_regs *r, unsigned long v) { r->gpr[1] = v; }
+static inline unsigned long abi_regs_pc(struct pt_regs *r)	{ return r->nip; }
+static inline void abi_regs_set_pc(struct pt_regs *r, unsigned long v) { r->nip = v; }
+/* (a Linux result: r3, positive with CR0[SO] set for an error) */
+static inline unsigned long abi_regs_ret(struct pt_regs *r)
+{
+	if (r->ccr & ABI_PPC_SO)
+		return -r->gpr[3];
+	return r->gpr[3];
+}
+static inline void abi_regs_set_ret(struct pt_regs *r, unsigned long v)
+{
+	if (IS_ERR_VALUE(v)) {
+		r->gpr[3] = -v;
+		r->ccr |= ABI_PPC_SO;
+	} else {
+		r->gpr[3] = v;
+		r->ccr &= ~ABI_PPC_SO;
+	}
+}
+static inline unsigned long abi_regs_arg0(struct pt_regs *r)	{ return r->gpr[3]; }
+
+/*
+ * sv_x: the 32 registers as they were at the sc (r0 the foreign
+ * number, also when stashed), sv_ccr/ctr/xer the others a native call
+ * may change.  sv_res: r3 and CR0[SO] of a call emulated at sys_enter,
+ * put back at sys_exit (sv_fix).
+ */
+#define ABI_ARCH_SAVED_REGS \
+	unsigned long sv_nr, sv_x[32], sv_ccr, sv_ctr, sv_xer, sv_res[2]; \
+	bool sv_fix;
+
+/* Linux's select() is _newselect on ppc64 (select is ni_syscall there) */
+#undef __NR_select
+#define __NR_select		__NR__newselect
+
+#else
+#error "abiemu supports x86_64, arm64, mips64, sparc64 and ppc64"
+#endif
+
+/*
+ * A kernel function found through a kprobe (kp.addr), made fit for an
+ * indirect call from a module, or NULL.  With x86 IBT the call must
+ * land on an endbr64.  On ppc64 (ELFv2) kp.addr is the local entry,
+ * past the two instructions that set r2 to the kernel's TOC from r12:
+ * back up to the global entry, which an indirect call goes through.
+ */
+static inline void *abi_kprobe_callable(void *addr)
+{
+	if (!addr)
+		return NULL;
+	if (IS_ENABLED(CONFIG_X86_KERNEL_IBT) &&
+	    memcmp(addr, "\xf3\x0f\x1e\xfa", 4))
+		return NULL;
+#ifdef CONFIG_PPC64_ELF_ABI_V2
+	{
+		const u32 *i = (const u32 *)addr - 2;
+
+		/* addis r2,r12,hi; addi r2,r2,lo */
+		if ((i[0] >> 16) == 0x3c4c && (i[1] >> 16) == 0x3842)
+			return (void *)i;
+	}
+#endif
+	return addr;
+}
 
 #endif /* _ABIEMU_ARCH_H */

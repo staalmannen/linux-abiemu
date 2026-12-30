@@ -17,6 +17,15 @@
 
 #define BSD_NCCS	20
 
+#ifdef CONFIG_PPC
+/* powerpc's struct termios has the speeds, and no termios2 */
+#define termios2	termios
+#define TCGETS2		TCGETS
+#define TCSETS2		TCSETS
+#define TCSETSW2	TCSETSW
+#define TCSETSF2	TCSETSF
+#endif
+
 struct bsd_termios {
 	u32	c_iflag;
 	u32	c_oflag;

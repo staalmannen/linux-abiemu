@@ -7,3 +7,4 @@ abiemu-y := main.o syscall.o exec.o vfs.o signal.o
 abiemu-$(CONFIG_ARM64) += legacy.o
 abiemu-$(CONFIG_MIPS) += legacy.o mips.o
 abiemu-$(CONFIG_SPARC64) += sparc.o
+abiemu-$(CONFIG_PPC64) += ppc.o

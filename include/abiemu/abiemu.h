@@ -378,6 +378,7 @@ int abi_elf_interp(struct linux_binprm *bprm, const struct elfhdr *eh,
 #define ABI_TRAMP_RELAY		64
 #define ABI_TRAMP_RELAY32	96
 /* task_work_add(), which sparc64 kernels do not export */
+long abi_mprotect(unsigned long start, size_t len, unsigned long prot);
 int abi_task_work_add(struct task_struct *t, struct callback_head *cb,
 		      enum task_work_notify_mode mode);
 /* resume the current task at @tpc, @tnpc once it leaves the kernel */
@@ -495,6 +496,24 @@ struct abi_linux_sigframe_sp32 {
 	u32			g_upper[8], o_upper[8], asi;
 	u32			rwin_save;
 } __aligned(8);
+#elif defined(ABI_ARCH_PPC)
+/*
+ * ppc64 (struct rt_sigframe): the handler is entered with r1 at a
+ * dummy caller frame of __SIGNAL_FRAMESIZE bytes below it, r3 = sig,
+ * r4 = &info, r5 = &uc, ctr = r12 = the handler, coming from the vdso's
+ * trampoline (which called it and issues rt_sigreturn after it).
+ */
+struct abi_linux_sigframe {
+	u8			callframe[__SIGNAL_FRAMESIZE];
+	struct ucontext		uc;
+#ifdef CONFIG_PPC_TRANSACTIONAL_MEM
+	struct ucontext		uc_transact;
+#endif
+	unsigned long		_unused[2];
+	unsigned int		tramp[7];
+	unsigned long		pinfo, puc;
+	struct siginfo		info;
+};
 #else
 /*
  * arm64 (struct rt_sigframe): the handler is entered with sp at the
@@ -624,6 +643,16 @@ static inline void abi_decode_sparc(struct abi_ctx *ctx)
 		}
 		ctx->args[i] = v;
 	}
+}
+#elif defined(ABI_ARCH_PPC)
+/* ppc64 (the BSDs): the number in r0, the arguments in r3-r10 */
+static inline void abi_decode_ppc(struct abi_ctx *ctx)
+{
+	int i;
+
+	ctx->nr = ctx->sv_x[0];
+	for (i = 0; i < 8 && i < ABI_MAXARGS; i++)
+		ctx->args[i] = ctx->sv_x[3 + i];
 }
 #else
 /* x86_64 SysV style calling convention shared by the BSDs and illumos */

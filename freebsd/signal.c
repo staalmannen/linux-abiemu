@@ -7,6 +7,7 @@
 #include <linux/signal.h>
 #include <linux/sched.h>
 #include <linux/sched/task_stack.h>
+#include <linux/slab.h>
 #include <asm/unistd.h>
 #include <asm/sigcontext.h>
 
@@ -522,6 +523,204 @@ long freebsd_sys_getcontext(struct abi_ctx *ctx)
 	mc->gp_sp = regs->sp;
 	mc->gp_elr = regs->pc;
 	mc->gp_spsr = regs->pstate & ~ABI_PSR_C;
+	if (copy_to_user((void __user *)ctx->args[0], uc, sizeof(*uc)))
+		ret = -EFAULT;
+	kfree(uc);
+	return ret;
+}
+#elif defined(ABI_ARCH_PPC)
+/*
+ * powerpc64 frames: FreeBSD's struct sigframe is { ucontext, siginfo },
+ * 512 bytes (the red zone) below the interrupted stack; its sigcode
+ * calls the handler with r1 112 bytes lower, r3 the signal, r4 the
+ * siginfo, r5 the ucontext and r12 the handler (ELFv2), and then
+ * sigreturn(&frame->sf_uc).  Here the handler is entered directly,
+ * with lr at the trampoline.  The FP and vector registers stay in the
+ * Linux frame (mc_flags 0).
+ */
+#define FREEBSD_MC_VERSION	1
+
+struct freebsd_mcontext {
+	int	mc_vers, mc_flags, mc_onstack, mc_len;
+	u64	mc_avec[64];
+	u32	mc_av[2];
+	/* a struct trapframe: r0-r31, lr, cr, xer, ctr, srr0, srr1, exc, dar, dsisr */
+	u64	mc_frame[42];
+	u64	mc_fpreg[33];
+	u64	mc_vsxfpreg[32];
+} __aligned(16);
+
+enum { FB_LR = 32, FB_CR, FB_XER, FB_CTR, FB_SRR0, FB_SRR1, FB_EXC, FB_DAR,
+       FB_DSISR };
+
+struct freebsd_ucontext {
+	u32			uc_sigmask[4];
+	struct freebsd_mcontext	uc_mcontext;
+	u64			uc_link;
+	u64			uc_stack_sp;
+	u64			uc_stack_size;
+	int			uc_stack_flags;
+	int			uc_flags;
+	int			spare[4];
+} __aligned(16);
+
+struct freebsd_sigframe {
+	struct freebsd_ucontext	uc;
+	struct freebsd_siginfo	si;
+	u64			magic;
+	u64			lframe;
+};
+
+#define FREEBSD_FRAME_MAGIC	0x6162696672616d65ULL	/* "abiframe" */
+#define FREEBSD_PPC_CALLEE	112	/* the sigcode's frame for the handler */
+
+static void freebsd_mc_from_gregs(struct freebsd_mcontext *mc,
+				  const unsigned long *g)
+{
+	memcpy(mc->mc_frame, g, 32 * sizeof(u64));
+	mc->mc_frame[FB_LR] = g[PT_LNK];
+	mc->mc_frame[FB_CR] = g[PT_CCR];
+	mc->mc_frame[FB_XER] = g[PT_XER];
+	mc->mc_frame[FB_CTR] = g[PT_CTR];
+	mc->mc_frame[FB_SRR0] = g[PT_NIP];
+	mc->mc_frame[FB_SRR1] = g[PT_MSR];
+	mc->mc_frame[FB_EXC] = g[PT_TRAP];
+	mc->mc_frame[FB_DAR] = g[PT_DAR];
+	mc->mc_frame[FB_DSISR] = g[PT_DSISR];
+	mc->mc_vers = FREEBSD_MC_VERSION;
+	mc->mc_len = sizeof(*mc);
+}
+
+int freebsd_sig_deliver(struct abi_ctx *ctx, int lsig, unsigned long handler,
+			unsigned long lframe)
+{
+	struct pt_regs *regs = ctx->regs;
+	struct abi_linux_sigframe *lf;
+	struct freebsd_sigframe *f;
+	unsigned long sp;
+	int err = -EFAULT;
+
+	lf = kmalloc(sizeof(*lf), GFP_KERNEL);
+	f = kzalloc(sizeof(*f), GFP_KERNEL);
+	if (!lf || !f) {
+		err = -ENOMEM;
+		goto out;
+	}
+	if (copy_from_user(lf, (void __user *)lframe, sizeof(*lf)))
+		goto out;
+	f->magic = FREEBSD_FRAME_MAGIC;
+	f->lframe = lframe;
+	abi_bsd_sigset_from_linux(lf->uc.uc_sigmask.sig[0], f->uc.uc_sigmask);
+	freebsd_mc_from_gregs(&f->uc.uc_mcontext,
+			      lf->uc.uc_mcontext.gp_regs);
+	f->uc.uc_stack_sp = (unsigned long)lf->uc.uc_stack.ss_sp;
+	f->uc.uc_stack_size = lf->uc.uc_stack.ss_size;
+	f->uc.uc_stack_flags = lf->uc.uc_stack.ss_flags & SS_ONSTACK ? 1 : 0;
+	f->uc.uc_mcontext.mc_onstack = f->uc.uc_stack_flags;
+	freebsd_fill_siginfo(&f->si, lsig, (kernel_siginfo_t *)&lf->info);
+
+	sp = (lframe - 512 - sizeof(*f)) & ~15UL;
+	if (copy_to_user((void __user *)sp, f, sizeof(*f)))
+		goto out;
+	regs->gpr[1] = sp - FREEBSD_PPC_CALLEE;
+	if (put_user(lframe, (unsigned long __user *)regs->gpr[1]))
+		goto out;		/* (a back chain) */
+	regs->nip = handler;
+	regs->gpr[12] = handler;
+	regs->gpr[3] = f->si.fsi_signo;
+	regs->gpr[4] = sp + offsetof(struct freebsd_sigframe, si);
+	regs->gpr[5] = sp + offsetof(struct freebsd_sigframe, uc);
+	regs->link = ABI_TRAMP_RETURN;
+	err = 0;
+out:
+	kfree(lf);
+	kfree(f);
+	return err;
+}
+
+static long freebsd_sigreturn_frame(struct abi_ctx *ctx, unsigned long uc)
+{
+	unsigned long base = uc - offsetof(struct freebsd_sigframe, uc);
+	struct freebsd_sigframe *f;
+	struct freebsd_mcontext *mc;
+	struct ucontext __user *luc;
+	unsigned long g[PT_DSISR + 1];
+	long ret = -ENOMEM;
+	u64 lmask;
+
+	f = kmalloc(sizeof(*f), GFP_KERNEL);
+	if (!f)
+		goto out;
+	ret = -EFAULT;
+	if (copy_from_user(f, (void __user *)base, sizeof(*f)))
+		goto out;
+	ret = -EINVAL;
+	if (f->magic != FREEBSD_FRAME_MAGIC)
+		goto out;
+	luc = (void __user *)(f->lframe +
+			      offsetof(struct abi_linux_sigframe, uc));
+	ret = -EFAULT;
+	if (copy_from_user(g, luc->uc_mcontext.gp_regs, sizeof(g)))
+		goto out;
+	mc = &f->uc.uc_mcontext;
+	memcpy(g, mc->mc_frame, 32 * sizeof(u64));
+	g[PT_LNK] = mc->mc_frame[FB_LR];
+	g[PT_CCR] = mc->mc_frame[FB_CR];
+	g[PT_XER] = mc->mc_frame[FB_XER];
+	g[PT_CTR] = mc->mc_frame[FB_CTR];
+	g[PT_NIP] = mc->mc_frame[FB_SRR0];
+	/* (rt_sigreturn takes only the byte order from the MSR) */
+	lmask = abi_bsd_sigset_to_linux(f->uc.uc_sigmask);
+	if (copy_to_user(luc->uc_mcontext.gp_regs, g, sizeof(g)) ||
+	    put_user(lmask, (u64 __user *)&luc->uc_sigmask))
+		goto out;
+	ret = abi_sigreturn(ctx, f->lframe);
+out:
+	kfree(f);
+	return ret;
+}
+
+/* The handler returned into the trampoline: r1 is where it was. */
+long freebsd_sig_return(struct abi_ctx *ctx)
+{
+	return freebsd_sigreturn_frame(ctx, ctx->regs->gpr[1] +
+				       FREEBSD_PPC_CALLEE +
+				       offsetof(struct freebsd_sigframe, uc));
+}
+
+long freebsd_sys_sigreturn(struct abi_ctx *ctx)
+{
+	long ret = freebsd_sigreturn_frame(ctx, ctx->args[0]);
+
+	if (ret == -EINVAL && abi_trace)
+		pr_info("abiemu: freebsd[%d]: sigreturn/setcontext on a context we did not create\n",
+			task_pid_nr(current));
+	return ret;
+}
+
+/* getcontext(ucontext_t *ucp): the registers as getcontext() returns 0 */
+long freebsd_sys_getcontext(struct abi_ctx *ctx)
+{
+	struct pt_regs *regs = ctx->regs;
+	struct freebsd_ucontext *uc;
+	unsigned long g[PT_DSISR + 1] = { 0 };
+	long ret = 0;
+
+	uc = kzalloc(sizeof(*uc), GFP_KERNEL);
+	if (!uc)
+		return -ENOMEM;
+	abi_bsd_sigset_from_linux(current->blocked.sig[0], uc->uc_sigmask);
+	memcpy(g, ctx->sv_x, 32 * sizeof(u64));
+	g[1] = regs->gpr[1];
+	g[13] = regs->gpr[13];
+	g[3] = 0;
+	g[PT_NIP] = regs->nip;
+	g[PT_MSR] = regs->msr;
+	g[PT_LNK] = regs->link;
+	g[PT_CTR] = ctx->sv_ctr;
+	g[PT_XER] = ctx->sv_xer;
+	g[PT_CCR] = ctx->sv_ccr & ~ABI_PPC_SO;
+	freebsd_mc_from_gregs(&uc->uc_mcontext, g);
 	if (copy_to_user((void __user *)ctx->args[0], uc, sizeof(*uc)))
 		ret = -EFAULT;
 	kfree(uc);

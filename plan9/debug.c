@@ -293,6 +293,10 @@ int p9_dbg_may_access(struct task_struct *t)
 #ifdef ABI_ARCH_ARM64
 #define TYPE_BPT	((u64)ESR_ELx_EC_BRK64 << ESR_ELx_EC_SHIFT)
 #define TYPE_SYSCALL	((u64)ESR_ELx_EC_SVC64 << ESR_ELx_EC_SHIFT)
+#elif defined(ABI_ARCH_PPC)
+/* power: the interrupt vector, a program check (trap) or a system call */
+#define TYPE_BPT	0x700
+#define TYPE_SYSCALL	0xc00
 #elif defined(ABI_ARCH_MIPS)
 /* mips: the Cause register, whose exception code says Bp or Sys */
 #define TYPE_BPT	(EXCCODE_BP << CAUSEB_EXCCODE)
@@ -331,6 +335,33 @@ static void ureg_to_regs(struct p9_ureg *u, struct pt_regs *r)
 	r->pstate = (r->pstate & ~P9_PSR_USER) | (u->psr & P9_PSR_USER);
 }
 #define UREG_TYPE(u)	((u).type)
+#elif defined(ABI_ARCH_PPC)
+static void regs_to_ureg(struct pt_regs *r, struct p9_ureg *u)
+{
+	memset(u, 0, sizeof(*u));
+	memcpy(u->r, r->gpr, sizeof(u->r));
+	u->pc = r->nip;
+	u->msr = r->msr;
+	u->lr = r->link;
+	u->ctr = r->ctr;
+	u->xer = r->xer;
+	u->cr = r->ccr;
+}
+
+/* (all but R13, the thread pointer of the kernel's ABI, and the MSR) */
+static void ureg_to_regs(struct p9_ureg *u, struct pt_regs *r)
+{
+	unsigned long r13 = r->gpr[13];
+
+	memcpy(r->gpr, u->r, sizeof(u->r));
+	r->gpr[13] = r13;
+	r->nip = u->pc;
+	r->link = u->lr;
+	r->ctr = u->ctr;
+	r->xer = u->xer;
+	r->ccr = u->cr;
+}
+#define UREG_TYPE(u)	((u).cause)
 #elif defined(ABI_ARCH_MIPS)
 static void regs_to_ureg(struct pt_regs *r, struct p9_ureg *u)
 {
@@ -518,6 +549,12 @@ static void fp_out(char *buf)
 	for (k = 15; k >= 0; k--)
 		d[2 * k] = (u64)w[2 * k + 1] << 32 | w[2 * k];
 }
+#elif defined(ABI_ARCH_PPC)
+/* power's FPsave and Linux's NT_PRFPREG: f0-f31, then the FPSCR */
+#define FPSAVE	(33 * 8)
+#define LFPSAVE	FPSAVE
+static void fp_in(char *buf) { }
+static void fp_out(char *buf) { }
 #else
 #define FPSAVE	512	/* sizeof(struct fxregs_state), Plan 9's FPsave */
 #define LFPSAVE	FPSAVE

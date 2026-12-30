@@ -111,6 +111,24 @@ mips64/%-openbsd: %.c start-openbsd-mips64.S
 	   --hash-style=sysv mips64/start-openbsd.o $@.o \
 	   $(wildcard $(OBM64B)/usr/lib/libpthread.so.*) $(wildcard $(OBM64B)/usr/lib/libc.so.*)
 
+# big-endian powerpc64 (ELFv2) against the ppc64 root (fetch-roots.sh
+# bsdppc64), into ppc64/, for a ppc64 guest
+CCP64 ?= powerpc64-linux-gnu-gcc
+LDP64 ?= powerpc64-linux-gnu-ld
+CFLAGSP64 = -O1 -fno-stack-protector -fno-pie -fno-builtin -mabi=elfv2
+FBP64 = $(ROOTS)/bsdppc64/freebsd
+PROGSP64 = $(if $(wildcard $(FBP64)/lib/libthr.so.3),$(foreach p,pthreads kqueue pshared robust,ppc64/$(p)-freebsd))
+
+ppc64: $(PROGSP64)
+
+ppc64/%-freebsd: %.c start-freebsd-ppc64.S
+	@mkdir -p ppc64
+	$(CCP64) $(CFLAGSP64) -DOS_FREEBSD -c $*.c -o $@.o
+	$(CCP64) -mabi=elfv2 -c start-freebsd-ppc64.S -o ppc64/start-freebsd.o
+	$(LDP64) -o $@ -no-pie --dynamic-linker=/libexec/ld-elf.so.1 \
+	   ppc64/start-freebsd.o $@.o $(FBP64)/lib/libthr.so.3 $(FBP64)/lib/libc.so.7
+	printf '\011' | dd of=$@ bs=1 seek=7 conv=notrunc status=none
+
 # sparc64 against the sparc64 roots (fetch-roots.sh bsdsparc64), into
 # sparc64/, for a sparc64 guest
 CCS64 ?= sparc64-linux-gnu-gcc
@@ -122,8 +140,8 @@ PROGSS64 = $(if $(wildcard $(OBS64)/usr/lib/libpthread.so.*),sparc64/pthreads-op
 	$(if $(wildcard $(NBS64)/usr/lib/libpthread.so.1),sparc64/pthreads-netbsd sparc64/pshared-netbsd)
 
 ILS64 = $(ROOTS)/illumossparc
-PROGSS64 += $(if $(wildcard $(ILS64)/lib/sparcv9/libc.so.1),$(foreach p,pthreads sockets doors,sparc64/$(p)-illumos))
-PROGSS64 += $(if $(wildcard $(ILS64)/lib/libc.so.1),$(foreach p,pthreads sockets doors,sparc64/$(p)32-illumos))
+PROGSS64 += $(if $(wildcard $(ILS64)/lib/sparcv9/libc.so.1),$(foreach p,pthreads sockets doors watch,sparc64/$(p)-illumos))
+PROGSS64 += $(if $(wildcard $(ILS64)/lib/libc.so.1),$(foreach p,pthreads sockets doors watch,sparc64/$(p)32-illumos))
 sparc64: $(PROGSS64)
 
 # illumos sparcv9 (fetch-roots.sh roots illumossparc): ld.so.1 as the

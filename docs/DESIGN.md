@@ -19,7 +19,6 @@ freebsd/ netbsd/ openbsd/ illumos/ plan9/
                           scripts/gen-syscall-nr.py from the upstream tables
 p9net/  p9draw/           Plan 9 /net and /dev/draw
 tests/                    QEMU based test suites
-legacy/                   the 2.6-era linux-abi tree, for reference
 ```
 
 ## Marking foreign tasks
@@ -983,8 +982,28 @@ The `illumos` module also builds for sparc64 (`illumos/sparc.c`), for
   breakpoint) on the instruction at `%npc` (and, for an annulled
   branch, at both of its targets) and takes it out at the next stop.
   Faults show `%tpc`, the trapping instruction, as their address.
-* Not yet: watchpoints (`illumos/nowatch.c`), which on amd64 use the
-  debug registers.
+* Watchpoints (`illumos/pagewatch.c`): sparc64 Linux has no hardware
+  breakpoints, so it is done as illumos itself does it. The pages an
+  area is on lose the permissions it watches (all of them for reads,
+  since an executable page is readable on sparc64). A fault in an area,
+  for an access it watches, is a `FLTWATCH` stop before the access
+  (`WA_TRAPAFTER`: after it); libproc then takes the area away, steps,
+  and puts it back. Any other fault on those pages is stepped over
+  with the pages open (the software step above). Whether an access is
+  a read or a write, and its exact address and size, come from the
+  instruction (the kernel's fault address is not always exact), with
+  `%l`/`%i` read from the flushed register window. The kernel cannot
+  copy through a protected page, so the pages are open while any
+  thread of the process is in a system call; a write by the kernel
+  into an area shows as its contents changing and is reported at the
+  call's exit, after the access (its reads are not seen). The pages
+  are changed by the process itself (`sys_mprotect`, found with a
+  kprobe), so a setting takes effect when its threads next leave the
+  kernel. Not here: accesses by other threads while the pages are open
+  for one, and the kernel's register window spills onto a watched
+  stack page.
+* `pr_wflags` in `prwatch_t` is an `int` at offset 16: on big-endian
+  it is the upper half of that 64-bit word.
 * SPARC libc's mutex lock word differs from x86's: the lock byte is
   set to `0xff` by `ldstub` and the waiters flag is the last byte, so
   `lwp_mutex_*` use per-architecture masks; `mutex_type` is 16 bits.
@@ -1008,6 +1027,55 @@ is unmapped or misaligned. Plan 9's own sparc kernel saved all 32
 registers in its `Ureg` instead. Making it work would take either a
 kencc changed to leave `R14` alone (pointed by the module at a save
 area of each process's own), or a change to Linux's spill handlers.
+
+## ppc64
+
+The ppc64 port (`ABI_ARCH_PPC`) is for a big-endian ELFv2 kernel with
+`COMPAT` (FreeBSD powerpc64 and Plan 9 power64 are big-endian):
+
+* Calls arrive by `sc`, the number in `r0`, as on Linux. But
+  `do_syscall_trace_enter()` skips the `sys_enter` tracepoint for a
+  number at or past `NR_syscalls`, so a kprobe on it (`core/ppc.c`)
+  moves such a number to `regs->result`, marks `dsisr`
+  (`ABI_PPC_NR_STASHED`) and puts 0 in `r0`; the decoder reads it back.
+* Results: Linux returns a positive errno with CR0.SO set, which is
+  also how FreeBSD's stubs see an error. Skipping a call saves `r0` in
+  `dar` and sets `r0` to all ones with the no-restart bit; the exit
+  path restores it. A fork child is marked in `dsisr`
+  (`ABI_PPC_CHILD`), its `r3` kept in `orig_gpr3`. Foreign 64-bit tasks
+  get `TIF_ELF2ABI`.
+* `rt_sigreturn` reads the ucontext at `r1`, so a frame being returned
+  into is set up with `r1` at the Linux frame plus `__SIGNAL_FRAMESIZE`.
+* With `COMPAT`, ppc64 has no syscall wrappers
+  (`ARCH_HAS_SYSCALL_WRAPPER` only without it): `sys_*` take their
+  arguments directly, so a module calling one (`sys_futex` for robust
+  mutexes, Plan 9's `P9_KSYS`) passes registers, not a `pt_regs`.
+* A kprobe's address is a function's local entry, 8 bytes past the
+  `addis r2,r12 / addi r2,r2` that sets up the TOC; to call such a
+  function, `abi_kprobe_callable()` backs up to the global entry.
+* `abi_cmpxchg_user()` (umtx and the BSD mutex paths, on every
+  architecture) faults a page in with `fixup_user_fault()` before
+  retrying; writing back the value just read, as it once did, could undo
+  another process's atomic update to a process-shared lock (seen on
+  ppc64 as two owners at once).
+* FreeBSD's `long` thread ids (`thr_new`'s `child_tid`/`parent_tid`,
+  `UMTX_OP_WAIT` on a long) take Linux's 32-bit tids in their low half,
+  the word at +4 on big-endian.
+* Plan 9 power64 (`T_MAGIC`, text at `0x1000` + the 40-byte header):
+  the stub loads the number into `R3` (`R0` is always zero there, so
+  Linux sees call 0 and the tracepoint fires); the arguments are on the
+  stack from `sp + 8`, an int right-justified in its 8-byte slot.
+  Results go back in `R3` as Plan 9 has them (-1 included), not as a
+  positive errno with SO. `_main` gets the Tos in `R3`. A note handler
+  gets the `Ureg` (cause, msr, pc, lr, cr, xer, ctr, r0-r31) in `R3`
+  and `R0` set to zero. Linux enters a signal handler of a task without
+  a vdso through a trampoline it writes into the frame, so a Plan 9
+  stack is executable on ppc64.
+* 9c drops the sign extension when a `long` built by shifts (`SLW`,
+  which zero-extends) becomes a `vlong`, so the 9c and 9l that 9c
+  builds of themselves are wrong: `zaddr()` writes big constants as
+  32-bit ones, and 9l's library records (`to.offset == -1`) never
+  match. The test compares `9c -S` listings on power64.
 
 ## OpenBSD's dynamic linker
 

@@ -67,7 +67,6 @@ EXPORT_SYMBOL_GPL(abi_bsd_clone_thread);
 
 int abi_cmpxchg_user(u32 __user *uaddr, u32 old, u32 new, u32 *cur)
 {
-	u32 v;
 	int err;
 
 	for (;;) {
@@ -76,8 +75,16 @@ int abi_cmpxchg_user(u32 __user *uaddr, u32 old, u32 new, u32 *cur)
 		pagefault_enable();
 		if (err != -EFAULT)
 			return err;
-		/* fault the page in and try again */
-		if (get_user(v, uaddr) || put_user(v, uaddr))
+		/*
+		 * Fault the page in for writing and try again (as the
+		 * futex code does: writing back what was read would race
+		 * with another process's atomic update of the word).
+		 */
+		mmap_read_lock(current->mm);
+		err = fixup_user_fault(current->mm, (unsigned long)uaddr,
+				       FAULT_FLAG_WRITE, NULL);
+		mmap_read_unlock(current->mm);
+		if (err)
 			return -EFAULT;
 	}
 }

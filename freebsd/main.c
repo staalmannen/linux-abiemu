@@ -191,6 +191,25 @@ static void freebsd_exec_setup(struct pt_regs *regs)
 	regs->regs[0] = regs->sp;
 	regs->regs[2] = 0;
 	regs->regs[30] = regs->pc;
+#elif defined(ABI_ARCH_PPC)
+	{
+		/*
+		 * as exec_setregs(): _start(argc, argv, envp, aux, cleanup,
+		 * ps_strings), r12 the entry, and r1 48 bytes lower
+		 */
+		unsigned long sp = regs->gpr[1], argc = 0;
+
+		if (get_user(argc, (unsigned long __user *)sp))
+			argc = 0;
+		regs->gpr[3] = argc;
+		regs->gpr[4] = sp + 8;
+		regs->gpr[5] = sp + 8 * (2 + argc);
+		regs->gpr[6] = 0;
+		regs->gpr[7] = 0;
+		regs->gpr[8] = 0;
+		regs->gpr[12] = regs->nip;
+		regs->gpr[1] = (sp - 48) & ~15UL;
+	}
 #else
 	if (abi_user32(regs)) {
 		/* i386 _start: %esp at argc, %edx a cleanup function */

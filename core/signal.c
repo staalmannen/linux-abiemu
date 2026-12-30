@@ -108,6 +108,25 @@ static const u32 abi_tramp_code[] = {
 	SPARC_TA_LINUX32,	/* +96 (ABI_TRAMP_RELAY32) */
 	0x00000000,
 };
+#elif defined(ABI_ARCH_PPC)
+#define PPC_SC		0x44000002	/* sc */
+#define PPC_TRAP	0x7fe00008	/* trap */
+static const u32 abi_tramp_code[] = {
+	PPC_SC,			/* +0: signal entry */
+	PPC_TRAP,
+	PPC_SC,			/* +8: signal return */
+	PPC_TRAP,
+	PPC_SC,			/* +16: personality's tramp_call */
+	PPC_TRAP,
+	0x00000000, 0x00000000,
+	/* 32-bit tasks, at +32 of their page (ABI_TRAMP_ADDR32) */
+	PPC_SC,			/* +32 */
+	PPC_TRAP,
+	PPC_SC,			/* +40 */
+	PPC_TRAP,
+	PPC_SC,			/* +48 */
+	PPC_TRAP,
+};
 #else
 static const u8 abi_tramp_code[] = {
 	0x0f, 0x05,		/* +0: syscall	(signal entry) */
@@ -142,6 +161,18 @@ struct abi_ksigaction {
 	u64	mask_hi;
 };
 #define SA_RESTORER	0
+#elif defined(ABI_ARCH_PPC)
+/*
+ * ppc64: no restorer (handlers return through the vdso, which calls
+ * them), and so none in rt_sigaction()'s structure
+ */
+struct abi_ksigaction {
+	u64	handler;
+	u64	flags;
+	u64	mask;
+};
+#undef SA_RESTORER
+#define SA_RESTORER	0
 #else
 #ifdef ABI_ARCH_SPARC
 /*
@@ -166,6 +197,13 @@ struct abi_ksigaction32 {
 	u32	flags;
 	u32	handler;
 	u32	mask[4];
+};
+#elif defined(ABI_ARCH_PPC)
+/* ... and the 32-bit one (compat_sigaction) */
+struct abi_ksigaction32 {
+	u32	handler;
+	u32	flags;
+	u32	mask[2];
 };
 #else
 /* ... and the i386 one */
@@ -261,7 +299,7 @@ long abi_sigaction(struct abi_ctx *ctx, int lsig,
 		struct abi_ksigaction ka = {
 			.handler = act->handler,
 			.flags = act->flags | SA_RESTORER,
-#ifndef ABI_ARCH_MIPS
+#if !defined(ABI_ARCH_MIPS) && !defined(ABI_ARCH_PPC)
 			.restorer = ABI_TRAMP_RETURN,
 #endif
 			.mask = act->mask,
@@ -287,7 +325,7 @@ long abi_sigaction(struct abi_ctx *ctx, int lsig,
 				.handler = ka.handler == ABI_TRAMP_ENTRY ?
 					   base + TRAMP_ENTRY32 : ka.handler,
 				.flags = ka.flags,
-#ifndef ABI_ARCH_MIPS
+#if !defined(ABI_ARCH_MIPS) && !defined(ABI_ARCH_PPC)
 				.restorer = base + TRAMP_RETURN32,
 #endif
 				.mask = { ka.mask, ka.mask >> 32 },
@@ -400,6 +438,9 @@ long abi_sigreturn(struct abi_ctx *ctx, unsigned long lframe)
 #ifdef ABI_ARCH_X86_64
 	/* rt_sigreturn expects the stack as it is after the handler's ret */
 	ctx->regs->sp = lframe + (abi_user32(ctx->regs) ? 4 : sizeof(u64));
+#elif defined(ABI_ARCH_PPC)
+	/* ... on ppc64 at the ucontext, past the handler's caller frame */
+	abi_regs_set_sp(ctx->regs, lframe + __SIGNAL_FRAMESIZE);
 #else
 	/* ... on arm64 and mips, at the frame */
 	abi_regs_set_sp(ctx->regs, lframe);
@@ -437,7 +478,7 @@ void abi_trap_setup(const struct abi_personality *p)
 			ka->sa.sa_flags = SA_SIGINFO | SA_RESTORER | SA_ONSTACK;
 #if defined(ABI_ARCH_SPARC)
 			ka->ka_restorer = (void __user *)ABI_SPARC_RESTORER;
-#elif !defined(ABI_ARCH_MIPS)
+#elif !defined(ABI_ARCH_MIPS) && !defined(ABI_ARCH_PPC)
 			ka->sa.sa_restorer = (__sigrestore_t)ABI_TRAMP_RETURN;
 #endif
 			sigemptyset(&ka->sa.sa_mask);

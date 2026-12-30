@@ -76,13 +76,24 @@ static void rb_wake(u32 __user *uaddr)
 #ifdef ABI_ARCH_ARM64
 	struct pt_regs r = { .regs = { (unsigned long)uaddr, FUTEX_WAKE,
 				       INT_MAX } };
+#elif defined(ABI_ARCH_PPC) && !defined(CONFIG_ARCH_HAS_SYSCALL_WRAPPER)
+	/* (with COMPAT, ppc64 has no wrappers: the arguments as they are) */
+	long (*f)(u32 __user *, int, u32, void *, u32 __user *, u32) =
+		(void *)sys_futex;
+
+	if (f)
+		f(uaddr, FUTEX_WAKE, INT_MAX, NULL, NULL, 0);
+#elif defined(ABI_ARCH_PPC)
+	struct pt_regs r = { .gpr = { [3] = (unsigned long)uaddr,
+				      [4] = FUTEX_WAKE, [5] = INT_MAX } };
 #else
 	struct pt_regs r = { .di = (unsigned long)uaddr, .si = FUTEX_WAKE,
 			     .dx = INT_MAX };
 #endif
-
+#if !defined(ABI_ARCH_PPC) || defined(CONFIG_ARCH_HAS_SYSCALL_WRAPPER)
 	if (sys_futex)
 		sys_futex(&r);
+#endif
 }
 
 /* the thread is gone: whatever robust mutex it owns, its owner died */
@@ -270,17 +281,15 @@ static void *rb_lookup(const char *name)
 		return NULL;
 	addr = kp.addr;
 	unregister_kprobe(&kp);
-	/* with IBT, an indirect call must land on an endbr64 */
-	if (addr && IS_ENABLED(CONFIG_X86_KERNEL_IBT) &&
-	    memcmp(addr, "\xf3\x0f\x1e\xfa", 4))
-		return NULL;
-	return addr;
+	return abi_kprobe_callable(addr);
 }
 
 int freebsd_robust_init(void)
 {
 #ifdef ABI_ARCH_ARM64
 	sys_futex = rb_lookup("__arm64_sys_futex");
+#elif defined(ABI_ARCH_PPC)
+	sys_futex = rb_lookup("sys_futex");
 #else
 	sys_futex = rb_lookup("__x64_sys_futex");
 #endif

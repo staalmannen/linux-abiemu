@@ -33,3 +33,6 @@ mkdir -p /usr/glenda/o /usr/glenda/ref && cd /usr/glenda/o
 if($O^c ../tcross.c && $O^l -o tcross tcross.$O) echo ok build tcross
 if not echo not ok build tcross
 mv tcross tcross.$O ../ref/
+# (power64: 9c drops long-to-vlong sign extension, so the 9c and 9l it
+# builds of themselves are miscompiled; run.rc compares 9c's listing)
+if(~ $objtype power64) $O^c -S ../tcross.c >../ref/tcross.s

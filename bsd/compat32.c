@@ -70,7 +70,9 @@ int abi_bsd_decode32(struct abi_ctx *ctx)
 	unsigned int i, k = 0, mask = 0;
 	bool arm = !IS_ENABLED(CONFIG_X86_64);
 
-#if defined(ABI_ARCH_MIPS)
+#if defined(ABI_ARCH_PPC)
+	return -ENOSYS;		/* (no 32-bit powerpc BSDs yet) */
+#elif defined(ABI_ARCH_MIPS)
 	/*
 	 * n32: v0 the number, eight arguments in a0-a7 and the rest in
 	 * 64-bit slots from sp; a 64-bit argument in one of them.  0 and
@@ -440,6 +442,16 @@ long abi_bsd_set_tls(struct abi_ctx *ctx, unsigned long base)
 	ctx->regs->u_regs[UREG_G7] = abi_user32(ctx->regs) ? (u32)base : base;
 	ctx->sv_x[UREG_G7] = ctx->regs->u_regs[UREG_G7];
 	return 0;
+#elif defined(ABI_ARCH_PPC)
+	/* the thread pointer: r13 (r2 in 32-bit code), as clone() sets it */
+	if (abi_user32(ctx->regs)) {
+		ctx->regs->gpr[2] = (u32)base;
+		ctx->sv_x[2] = (u32)base;
+		return 0;
+	}
+	ctx->regs->gpr[13] = base;
+	ctx->sv_x[13] = base;
+	return 0;
 #else
 	if (abi_user32(ctx->regs)) {
 		abi32_set_gs((u32)base);
@@ -460,6 +472,8 @@ long abi_bsd_get_tls(struct abi_ctx *ctx, unsigned long *base)
 	*base = current_thread_info()->tp_value;
 #elif defined(ABI_ARCH_SPARC)
 	*base = ctx->regs->u_regs[UREG_G7];
+#elif defined(ABI_ARCH_PPC)
+	*base = abi_user32(ctx->regs) ? ctx->regs->gpr[2] : ctx->regs->gpr[13];
 #else
 	*base = current->thread.gsbase;
 #endif

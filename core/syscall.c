@@ -457,6 +457,55 @@ long abi_native(struct abi_ctx *ctx, int nr, unsigned long a0,
 	return 0;
 }
 EXPORT_SYMBOL_GPL(abi_native);
+#elif defined(ABI_ARCH_PPC)
+static void abi_save_regs(struct abi_ctx *ctx, struct pt_regs *regs)
+{
+	memcpy(ctx->sv_x, regs->gpr, sizeof(ctx->sv_x));
+	ctx->sv_x[0] = abi_regs_nr(regs);	/* (maybe stashed, see arch.h) */
+	regs->gpr[0] = ctx->sv_x[0];
+	ctx->sv_x[3] = regs->orig_gpr3;
+	ctx->sv_nr = ctx->sv_x[0];
+	ctx->sv_ccr = regs->ccr;
+	ctx->sv_ctr = regs->ctr;
+	ctx->sv_xer = regs->xer;
+	regs->dsisr = 0;
+}
+
+/*
+ * Everything a native call may change, but r1, the stack pointer, and
+ * r13, the thread pointer, which clone() may have set in a new thread
+ */
+static void abi_restore_regs(struct abi_ctx *ctx, struct pt_regs *regs)
+{
+	int i;
+
+	for (i = 0; i < 32; i++)
+		if (i != 1 && i != 13)
+			regs->gpr[i] = ctx->sv_x[i];
+	regs->ccr = ctx->sv_ccr;
+	regs->ctr = ctx->sv_ctr;
+	regs->xer = ctx->sv_xer;
+}
+
+long abi_native(struct abi_ctx *ctx, int nr, unsigned long a0,
+		unsigned long a1, unsigned long a2, unsigned long a3,
+		unsigned long a4, unsigned long a5)
+{
+	struct pt_regs *regs = ctx->regs;
+	unsigned long a[6] = { a0, a1, a2, a3, a4, a5 };
+	int i;
+
+	/* (flags, sp, ptid, ctid, tls) as on x86-64; ppc has tls first */
+	if (nr == __NR_clone)
+		swap(a[3], a[4]);
+	regs->gpr[0] = nr;
+	regs->orig_gpr3 = a[0];
+	for (i = 0; i < 6; i++)
+		regs->gpr[3 + i] = a[i];
+	ctx->state = ABI_ST_NATIVE;
+	return 0;
+}
+EXPORT_SYMBOL_GPL(abi_native);
 #else
 static void abi_save_regs(struct abi_ctx *ctx, struct pt_regs *regs)
 {
@@ -656,6 +705,13 @@ static void abi_back_up(struct abi_ctx *ctx, struct pt_regs *regs)
 #elif defined(ABI_ARCH_MIPS)
 	regs->regs[2] = ctx->sv_nr;	/* v0 held the result, a3 the flag */
 	regs->regs[7] = ctx->sv_x[7];
+#elif defined(ABI_ARCH_PPC)
+	regs->gpr[3] = ctx->sv_x[3];	/* r3 and CR0 held the result */
+	regs->ccr = ctx->sv_ccr;
+	abi_regs_skip(regs);
+	regs->dar = ctx->sv_nr;		/* (r0 at sys_exit, see there) */
+	abi_regs_set_pc(regs, abi_regs_pc(regs) - abi_sc_insn_len(regs));
+	return;
 #elif defined(ABI_ARCH_SPARC)
 	/* onto the foreign trap, which comes back through the notifier */
 	regs->u_regs[UREG_I0] = ctx->sv_x[UREG_I0];
@@ -721,7 +777,7 @@ void abi_sys_enter(void *data, struct pt_regs *regs, long id)
 	ctx->flags = 0;
 	ctx->gap = 0;
 	ctx->state = ABI_ST_EMUL;
-#if defined(ABI_ARCH_MIPS) || defined(ABI_ARCH_SPARC)
+#if defined(ABI_ARCH_MIPS) || defined(ABI_ARCH_SPARC) || defined(ABI_ARCH_PPC)
 	ctx->sv_fix = false;
 #endif
 	abi_save_regs(ctx, regs);
@@ -783,6 +839,11 @@ done:
 	/* the entry fails the skipped call with -ENOSYS in %o0 and carry */
 	ctx->sv_res[0] = regs->u_regs[UREG_I0];
 	ctx->sv_res[2] = regs->tstate & ABI_TSTATE_CARRY;
+	ctx->sv_fix = true;
+#elif defined(ABI_ARCH_PPC)
+	/* the exit path makes a Linux error of r3 if it looks like one */
+	ctx->sv_res[0] = regs->gpr[3];
+	ctx->sv_res[1] = regs->ccr & ABI_PPC_SO;
 	ctx->sv_fix = true;
 #endif
 }
@@ -859,6 +920,27 @@ void abi_sys_exit(void *data, struct pt_regs *regs, long ret)
 }
 
 static void __abi_sys_exit(void *data, struct pt_regs *regs, long ret)
+#elif defined(ABI_ARCH_PPC)
+static void __abi_sys_exit(void *data, struct pt_regs *regs, long ret);
+
+/*
+ * r0 is a user register again: put back what abi_regs_skip() moved
+ * out of it (in regs->dar) once the core is done with the call.  The
+ * tracepoint's ret is r3, which holds a positive errno by now.
+ */
+void abi_sys_exit(void *data, struct pt_regs *regs, long ret)
+{
+	if (likely(!abi_per_foreign(current->personality & PER_MASK)))
+		return;
+	if (regs->dsisr == ABI_PPC_CHILD)	/* see abi_tp_fork() */
+		regs->gpr[3] = regs->orig_gpr3;
+	__abi_sys_exit(data, regs, abi_regs_ret(regs));
+	if (regs->gpr[0] == ~0UL)
+		regs->gpr[0] = regs->dar;
+	regs->dsisr = 0;
+}
+
+static void __abi_sys_exit(void *data, struct pt_regs *regs, long ret)
 #else
 void abi_sys_exit(void *data, struct pt_regs *regs, long ret)
 #endif
@@ -892,6 +974,15 @@ void abi_sys_exit(void *data, struct pt_regs *regs, long ret)
 		regs->u_regs[UREG_I0] = ctx->sv_res[0];
 		regs->tstate = (regs->tstate & ~ABI_TSTATE_CARRY) | ctx->sv_res[2];
 		regs->u_regs[UREG_G1] = ctx->sv_nr;
+		return;
+	}
+#endif
+#ifdef ABI_ARCH_PPC
+	if (ctx->sv_fix) {
+		/* the result of a call emulated at sys_enter, see there */
+		ctx->sv_fix = false;
+		regs->gpr[3] = ctx->sv_res[0];
+		regs->ccr = (regs->ccr & ~ABI_PPC_SO) | ctx->sv_res[1];
 		return;
 	}
 #endif
@@ -929,6 +1020,15 @@ void abi_sys_exit(void *data, struct pt_regs *regs, long ret)
 			/* its system calls go through the page, see sparc.c */
 			if (p && abi_tramp_map(abi_tramp_of(p, regs)))
 				pr_warn_ratelimited("no trampoline page\n");
+#endif
+#ifdef ABI_ARCH_PPC
+			/*
+			 * the kernel enters signal handlers by function
+			 * descriptor unless the task is an ELFv2 one: the
+			 * trampoline's entry is a plain address
+			 */
+			if (!abi_user32(regs))
+				set_thread_flag(TIF_ELF2ABI);
 #endif
 			if (p && setup && p->exec_setup)
 				p->exec_setup(regs);
@@ -1074,6 +1174,14 @@ void abi_tp_fork(void *data, struct task_struct *parent,
 		regs->u_regs[UREG_I0] = 1;
 		regs->u_regs[UREG_G1] = ABI_SPARC_I0_ZERO;
 	}
+#endif
+#ifdef ABI_ARCH_PPC
+	/*
+	 * ret_from_fork returns 0 in r3 through the system call exit: the
+	 * child's own r3 is put back at its sys_exit (see there)
+	 */
+	regs->orig_gpr3 = regs->gpr[3];
+	regs->dsisr = ABI_PPC_CHILD;
 #endif
 	if (t->pers->fork_task)
 		t->pers->fork_task(&t->ctx, child);

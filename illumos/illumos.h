@@ -93,10 +93,19 @@ struct ilthr {
 	bool	wsok;
 	unsigned long kbits;		/* pieces the kernel touched for it */
 	bool	wself;			/* our own reads: not the program's */
+#ifdef ABI_ARCH_SPARC
+	/* watchpoints by page protection (pagewatch.c) */
+	bool	wstep;			/* stepping an access with pages open */
+	s16	wpend;			/* WA_TRAPAFTER: report after the step */
+	u64	wpend_addr;
+	bool	wsys;			/* pages opened for this system call */
+	u32	whash[4];		/* the areas' contents at its entry */
+#endif
 };
 
 /* PCWATCH areas, and the debug register pieces covering them */
 #define IL_NWATCH	4
+#define IL_NWPG		64		/* pages watched (sparc) */
 struct ilwapt {
 	u64	vaddr, size;
 	int	flags;			/* WA_* */
@@ -135,6 +144,19 @@ struct ilctl {
 	u32			wgen;		/* watch settings made */
 	struct ilwapt		wa[IL_NWATCH];
 	struct ilwpiece		wp[IL_NWP];
+#ifdef ABI_ARCH_SPARC
+	/* the pages the areas are on (pagewatch.c) */
+	struct ilwpage {
+		unsigned long	va;
+		int		orig;		/* PROT_* of the mapping */
+		int		take;		/* PROT_* taken away */
+	}			wpg[IL_NWPG];
+	int			nwpg;
+	int			wopen;		/* users of the pages opened */
+	u32			wapplied;	/* the wgen the pages are for */
+	atomic_t		wnstep;		/* threads stepping (wstep) */
+	struct mm_struct	*wmm;		/* (compared only) */
+#endif
 };
 
 enum { IL_AG_NONE, IL_AG_CLONING, IL_AG_READY, IL_AG_FAILED };
@@ -164,6 +186,25 @@ void ilctl_watch_clear(struct ilctl *c);
 void ilctl_watch_thread(void);
 void ilctl_watch_syscall(struct ilctl *c, struct abi_ctx *ctx);
 void ilctl_watch_entry(struct ilctl *c, struct ilthr *th);
+#ifdef ABI_ARCH_SPARC
+/* page protection watchpoints (pagewatch.c), and the software step
+ * they use (prctl.c) */
+enum { IL_WF_NONE, IL_WF_DROP, IL_WF_TRACE };
+void ilctl_watch_sync(struct ilctl *c);
+bool ilctl_watch_fault_probe(struct ilctl *c, int sig,
+			     const kernel_siginfo_t *ki);
+int ilctl_watch_fault(struct ilctl *c, struct ilthr *th, int sig,
+		      const kernel_siginfo_t *info);
+void il_step_plant(struct ilthr *th);
+void il_step_remove(struct ilthr *th);
+#else
+static inline void ilctl_watch_sync(struct ilctl *c) { }
+static inline bool ilctl_watch_fault_probe(struct ilctl *c, int sig,
+					   const kernel_siginfo_t *ki)
+{
+	return false;
+}
+#endif
 void ilctl_lwp_state(struct ilctl *c, struct task_struct *t, int *flags,
 		     int *why, int *what, int *sysnr);
 struct task_struct *ilctl_stopped_lwp(struct ilctl *c);
