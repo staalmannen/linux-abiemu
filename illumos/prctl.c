@@ -300,6 +300,9 @@ void il_step_plant(struct ilthr *th)
 }
 #endif
 
+static int dstop_lwps(struct ilctl *c, struct task_struct *only,
+		      struct task_struct *skip);
+
 static void il_stop(struct ilctl *c, int why, int what)
 {
 	struct ilthr *th = ilctl_thr(c, current, true);
@@ -329,8 +332,12 @@ static void il_stop(struct ilctl *c, int why, int what)
 	 * An LWP stopping on an event of interest stops the others too, as
 	 * on illumos, unless the debugger set PR_ASYNC.
 	 */
+	/*
+	 * (Not this one: the debugger may have seen its stop and set it
+	 * running already, and a directed stop would then stop it again.)
+	 */
 	if (why != IL_PR_REQUESTED && !(READ_ONCE(c->flags) & IL_PR_ASYNC))
-		ilctl_dstop(c, NULL);
+		dstop_lwps(c, NULL, current);
 	wake_up_all(&c->wq);
 	wait_event_killable(c->wq, READ_ONCE(th->run));
 #ifdef ABI_ARCH_SPARC
@@ -651,8 +658,9 @@ static void threads_put(struct task_struct **ts, int n)
 	kfree(ts);
 }
 
-/* PCDSTOP: direct the LWPs (all, or @only) to stop */
-int ilctl_dstop(struct ilctl *c, struct task_struct *only)
+/* direct the LWPs (all, or @only), but not @skip, to stop */
+static int dstop_lwps(struct ilctl *c, struct task_struct *only,
+		      struct task_struct *skip)
 {
 	struct task_struct **ts;
 	struct ilthr *th;
@@ -664,7 +672,7 @@ int ilctl_dstop(struct ilctl *c, struct task_struct *only)
 	if (n < 0)
 		return n;
 	for (i = 0; i < n; i++) {
-		if (ts[i]->flags & PF_EXITING)
+		if (ts[i] == skip || (ts[i]->flags & PF_EXITING))
 			continue;
 		th = ilctl_thr(c, ts[i], true);
 		if (!th)
@@ -692,6 +700,12 @@ int ilctl_dstop(struct ilctl *c, struct task_struct *only)
 	}
 	threads_put(ts, n);
 	return 0;
+}
+
+/* PCDSTOP: direct the LWPs (all, or @only) to stop */
+int ilctl_dstop(struct ilctl *c, struct task_struct *only)
+{
+	return dstop_lwps(c, only, NULL);
 }
 
 /* all the LWPs (or @only) stopped?  -ESRCH: the process is gone */
