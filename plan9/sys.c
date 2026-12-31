@@ -837,6 +837,43 @@ static bool p9_same_path(const char __user *a, const char __user *b)
 	return same;
 }
 
+/*
+ * bind or mount on /: a lookup from Plan 9's root goes through what is
+ * mounted on it.  Linux starts at the root directory the process has, and
+ * the new mount would never be seen: make it the root, as pivot_root(2)
+ * does, of every process in this name space (bind is a program of its own).
+ * A union on / is not followed: its names would lead into the old root.
+ */
+static void p9_root_mounted(unsigned long uold)
+{
+	void (*move_root)(const struct path *from, const struct path *to);
+	struct path was, root;
+	char old[2];
+
+	if (strncpy_from_user(old, (const char __user *)uold, 2) != 1 ||
+	    old[0] != '/')
+		return;
+	move_root = p9_ksym("chroot_fs_refs");
+	if (!move_root)
+		return;
+	get_fs_root(current->fs, &was);
+	root = was;
+	path_get(&root);
+	while (follow_down_one(&root))
+		;
+	if (!path_equal(&was, &root))
+		move_root(&was, &root);
+	path_put(&root);
+	path_put(&was);
+}
+
+static long p9_bind_post(struct abi_ctx *ctx, long ret)
+{
+	if (!ret)
+		p9_root_mounted(ctx->args[1]);
+	return ret;
+}
+
 static long p9_sys_bind(struct abi_ctx *ctx)
 {
 	char opts[24], __user *uopts, *ufs, dev[3];
@@ -874,6 +911,7 @@ static long p9_sys_bind(struct abi_ctx *ctx)
 		if (id != -ENOTDIR && id != -EOPNOTSUPP)
 			return id;
 	}
+	ctx->post = p9_bind_post;
 	return abi_native5(ctx, __NR_mount, ctx->args[0], ctx->args[1], 0,
 			   MS_BIND | MS_REC, 0);
 }
@@ -927,7 +965,8 @@ static long p9_mount_post(struct abi_ctx *ctx, long ret)
 		ret = p9_mount_union(ctx);
 		if (ret)
 			p9_umount_call(ctx->args[2]);
-	}
+	} else if (!ret)
+		p9_root_mounted(ctx->args[2]);
 	return ret;
 }
 
@@ -1429,6 +1468,9 @@ static long p9_sys_alarm(struct abi_ctx *ctx)
 
 static long p9_sys_nsec(struct abi_ctx *ctx)
 {
+	/* 386: vlong nsec(void) passes where to put the result */
+	if (abi_user32(ctx->regs))
+		return put_user(ktime_get_real_ns(), (u64 __user *)ctx->args[0]);
 	return ktime_get_real_ns();
 }
 

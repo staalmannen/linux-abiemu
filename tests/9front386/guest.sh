@@ -7,7 +7,7 @@ MODDIR=/mod timeout -s KILL 1500 sh /t/abiemu-chroot plan9 $R /bin/rc /usr/glend
 cat /tmp/out.txt
 dmesg | grep -E "BUG|Oops|WARNING" | head -5
 nok=$(grep -c '^ok ' /tmp/out.txt)
-if grep -q '^not ok' /tmp/out.txt || [ "$nok" -lt 32 ] || dmesg | grep -q "BUG\|Oops"; then
+if grep -q '^not ok' /tmp/out.txt || [ "$nok" -lt 35 ] || dmesg | grep -q "BUG\|Oops"; then
 	echo "RESULT 9front386: FAIL ($nok ok)"
 else
 	echo "RESULT 9front386: PASS ($nok ok)"

@@ -83,7 +83,8 @@ static inline unsigned long abi_regs_pc(struct pt_regs *r)	{ return r->pc; }
 static inline void abi_regs_set_pc(struct pt_regs *r, unsigned long v) { r->pc = v; }
 static inline unsigned long abi_regs_ret(struct pt_regs *r)	{ return r->regs[0]; }
 static inline void abi_regs_set_ret(struct pt_regs *r, unsigned long v) { r->regs[0] = v; }
-static inline unsigned long abi_regs_arg0(struct pt_regs *r)	{ return r->regs[0]; }
+/* at a system call's entry; x0 is -ENOSYS already if x8 happened to be -1 */
+static inline unsigned long abi_regs_arg0(struct pt_regs *r)	{ return r->orig_x0; }
 
 /*
  * x0-x17 as they were at the svc: arguments (x0-x7), the number

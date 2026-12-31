@@ -909,7 +909,7 @@ static int p9_sig_deliver64(struct abi_ctx *ctx, int lsig,
 	lf = kmalloc(sizeof(*lf), GFP_KERNEL);
 	if (!lf)
 		return -ENOMEM;
-	if (copy_from_user(lf, (void __user *)lframe, sizeof(*lf)))
+	if (copy_from_user(lf, (void __user *)lframe, ABI_SIGFRAME_COPY))
 		goto out;
 	sc = (struct sigcontext *)&lf->uc.uc_mcontext;
 

@@ -29,4 +29,5 @@ dev unchanged outside
 copied union keeps /dev/draw
 union in a union: new arch
 no such name
+priority: 7
 done
