@@ -15,5 +15,6 @@ pwait timeout status 124
 tail: one
 tail: two
 tail: three
+df on: / sized
 heredoc 2
 == done

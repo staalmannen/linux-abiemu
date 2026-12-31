@@ -812,8 +812,6 @@ Not done yet (roughly in order of importance):
 * BSD calls with times that are not emulated at all (on any
   architecture): `adjtime`, `ntp_*`, `mq_timedsend`/`mq_timedreceive`,
   `aio_suspend`, `recvmmsg`, `timerfd_*` and the System V IPC calls.
-* OpenBSD's `statfs`, `fstatfs` and `getfsstat` are not emulated, so
-  its `df` fails (on every architecture).
 * Other architectures (see "Architectures" below).
 
 ## Architectures

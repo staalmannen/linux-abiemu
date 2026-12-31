@@ -591,6 +591,126 @@ static long openbsd_sys_clock_settime(struct abi_ctx *ctx)
 }
 
 /* pselect(nd, in, ou, ex, const struct timespec *ts, const sigset_t *mask) */
+/*
+ * struct statfs: 568 bytes; an i386 program's 64-bit fields are only
+ * 4-byte aligned, so from f_blocks on it is 4 bytes lower (564).
+ * Only the root is reported, as one file system.
+ */
+struct openbsd_statfs {
+	u32	f_flags, f_bsize, f_iosize;
+	u64	f_blocks, f_bfree;
+	s64	f_bavail;
+	u64	f_files, f_ffree;
+	s64	f_favail;
+	u64	f_syncwrites, f_syncreads, f_asyncwrites, f_asyncreads;
+	s32	f_fsid[2];
+	u32	f_namemax, f_owner;
+	u64	f_ctime;
+	char	f_fstypename[16];
+	char	f_mntonname[90];
+	char	f_mntfromname[90];
+	char	f_mntfromspec[90];
+	u64	mount_info[20];
+};
+
+#define OB_MNT_RDONLY	0x1
+#define OB_MNT_NOSUID	0x8
+#define OB_MNT_NOEXEC	0x4
+#define OB_MNT_NODEV	0x10
+#define OB_MNT_LOCAL	0x1000
+
+static size_t openbsd_statfs_size(struct abi_ctx *ctx)
+{
+	if (IS_ENABLED(CONFIG_X86_64) && abi_user32(ctx->regs))
+		return sizeof(struct openbsd_statfs) - 4;
+	return sizeof(struct openbsd_statfs);
+}
+
+/* Linux's statfs in the gap (priv[0]) to OpenBSD's at args[1] */
+static long openbsd_statfs_post(struct abi_ctx *ctx, long ret)
+{
+	struct openbsd_statfs *o;
+	struct statfs ls;
+	u8 *b;
+
+	BUILD_BUG_ON(offsetof(struct openbsd_statfs, f_blocks) != 16 ||
+		     offsetof(struct openbsd_statfs, f_ctime) != 112 ||
+		     offsetof(struct openbsd_statfs, f_fstypename) != 120 ||
+		     sizeof(struct openbsd_statfs) != 568);
+	if (ret)
+		return ret;
+	if (copy_from_user(&ls, (void __user *)ctx->priv[0], sizeof(ls)))
+		return -EFAULT;
+	o = kzalloc(sizeof(*o), GFP_KERNEL);
+	if (!o)
+		return -ENOMEM;
+	o->f_flags = OB_MNT_LOCAL |
+		     (ls.f_flags & ST_RDONLY ? OB_MNT_RDONLY : 0) |
+		     (ls.f_flags & ST_NOSUID ? OB_MNT_NOSUID : 0) |
+		     (ls.f_flags & ST_NODEV ? OB_MNT_NODEV : 0) |
+		     (ls.f_flags & ST_NOEXEC ? OB_MNT_NOEXEC : 0);
+	o->f_bsize = ls.f_frsize ?: ls.f_bsize;
+	o->f_iosize = ls.f_bsize;
+	o->f_blocks = ls.f_blocks;
+	o->f_bfree = ls.f_bfree;
+	o->f_bavail = ls.f_bavail;
+	o->f_files = ls.f_files;
+	o->f_ffree = o->f_favail = ls.f_ffree;
+	o->f_fsid[0] = ls.f_fsid.val[0];
+	o->f_fsid[1] = ls.f_fsid.val[1];
+	o->f_namemax = ls.f_namelen;
+	strscpy(o->f_fstypename, "ffs", sizeof(o->f_fstypename));
+	strscpy(o->f_mntonname, "/", sizeof(o->f_mntonname));
+	strscpy(o->f_mntfromname, "linux", sizeof(o->f_mntfromname));
+	strscpy(o->f_mntfromspec, "linux", sizeof(o->f_mntfromspec));
+	b = (u8 *)o;
+	if (openbsd_statfs_size(ctx) != sizeof(*o))	/* i386: close the gap */
+		memmove(b + 12, b + 16, sizeof(*o) - 16);
+	if (copy_to_user((void __user *)ctx->args[1], b,
+			 openbsd_statfs_size(ctx)))
+		ret = -EFAULT;
+	kfree(o);
+	return ret;
+}
+
+/* statfs(path, buf) and fstatfs(fd, buf) */
+static long openbsd_sys_statfs(struct abi_ctx *ctx)
+{
+	void __user *g = abi_gap(ctx, sizeof(struct statfs));
+
+	ctx->priv[0] = (unsigned long)g;
+	return openbsd_statfs_post(ctx, abi_bsd_statfs(-1, ctx->args[0], g));
+}
+
+static long openbsd_sys_fstatfs(struct abi_ctx *ctx)
+{
+	void __user *g = abi_gap(ctx, sizeof(struct statfs));
+
+	ctx->priv[0] = (unsigned long)g;
+	return openbsd_statfs_post(ctx, abi_bsd_statfs(ctx->args[0], 0, g));
+}
+
+/* getfsstat(buf, bufsize, flags): the root, the only one reported */
+static long openbsd_sys_getfsstat(struct abi_ctx *ctx)
+{
+	void __user *g;
+	char __user *root;
+	long ret;
+
+	if (!ctx->args[0])
+		return 1;
+	if (ctx->args[1] < openbsd_statfs_size(ctx))
+		return 0;
+	root = abi_gap_str(ctx, "/");
+	g = abi_gap(ctx, sizeof(struct statfs));
+	if (!root)
+		return -EFAULT;
+	ctx->args[1] = ctx->args[0];	/* where the post routine stores */
+	ctx->priv[0] = (unsigned long)g;
+	ret = openbsd_statfs_post(ctx, abi_bsd_statfs(-1, (unsigned long)root, g));
+	return ret ?: 1;
+}
+
 static long openbsd_sys_pselect(struct abi_ctx *ctx)
 {
 	u64 lmask;
@@ -852,6 +972,9 @@ const struct abi_sysent openbsd_sysent[] = {
 	S(futimens)	= ABI_EMUL("futimens", 2, bsd_sys_futimens),
 	S(utimensat)	= ABI_EMUL("utimensat", 4, bsd_sys_utimensat),
 	S(utimes)	= ABI_EMUL("utimes", 2, bsd_sys_utimes),
+	S(getfsstat)	= ABI_EMUL("getfsstat", 3, openbsd_sys_getfsstat),
+	S(statfs)	= ABI_EMUL("statfs", 2, openbsd_sys_statfs),
+	S(fstatfs)	= ABI_EMUL("fstatfs", 2, openbsd_sys_fstatfs),
 	S(futimes)	= ABI_EMUL("futimes", 2, bsd_sys_futimes),
 	S(chflags)	= ABI_EMUL("chflags", 2, bsd_sys_zero),
 	S(fchflags)	= ABI_EMUL("fchflags", 2, bsd_sys_zero),
