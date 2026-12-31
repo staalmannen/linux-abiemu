@@ -137,6 +137,16 @@ static void wp_sync_locked(struct ilctl *c)
 	struct ilwpage *pg;
 	int n = 0, i, j;
 
+	/*
+	 * An exiting thread, past exit_mm(): its task work and the last
+	 * close of its own ctl file (exit_files()) still come here.  The
+	 * pages went with the mm; just forget them.
+	 */
+	if (!current->mm) {
+		WRITE_ONCE(c->nwpg, 0);
+		c->wopen = 0;
+		return;
+	}
 	if (c->wapplied == c->wgen && c->wmm == current->mm)
 		return;
 	if (c->wmm != current->mm) {	/* exec: the old pages are gone */
@@ -201,7 +211,8 @@ static void wp_sync_locked(struct ilctl *c)
 /* in a thread of a watched process: bring its pages up to date */
 void ilctl_watch_sync(struct ilctl *c)
 {
-	if (likely(READ_ONCE(c->wapplied) == READ_ONCE(c->wgen) &&
+	if (likely(current->mm &&
+		   READ_ONCE(c->wapplied) == READ_ONCE(c->wgen) &&
 		   READ_ONCE(c->wmm) == current->mm))
 		return;
 	mutex_lock(&c->wmutex);
@@ -219,9 +230,18 @@ struct ilwpw {
 static void wp_sync_fn(struct callback_head *cb)
 {
 	struct ilwpw *w = container_of(cb, struct ilwpw, cb);
-	struct ilctl *c = ilctl_find(current);
+	struct ilctl *c;
 	int i;
 
+	/*
+	 * Task work also runs when the task exits (exit_task_work()),
+	 * after exit_mm(): no pages to change or give back then.
+	 */
+	if (!current->mm) {
+		kfree(w);
+		return;
+	}
+	c = ilctl_find(current);
 	if (c) {
 		ilctl_watch_sync(c);
 		ilctl_put(c);

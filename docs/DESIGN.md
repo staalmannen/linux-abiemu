@@ -999,7 +999,10 @@ The `illumos` module also builds for sparc64 (`illumos/sparc.c`), for
   call's exit, after the access (its reads are not seen). The pages
   are changed by the process itself (`sys_mprotect`, found with a
   kprobe), so a setting takes effect when its threads next leave the
-  kernel. Not here: accesses by other threads while the pages are open
+  kernel. That task work also runs as a thread exits, after
+  `exit_mm()`, as does the last close of its own ctl file
+  (`exit_files()`): with no mm there is nothing to change, and an
+  `mprotect` then would oops, so the pages are just forgotten. Not here: accesses by other threads while the pages are open
   for one, and the kernel's register window spills onto a watched
   stack page.
 * `pr_wflags` in `prwatch_t` is an `int` at offset 16: on big-endian
