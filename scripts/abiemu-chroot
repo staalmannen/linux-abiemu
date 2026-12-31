@@ -119,7 +119,10 @@ if [ "$OS" = plan9 ]; then
 			# a node of its own: a Plan 9 bind over /dev/cons
 			# lands on the symlink's target, and #c/cons is
 			# /dev/console, which must stay the console
+			# (another session may make it first: as good)
 			[ -c "$ROOT/dev/p9console" ] ||
+				mknod -m 600 "$ROOT/dev/p9console" c 5 1 2>/dev/null ||
+				[ -c "$ROOT/dev/p9console" ] ||
 				mknod -m 600 "$ROOT/dev/p9console" c 5 1
 			link p9console "$ROOT/dev/cons"
 		fi
