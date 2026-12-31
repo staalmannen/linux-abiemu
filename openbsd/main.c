@@ -54,6 +54,7 @@ static const struct abi_bsd_ops openbsd_bsd_ops = {
 	.ppc_r0_err	= true,
 	.wide32		= openbsd_wide32,
 	.time64_32	= true,
+	.ipc		= BSD_IPC_OPENBSD,
 	.oflags		= openbsd_oflags,
 	.atflags	= openbsd_atflags,
 	.wcontinued	= 8,

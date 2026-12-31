@@ -479,6 +479,10 @@ Working (tested):
   (`NOTE_EXIT` with the status, `NOTE_FORK`, `NOTE_EXEC`); `EV_CLEAR`,
   `EV_ONESHOT`, `EV_DISPATCH`, `EV_RECEIPT`, `EV_DISABLE`; FreeBSD's
   `pwait` and NetBSD's `tail -F` use it.
+* BSD System V IPC: shared memory, semaphores and message queues on
+  Linux's own, with `IPC_STAT`/`IPC_SET` in each system's structures,
+  for 64- and 32-bit programs (FreeBSD's i386 32-bit `time_t`
+  included). `IPC_INFO`, `SHM_INFO` and `SHM_STAT` are refused.
 * illumos 32-bit (i386) programs: OmniOS's 32-bit `cat`, `ls`, `cp`,
   `grep`, `sed`, `nawk`, `tar`, `pax`, `diff`, `find`, `xargs`, `date`,
   `pgrep`, `getfacl`, `touch`, `dd`, `csh` and many more run alongside
@@ -811,7 +815,7 @@ Not done yet (roughly in order of importance):
   ignores the time zone.
 * BSD calls with times that are not emulated at all (on any
   architecture): `adjtime`, `ntp_*`, `mq_timedsend`/`mq_timedreceive`,
-  `aio_suspend`, `recvmmsg`, `timerfd_*` and the System V IPC calls.
+  `aio_suspend`, `recvmmsg` and `timerfd_*`; NetBSD's `semtimedop`.
 * Other architectures (see "Architectures" below).
 
 ## Architectures

@@ -21,13 +21,15 @@ for os in freebsd netbsd openbsd; do
 	[ $fail = 0 ] && echo "RESULT $os-i386: PASS" || echo "RESULT $os-i386: FAIL"
 	# the calls that carry times, through the system's own i386 libc
 	# (xlink/time.c)
-	if [ -e /t/time-$os ]; then
-		cp /t/time-$os $R/root/time; chmod +x $R/root/time
-		timeout 60 chroot $R /root/time > /tmp/out 2>&1
+	# and System V IPC, whose structures hold them too (xlink/sysvipc.c)
+	for t in time sysvipc; do
+		[ -e /t/$t-$os ] || continue
+		cp /t/$t-$os $R/root/$t; chmod +x $R/root/$t
+		timeout 60 chroot $R /root/$t > /tmp/out 2>&1
 		cat /tmp/out
-		grep -q "RESULT time: PASS" /tmp/out &&
-			echo "RESULT time-$os-i386: PASS" ||
-			echo "RESULT time-$os-i386: FAIL"
-	fi
+		grep -q "RESULT $t: PASS" /tmp/out &&
+			echo "RESULT $t-$os-i386: PASS" ||
+			echo "RESULT $t-$os-i386: FAIL"
+	done
 done
 dmesg | grep -E "abiemu: (free|net|open)bsd|traps:|BUG|Oops|WARNING|bad signal frame" | grep -v cap_enter

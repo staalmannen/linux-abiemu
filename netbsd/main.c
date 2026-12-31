@@ -61,6 +61,7 @@ static const struct abi_bsd_wide32 netbsd_wide32[] = {
 static const struct abi_bsd_ops netbsd_bsd_ops = {
 	.wide32		= netbsd_wide32,
 	.time64_32	= true,
+	.ipc		= BSD_IPC_NETBSD,
 	.oflags		= netbsd_oflags,
 	.atflags	= netbsd_atflags,
 	.wcontinued	= 0x10,

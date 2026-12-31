@@ -526,6 +526,27 @@ The knote's file reference would keep a closed socket open, so
 `close`, `dup2`, `dup3`, `close_range` and `closefrom` first drop the
 knotes of the descriptors being closed (`bsd_kq_fdclose`), as BSD does.
 
+## BSD System V IPC
+
+`bsd/ipc.c` passes the calls to Linux's: their flags, `struct sembuf`
+and `struct msgbuf` are the same, and `semop` becomes `semtimedop`
+without a timeout (`semtimedop_time64` for a 32-bit task, as i386 has
+no `semop`). The `*ctl` calls convert the semctl command numbers
+(`GETNCNT`..`SETALL` are 3..9 on the BSDs, 11..17 on Linux), NetBSD's
+and OpenBSD's `SHM_LOCK`/`SHM_UNLOCK` (3 and 4), and the union semun,
+which the BSDs pass by reference.
+
+The id structures differ by system (field order, `mode_t` of 16 or 32
+bits, OpenBSD's padding and `short` attach count) and by width. They go
+through a neutral `struct bsd_ipc`, packed or unpacked field by field by
+`bsd_ipc_layout()` with the program's long, `time_t` and alignment
+sizes (FreeBSD i386: 32-bit `time_t`, every i386 program: 64-bit members
+4-byte aligned). Linux's side is `struct shmid64_ds` and friends for a
+64-bit task, the compat structures for a 32-bit one. The "old" ctl calls
+(32-bit arm, mips N32 and n64) want `IPC_64` in the command to use
+those; the direct ones (i386, o32, powerpc, sparc and every other 64-bit
+ABI) refuse it, so it is added per architecture.
+
 ## BSD i386 programs
 
 A BSD personality with `sysent32` takes i386 ELF files too, and a

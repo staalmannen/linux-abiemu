@@ -10,7 +10,7 @@ ip link set lo up 2>/dev/null || ifconfig lo 127.0.0.1 up 2>/dev/null
 for os in freebsd netbsd openbsd illumos omnios; do
 	R=/roots/$os
 	mounted=
-	for prog in pthreads pthreads32 sockets sockets32 kqueue pshared robust doors doors32 procfs procctl time; do
+	for prog in pthreads pthreads32 sockets sockets32 kqueue pshared robust doors doors32 procfs procctl time sysvipc; do
 		[ -e /t/$prog-$os ] || continue
 		if [ -z "$mounted" ]; then
 			mount -t devtmpfs dev $R/dev; mkdir -p $R/tmp; mounted=1

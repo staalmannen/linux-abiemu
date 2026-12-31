@@ -49,7 +49,13 @@ struct abi_bsd_ops {
 	unsigned char		a32_conv;
 	/* and its control message alignment (0: 4) */
 	unsigned char		a32_cmsg_align;
+	/* System V IPC structure layouts (BSD_IPC_*) */
+	unsigned char		ipc;
 };
+
+#define BSD_IPC_FREEBSD		0
+#define BSD_IPC_NETBSD		1
+#define BSD_IPC_OPENBSD		2
 
 /*
  * arm64 system calls: the arguments are in x0-x7, errors set PSTATE.C
@@ -476,6 +482,19 @@ long abi_bsd_clone_thread(struct abi_ctx *ctx, unsigned long ip,
 			  unsigned long arg, unsigned long sp,
 			  unsigned long tls, unsigned long ptid,
 			  unsigned long ctid, bool clear_ctid);
+
+/* System V IPC (bsd/ipc.c) */
+long bsd_sys_shmget(struct abi_ctx *ctx);
+long bsd_sys_shmat(struct abi_ctx *ctx);
+long bsd_sys_shmdt(struct abi_ctx *ctx);
+long bsd_sys_shmctl(struct abi_ctx *ctx);
+long bsd_sys_semget(struct abi_ctx *ctx);
+long bsd_sys_semop(struct abi_ctx *ctx);
+long bsd_sys_semctl(struct abi_ctx *ctx);
+long bsd_sys_msgget(struct abi_ctx *ctx);
+long bsd_sys_msgsnd(struct abi_ctx *ctx);
+long bsd_sys_msgrcv(struct abi_ctx *ctx);
+long bsd_sys_msgctl(struct abi_ctx *ctx);
 
 /* atomic compare and swap on a user word; returns the old value */
 int abi_cmpxchg_user(u32 __user *uaddr, u32 old, u32 new, u32 *cur);
