@@ -1763,7 +1763,22 @@ the last close of the ctl files and at exec, as on illumos.
 
 Not done: stops for signals blocked or ignored when sent (illumos stops
 when they are taken), `PCSFPREG`,
-`PCUNKILL` (accepted, no effect), `PR_FORK`; `usage`, `xmap`, `pr_ttydev`.
+`PCUNKILL` (accepted, no effect), `PR_FORK`, `pr_ttydev`.
+
+`usage` and `lwp/N/lwpusage` (`prusage_t`, read by `ptime` and `prstat
+-m`) give the CPU times, faults, context switches and characters moved,
+for the process the live threads' counts plus what exited threads left
+in `signal_struct`. Their time stamps are of `gethrtime()`'s clock
+(`CLOCK_MONOTONIC`). Linux keeps no time of death, so a zombie's
+`pr_term` is the time of the read: `ptime` reads its child's usage right
+after `waitid(WNOWAIT)` sees it end. The fields illumos' microstate
+accounting fills (trap, fault, lock and wait times) stay 0.
+`xmap` (`prxmap_t`, `pmap -x`) adds each mapping's device and inode and
+its resident, anonymous and locked pages. These are counted with the
+kernel's page walker (`walk_page_vma()`, not exported: found through
+`kallsyms` with a kprobe, as the Plan 9 module does; without kprobes the
+counts read 0); huge pages are counted whole, not split. Anonymous means
+not of a file, so a written private file page counts as resident only.
 
 ## Adding a personality
 

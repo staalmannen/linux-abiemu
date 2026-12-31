@@ -68,6 +68,10 @@ check "ps -ef" "*PID*sh*ps*" /usr/bin/sh -c "/usr/bin/ps -ef"
 check "pfiles" "*rlimit*S_IFCHR*" /usr/bin/sh -c '/usr/bin/pfiles $$'
 check "pstack" "*nanosleep*" /usr/bin/sh -c '/usr/bin/sleep 3 & /usr/bin/sleep 1; /usr/bin/pstack $!'
 check "pmap 64" "*libc.so.1*total*" /usr/bin/sh -c '/usr/bin/sparcv9/ksh93 -c "/usr/bin/sparcv9/pmap \$\$"'
+check "pmap -x 64" "*RSS*Anon*libc.so.1*total Kb*" /usr/bin/sh -c '/usr/bin/sparcv9/ksh93 -c "/usr/bin/sparcv9/pmap -x \$\$"'
+check "pmap -x 32" "*RSS*Anon*libc.so.1*total Kb*" /usr/bin/sh -c '/usr/bin/sleep 3 & /usr/bin/sleep 1; /usr/bin/pmap -x $!'
+check "ptime" "*real*[0-9].[0-9]*user*sys*" /usr/bin/ptime /usr/bin/sleep 1
+check "ptime 32" "*real*[0-9].[0-9]*user*sys*" /usr/bin/sh -c '/usr/bin/ptime -p $$'
 check "pldd 64" "*libc.so.1*" /usr/bin/sh -c '/usr/bin/sparcv9/ksh93 -c "/usr/bin/pldd \$\$"'
 check "truss" "*execve*nanosleep*_exit*" /usr/bin/truss /usr/bin/sleep 1
 check "truss -f" "*vfork*execve*_exit*" /usr/bin/truss -f /usr/bin/sh -c '/usr/bin/true; /usr/bin/true'

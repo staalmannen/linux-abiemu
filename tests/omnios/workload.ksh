@@ -28,6 +28,11 @@ check "pflags" "$(/usr/bin/pflags $P 2>&1)" "*data model = _LP64*"
 check "pwdx" "$(/usr/bin/pwdx $P 2>&1)" "$P:+([[:space:]])/"
 check "psig" "$(/usr/bin/psig $P 2>&1)" "*HUP*default*"
 check "pmap" "$(/usr/bin/pmap $P 2>&1)" "*libc.so.1*total*K*"
+# xmap: resident and anonymous pages per mapping; usage: CPU and real time
+check "pmap -x" "$(/usr/bin/pmap -x $P 2>&1)" "*Address*Kbytes*RSS*Anon*libc.so.1*total Kb+([[:space:]])+([0-9])+([[:space:]])[1-9]+([0-9])+([[:space:]])[1-9]*"
+check "ptime" "$(/usr/bin/ptime /usr/bin/ksh93 -c 'i=0; while ((i < 20000)); do ((i++)); done' 2>&1)" "*real+([[:space:]])+([0-9]).+([0-9])*user+([[:space:]])+([0-9]).*sys*"
+check "ptime -p" "$(/usr/bin/ptime -p $P 2>&1)" "*$P:*real+([[:space:]])+([0-9]).+([0-9])*user*sys*"
+check "prstat -mL" "$(/usr/bin/prstat -mL -c -p $P 1 1 2>&1)" "*USR*SYS*VCX*ICX*$P root*ksh93/1*"
 check "pstack" "$(/usr/bin/pstack $P 2>&1)" "*__nanosleep*main*"
 
 # pfiles: works through the agent LWP and /proc/N/fdinfo

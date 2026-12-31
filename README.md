@@ -547,8 +547,9 @@ Working (tested):
   `priv`, `object/`, `fdinfo/` (with a socket's type, addresses and
   options, which `pfiles` prints); libproc's `Pgrab` (also stopping the
   process), `Pcreate`, `Pcreate_agent`, `Psyscall` and `Prelease` work on
-  it, and with them OmniOS's `ps`, `pstack`, `pmap`, `pargs`, `pcred`,
-  `pflags`, `psig`, `ptree`, `pwdx`, `pfiles`, `truss` (also `-c`, `-f`,
+  it, and with them OmniOS's `ps`, `pstack`, `pmap` (also `-x`, from
+  `xmap`), `ptime` and `prstat -m` (from `usage` and `lwp/N/lwpusage`),
+  `pargs`, `pcred`, `pflags`, `psig`, `ptree`, `pwdx`, `pfiles`, `truss` (also `-c`, `-f`,
   `-p` and `-u`) and `mdb` (breakpoints, `::step`, `::wp`, `-p`), through
   breakpoints (`PCREAD`/`PCWRITE`, `PR_BPTADJ`), single steps (`PRSTEP`)
   and watchpoints (`PCWATCH`, with the x86 debug registers: up to 4
@@ -791,7 +792,7 @@ Working (tested):
 Not done yet (roughly in order of importance):
 * illumos: stops for signals that are blocked or ignored when sent,
   `PCUNKILL`, watchpoints on larger areas than the debug registers cover
-  or on the kernel's accesses outside system calls; `usage`, `xmap`; door
+  or on the kernel's accesses outside system calls; door
   unreferenced notifications (`DOOR_UNREF`),
   setting privileges (accepted, no effect), `lwp_suspend` of a running
   LWP; event ports for timers, asynchronous I/O and message queues

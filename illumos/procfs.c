@@ -42,6 +42,8 @@
 #include <linux/slab.h>
 #include <linux/timekeeping.h>
 #include <linux/vmalloc.h>
+#include <linux/pagewalk.h>
+#include <linux/kprobes.h>
 #include "illumos.h"
 
 #define ILPROC_MAGIC	0x696c7072	/* "ilpr" */
@@ -136,6 +138,34 @@ struct il_prmap {
 	s32	pr_mflags, pr_pagesize, pr_shmid, pr_filler[1];
 };
 
+/* prxmap_t: prmap_t with the device, inode and page counts */
+struct il_prxmap {
+	u64	pr_vaddr, pr_size;
+	char	pr_mapname[64];
+	s64	pr_offset;
+	s32	pr_mflags, pr_pagesize, pr_shmid;
+	u64	pr_dev, pr_ino;
+	u64	pr_rss, pr_anon, pr_locked, pr_pad, pr_hatpagesize;
+	u64	pr_filler[7];
+};
+static_assert(sizeof(struct il_prxmap) == 216);
+
+/*
+ * prusage_t: pr_tstamp, _create, _term, _rtime, _utime, _stime, _ttime,
+ * _tftime, _dftime, _kftime, _ltime, _slptime, _wtime, _stoptime, then
+ * filltime[6]; the counters pr_minf, _majf, _nswap, _inblk, _oublk,
+ * _msnd, _mrcv, _sigs, _vctx, _ictx, _sysc, _ioch, then filler[10]
+ */
+enum { U_TSTAMP, U_CREATE, U_TERM, U_RTIME, U_UTIME, U_STIME, U_NTIME = 20 };
+enum { U_MINF, U_MAJF, U_INBLK = 3, U_OUBLK, U_VCTX = 8, U_ICTX, U_IOCH = 11,
+       U_NCOUNT = 22 };
+struct il_prusage {
+	s32	pr_lwpid, pr_count;
+	il_ts	t[U_NTIME];
+	u64	c[U_NCOUNT];
+};
+static_assert(sizeof(struct il_prusage) == 504);
+
 static_assert(sizeof(struct il_lwpsinfo) == 128);
 static_assert(offsetof(struct il_lwpsinfo, pr_clname) == 72);
 static_assert(sizeof(struct il_psinfo) == 416);
@@ -214,11 +244,11 @@ enum {
 	/* files of a process */
 	N_PSINFO, N_STATUS, N_CRED, N_MAP, N_RMAP, N_LPSINFO, N_LSTATUS,
 	N_AS, N_CWD, N_ROOTLINK, N_PATHDIR, N_FDDIR, N_LWPDIR, N_CTL,
-	N_AUXV, N_SIGACT, N_OBJDIR, N_PRIV, N_FDINFODIR,
+	N_AUXV, N_SIGACT, N_OBJDIR, N_PRIV, N_FDINFODIR, N_USAGE, N_XMAP,
 	N_NPIDFILES,
 	/* below path/, fd/, fdinfo/, lwp/, object/ */
 	N_PATHENT = N_NPIDFILES, N_FDENT, N_FDINFOENT, N_LWP, N_LWPSINFO, N_LWPSTATUS,
-	N_LWPCTL, N_OBJENT, N_XREGS,
+	N_LWPCTL, N_OBJENT, N_XREGS, N_LWPUSAGE,
 };
 
 static const struct {
@@ -244,6 +274,8 @@ static const struct {
 	[N_OBJDIR]	= { "object",	S_IFDIR | 0555 },
 	[N_PRIV]	= { "priv",	S_IFREG | 0444 },
 	[N_FDINFODIR]	= { "fdinfo",	S_IFDIR | 0500 },
+	[N_USAGE]	= { "usage",	S_IFREG | 0444 },
+	[N_XMAP]	= { "xmap",	S_IFREG | 0600 },
 };
 
 /* what an inode is about */
@@ -368,6 +400,7 @@ static struct inode *node_inode(struct super_block *sb, int kind,
 		inode->i_op = &link_iops;
 		break;
 	case N_LWPSINFO:
+	case N_LWPUSAGE:
 		inode->i_mode = S_IFREG | 0444;
 		inode->i_op = &file_iops;
 		inode->i_fop = &file_fops;
@@ -1361,6 +1394,180 @@ static ssize_t gen_map(struct task_struct *t, void **out)
 	return i * sizeof(*m);
 }
 
+/*
+ * usage, lwp/N/lwpusage: CPU times, faults, context switches and
+ * characters moved.  For the process, the live threads' counts and those
+ * the exited ones left in signal_struct.  The time stamps are of
+ * gethrtime()'s clock (CLOCK_MONOTONIC).  Linux keeps no time of death:
+ * a zombie's pr_term is the time it is read, which is what ptime wants
+ * (it reads the usage of its child once waitid(WNOWAIT) has seen it go).
+ */
+static void usage_add(struct il_prusage *u, struct task_struct *t)
+{
+	u64 ut, st;
+
+	task_cputime_adjusted(t, &ut, &st);
+	u->c[U_MINF] += t->min_flt;
+	u->c[U_MAJF] += t->maj_flt;
+	u->c[U_VCTX] += t->nvcsw;
+	u->c[U_ICTX] += t->nivcsw;
+#ifdef CONFIG_TASK_XACCT
+	u->c[U_IOCH] += t->ioac.rchar + t->ioac.wchar;
+#endif
+#ifdef CONFIG_TASK_IO_ACCOUNTING
+	u->c[U_INBLK] += t->ioac.read_bytes >> 9;
+	u->c[U_OUBLK] += t->ioac.write_bytes >> 9;
+#endif
+	u->t[U_UTIME].tv_sec += ut;	/* (in ns until fill_usage ends) */
+	u->t[U_STIME].tv_sec += st;
+}
+
+static void fill_usage(struct task_struct *t, struct il_prusage *u, bool lwp)
+{
+	struct task_struct *th;
+	u64 now = ktime_get_ns(), start;
+
+	memset(u, 0, sizeof(*u));
+	if (lwp) {
+		u->pr_lwpid = lwp_id(t);
+		u->pr_count = 1;
+		start = t->start_time;
+		usage_add(u, t);
+	} else {
+		struct signal_struct *sig = t->signal;
+
+		u->pr_count = get_nr_threads(t);
+		start = t->group_leader->start_time;
+		rcu_read_lock();
+		for_each_thread(t, th)
+			usage_add(u, th);
+		rcu_read_unlock();
+		u->c[U_MINF] += sig->min_flt;
+		u->c[U_MAJF] += sig->maj_flt;
+		u->c[U_VCTX] += sig->nvcsw;
+		u->c[U_ICTX] += sig->nivcsw;
+		u->t[U_UTIME].tv_sec += sig->utime;
+		u->t[U_STIME].tv_sec += sig->stime;
+	}
+	ts_ns(&u->t[U_UTIME], u->t[U_UTIME].tv_sec);
+	ts_ns(&u->t[U_STIME], u->t[U_STIME].tv_sec);
+	ts_ns(&u->t[U_TSTAMP], now);
+	ts_ns(&u->t[U_CREATE], start);
+	if (READ_ONCE(t->exit_state))
+		ts_ns(&u->t[U_TERM], now);
+	ts_ns(&u->t[U_RTIME], now > start ? now - start : 0);
+}
+
+/*
+ * xmap: the map with each mapping's device, inode and resident and
+ * anonymous pages.  The pages are counted with the kernel's page walker,
+ * found through kallsyms; without it they read as 0.
+ */
+static int (*il_walk_page_vma)(struct vm_area_struct *,
+			       const struct mm_walk_ops *, void *);
+
+struct xmap_count {
+	unsigned long	rss;
+};
+
+static int xmap_pmd(pmd_t *pmd, unsigned long addr, unsigned long next,
+		    struct mm_walk *walk)
+{
+	struct xmap_count *c = walk->private;
+	pmd_t v = pmdp_get(pmd);
+
+	if (pmd_present(v) && pmd_leaf(v)) {	/* a huge page: not split */
+		c->rss += (next - addr) >> PAGE_SHIFT;
+		walk->action = ACTION_CONTINUE;
+	}
+	return 0;
+}
+
+static int xmap_pte(pte_t *pte, unsigned long addr, unsigned long next,
+		    struct mm_walk *walk)
+{
+	struct xmap_count *c = walk->private;
+
+	if (pte_present(ptep_get(pte)))
+		c->rss++;
+	return 0;
+}
+
+static const struct mm_walk_ops xmap_ops = {
+	.pmd_entry	= xmap_pmd,
+	.pte_entry	= xmap_pte,
+	.walk_lock	= PGWALK_RDLOCK,
+};
+
+static void illumos_procfs_ksyms(void)
+{
+	struct kprobe kp = { .symbol_name = "walk_page_vma" };
+
+	if (register_kprobe(&kp)) {
+		pr_info("abi_illumos: walk_page_vma not found (needs kprobes): xmap shows no resident pages\n");
+		return;
+	}
+	il_walk_page_vma = abi_kprobe_callable(kp.addr);
+	unregister_kprobe(&kp);
+}
+
+static ssize_t gen_xmap(struct task_struct *t, void **out)
+{
+	struct il_prmap *m;
+	struct il_prxmap *x;
+	struct mm_struct *mm;
+	struct vm_area_struct *vma;
+	ssize_t len = gen_map(t, (void **)&m);
+	size_t n, i;
+
+	*out = NULL;
+	if (len <= 0)
+		return len;
+	n = len / sizeof(*m);
+	x = kvcalloc(n, sizeof(*x), GFP_KERNEL);
+	if (!x) {
+		kvfree(m);
+		return -ENOMEM;
+	}
+	for (i = 0; i < n; i++) {
+		memcpy(&x[i], &m[i], offsetof(struct il_prmap, pr_filler));
+		x[i].pr_hatpagesize = PAGE_SIZE;
+	}
+	kvfree(m);
+	mm = get_task_mm(t);
+	if (mm) {
+		mmap_read_lock(mm);
+		for (i = 0; i < n; i++) {
+			struct xmap_count c = { 0 };
+
+			vma = find_vma(mm, x[i].pr_vaddr);
+			if (!vma || vma->vm_start != x[i].pr_vaddr)
+				continue;
+			if (vma->vm_file) {
+				struct inode *ino = file_inode(vma->vm_file);
+
+				x[i].pr_dev = ((u64)MAJOR(ino->i_sb->s_dev) << 32) |
+					      MINOR(ino->i_sb->s_dev);
+				x[i].pr_ino = ino->i_ino;
+			} else {
+				x[i].pr_dev = (u64)-1;	/* PRNODEV */
+			}
+			if (il_walk_page_vma &&
+			    !(vma->vm_flags & (VM_PFNMAP | VM_IO)))
+				il_walk_page_vma(vma, &xmap_ops, &c);
+			x[i].pr_rss = c.rss;
+			if (!vma->vm_file)
+				x[i].pr_anon = c.rss;
+			if (vma->vm_flags & VM_LOCKED)
+				x[i].pr_locked = c.rss;
+		}
+		mmap_read_unlock(mm);
+		mmput(mm);
+	}
+	*out = x;
+	return n * sizeof(*x);
+}
+
 /* auxv: Linux' saved vector, with the types illumos programs were given */
 static ssize_t gen_auxv(struct task_struct *t, void **out)
 {
@@ -1601,6 +1808,16 @@ static ssize_t gen_file64(struct ilnode *n, void **out)
 	case N_RMAP:
 		len = gen_map(t, &data);
 		break;
+	case N_XMAP:
+		len = gen_xmap(t, &data);
+		break;
+	case N_USAGE:
+	case N_LWPUSAGE:
+		data = kzalloc(sizeof(struct il_prusage), GFP_KERNEL);
+		if (data)
+			fill_usage(t, data, n->kind == N_LWPUSAGE);
+		len = sizeof(struct il_prusage);
+		break;
 	case N_LPSINFO:
 	case N_LSTATUS:
 		len = gen_list(t, n->kind == N_LSTATUS, &data);
@@ -1643,6 +1860,27 @@ static ssize_t gen_file64(struct ilnode *n, void **out)
  * version here yet and are refused (EOVERFLOW) rather than misread.
  */
 typedef struct { s32 tv_sec, tv_nsec; } il_ts32;
+
+struct il_prusage32 {
+	s32	pr_lwpid, pr_count;
+	il_ts32	t[U_NTIME];
+	u32	c[U_NCOUNT];
+};
+static_assert(sizeof(struct il_prusage32) == 256);
+
+struct il_prxmap32 {
+	u32	pr_vaddr, pr_size;
+	char	pr_mapname[64];
+	s64	pr_offset;
+	s32	pr_mflags, pr_pagesize, pr_shmid;
+	u32	pr_dev;
+	u64	pr_ino;
+	u32	pr_rss, pr_anon, pr_locked, pr_pad;
+	u64	pr_hatpagesize;
+	u32	pr_filler[6];
+} __packed __aligned(4);
+static_assert(sizeof(struct il_prxmap32) == 152);
+static_assert(offsetof(struct il_prxmap32, pr_ino) == 96);
 
 struct il_lwpsinfo32 {
 	s32	pr_flag, pr_lwpid;
@@ -2040,6 +2278,24 @@ static ssize_t to32(struct ilnode *n, struct task_struct *t, void **data,
 				      (struct il_lwpsinfo32 *)(h32 + 2) + i);
 		break;
 	}
+	case N_USAGE:
+	case N_LWPUSAGE: {
+		struct il_prusage *u = in;
+		struct il_prusage32 *u32p;
+
+		olen = sizeof(*u32p);
+		o = kzalloc(olen, GFP_KERNEL);
+		if (!o)
+			break;
+		u32p = o;
+		u32p->pr_lwpid = u->pr_lwpid;
+		u32p->pr_count = u->pr_count;
+		for (i = 0; i < U_NTIME; i++)
+			TS32(u32p->t[i], u->t[i]);
+		for (i = 0; i < U_NCOUNT; i++)
+			u32p->c[i] = u->c[i];
+		break;
+	}
 	case N_AUXV: {
 		struct abi_auxv *v = in;
 		u32 *a;
@@ -2063,7 +2319,7 @@ static ssize_t to32(struct ilnode *n, struct task_struct *t, void **data,
 		break;
 	}
 	case N_STATUS: case N_LSTATUS: case N_LWPSTATUS: case N_MAP:
-	case N_RMAP: case N_SIGACT:
+	case N_RMAP: case N_SIGACT: case N_XMAP:
 		/* as on illumos: not of a 64-bit process to a 32-bit reader */
 		if (!t || !task_is32(t)) {
 			olen = -EOVERFLOW;
@@ -2117,6 +2373,35 @@ static ssize_t to32(struct ilnode *n, struct task_struct *t, void **data,
 				m32[i].pr_mflags = m[i].pr_mflags;
 				m32[i].pr_pagesize = m[i].pr_pagesize;
 				m32[i].pr_shmid = m[i].pr_shmid;
+			}
+			break;
+		}
+		case N_XMAP: {
+			struct il_prxmap *x = in;
+			struct il_prxmap32 *x32;
+
+			cnt = len / sizeof(*x);
+			olen = cnt * sizeof(*x32);
+			o = kvzalloc(olen ?: 1, GFP_KERNEL);
+			if (!o)
+				break;
+			x32 = o;
+			for (i = 0; i < cnt; i++) {
+				x32[i].pr_vaddr = x[i].pr_vaddr;
+				x32[i].pr_size = x[i].pr_size;
+				memcpy(x32[i].pr_mapname, x[i].pr_mapname, 64);
+				x32[i].pr_offset = x[i].pr_offset;
+				x32[i].pr_mflags = x[i].pr_mflags;
+				x32[i].pr_pagesize = x[i].pr_pagesize;
+				x32[i].pr_shmid = x[i].pr_shmid;
+				x32[i].pr_dev = x[i].pr_dev == (u64)-1 ? (u32)-1 :
+					(x[i].pr_dev >> 32 & 0x3fff) << 18 |
+					(x[i].pr_dev & 0x3ffff);
+				x32[i].pr_ino = x[i].pr_ino;
+				x32[i].pr_rss = x[i].pr_rss;
+				x32[i].pr_anon = x[i].pr_anon;
+				x32[i].pr_locked = x[i].pr_locked;
+				x32[i].pr_hatpagesize = x[i].pr_hatpagesize;
 			}
 			break;
 		}
@@ -2195,7 +2480,7 @@ static ssize_t file_read(struct file *file, char __user *u, size_t n,
 	/* the states change: debuggers pread them at 0 again and again */
 	mutex_lock(&g->lock);
 	if (*pos == 0 && in->kind != N_CRED && in->kind != N_MAP &&
-	    in->kind != N_RMAP) {
+	    in->kind != N_RMAP && in->kind != N_XMAP) {
 		len = gen_file(in, &data);
 		if (len < 0) {
 			mutex_unlock(&g->lock);
@@ -3373,13 +3658,15 @@ static struct dentry *lwp_lookup(struct inode *dir, struct dentry *d,
 		return node_splice(dir, d, N_LWPCTL, n->pid, n->tid, 0);
 	if (!strcmp(d->d_name.name, "xregs"))
 		return node_splice(dir, d, N_XREGS, n->pid, n->tid, 0);
+	if (!strcmp(d->d_name.name, "lwpusage"))
+		return node_splice(dir, d, N_LWPUSAGE, n->pid, n->tid, 0);
 	return ERR_PTR(-ENOENT);
 }
 
 static int lwp_iterate(struct file *file, struct dir_context *ctx)
 {
 	static const char *const names[] = { "lwpsinfo", "lwpstatus", "lwpctl",
-					     "xregs" };
+					     "xregs", "lwpusage" };
 	struct inode *dir = file_inode(file);
 
 	if (!dir_emit_dots(file, ctx))
@@ -3514,6 +3801,7 @@ static struct file_system_type ilproc_fs_type = {
 
 int illumos_proc_init(void)
 {
+	illumos_procfs_ksyms();
 	return register_filesystem(&ilproc_fs_type);
 }
 
