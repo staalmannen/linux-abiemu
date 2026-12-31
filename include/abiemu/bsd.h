@@ -29,6 +29,9 @@ struct abi_bsd_ops {
 	int			af_inet6;
 	unsigned int		sock_cloexec, sock_nonblock;
 	unsigned int		msg_nosignal;
+	/* SO_NOSIGPIPE (0x800) exists; NetBSD's SOCK_NOSIGPIPE type flag */
+	bool			nosigpipe;
+	unsigned int		sock_nosigpipe;
 	/*
 	 * i386 programs: the calls with 64-bit arguments (off_t, id_t),
 	 * which take two stack words, and those returning 64 bits in
@@ -482,6 +485,12 @@ long abi_bsd_clone_thread(struct abi_ctx *ctx, unsigned long ip,
 			  unsigned long arg, unsigned long sp,
 			  unsigned long tls, unsigned long ptid,
 			  unsigned long ctid, bool clear_ctid);
+
+/* SO_NOSIGPIPE (bsd/socket.c) */
+int bsd_nosigpipe_set(int fd, bool on);
+bool bsd_nosigpipe(int fd);
+long bsd_sys_write(struct abi_ctx *ctx);
+long bsd_sys_writev(struct abi_ctx *ctx);
 
 /* System V IPC (bsd/ipc.c) */
 long bsd_sys_shmget(struct abi_ctx *ctx);

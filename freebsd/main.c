@@ -76,6 +76,7 @@ static const struct abi_bsd_ops freebsd_bsd_ops = {
 	.af_inet6	= 28,
 	.sock_cloexec	= 0x10000000,
 	.sock_nonblock	= 0x20000000,
+	.nosigpipe	= true,
 	.msg_nosignal	= 0x20000,
 	.f_dupfd_cloexec = 17,
 	.a64_conv	= BSD_A64_X8_INDIRECT,	/* number in x8; 0/198 take it from x0 */

@@ -376,8 +376,9 @@ static long netbsd_sys_fcntl(struct abi_ctx *ctx)
 		bsd_kq_fdclose(ctx->args[0], ~0U);
 		return abi_native3(ctx, __NR_close_range, ctx->args[0], ~0U, 0);
 	case 13:	/* F_GETNOSIGPIPE */
-		return 0;
-	case 14:	/* F_SETNOSIGPIPE */
+		return bsd_nosigpipe(ctx->args[0]);
+	case 14:	/* F_SETNOSIGPIPE: sockets; for others, accepted */
+		bsd_nosigpipe_set(ctx->args[0], ctx->args[2] != 0);
 		return 0;
 	}
 	return bsd_sys_fcntl(ctx);
@@ -883,9 +884,9 @@ const struct abi_sysent netbsd_sysent[] = {
 
 	/* files */
 	S(read)		= ABI_PASS("read", 3, __NR_read),
-	S(write)	= ABI_PASS("write", 3, __NR_write),
+	S(write)	= ABI_EMUL("write", 3, bsd_sys_write),
 	S(readv)	= ABI_PASS("readv", 3, __NR_readv),
-	S(writev)	= ABI_PASS("writev", 3, __NR_writev),
+	S(writev)	= ABI_EMUL("writev", 3, bsd_sys_writev),
 	S(pread)	= ABI_EMUL("pread", 5, netbsd_sys_pread),
 	S(pwrite)	= ABI_EMUL("pwrite", 5, netbsd_sys_pwrite),
 	S(open)		= ABI_EMUL("open", 3, bsd_sys_open),

@@ -24,6 +24,7 @@
 #include <linux/fcntl.h>
 #include <linux/slab.h>
 #include <linux/time.h>
+#include <net/sock.h>
 #include <asm/unistd.h>
 
 #include <abiemu/bsd.h>
@@ -149,6 +150,84 @@ static long bsd_sa_post(struct abi_ctx *ctx, long ret, unsigned long uaddr,
 }
 
 /*
+ * SO_NOSIGPIPE: writes to the socket fail with EPIPE without raising
+ * SIGPIPE.  The flag is a bit of the socket's sk_flags above Linux's own
+ * (on a 64-bit kernel), so it lives and dies with the socket and an
+ * accepted socket inherits it, as on BSD.  sendto and sendmsg add
+ * MSG_NOSIGNAL for such a socket; write and writev become them.
+ */
+#ifdef CONFIG_64BIT
+#define BSD_SOCK_NOSIGPIPE	(BITS_PER_LONG - 1)
+
+static bool bsd_nosigpipe_used;		/* set once, never cleared */
+
+int bsd_nosigpipe_set(int fd, bool on)
+{
+	struct socket *sock;
+	int err;
+
+	BUILD_BUG_ON(SOCK_TIMESTAMPING_ANY >= BSD_SOCK_NOSIGPIPE);
+	sock = sockfd_lookup(fd, &err);
+	if (!sock)
+		return err;
+	if (on)
+		WRITE_ONCE(bsd_nosigpipe_used, true);
+	lock_sock(sock->sk);	/* (sock_set_flag's own bits change under it) */
+	if (on)
+		__set_bit(BSD_SOCK_NOSIGPIPE, &sock->sk->sk_flags);
+	else
+		__clear_bit(BSD_SOCK_NOSIGPIPE, &sock->sk->sk_flags);
+	release_sock(sock->sk);
+	sockfd_put(sock);
+	return 0;
+}
+
+bool bsd_nosigpipe(int fd)
+{
+	struct socket *sock;
+
+	if (!READ_ONCE(bsd_nosigpipe_used))
+		return false;
+	CLASS(fd, f)(fd);
+	if (fd_empty(f))
+		return false;
+	sock = sock_from_file(fd_file(f));
+	return sock && sock->sk &&
+	       test_bit(BSD_SOCK_NOSIGPIPE, &sock->sk->sk_flags);
+}
+#else
+int bsd_nosigpipe_set(int fd, bool on)
+{
+	return -ENOPROTOOPT;
+}
+
+bool bsd_nosigpipe(int fd)
+{
+	return false;
+}
+#endif
+EXPORT_SYMBOL_GPL(bsd_nosigpipe_set);
+EXPORT_SYMBOL_GPL(bsd_nosigpipe);
+
+/* NetBSD's SOCK_NOSIGPIPE: the new descriptor(s) get the flag */
+static long bsd_socket_post(struct abi_ctx *ctx, long ret)
+{
+	int fds[2];
+
+	if (abi_is_error(ret))
+		return ret;
+	if (ctx->nr != ctx->priv[4]) {		/* socket(): the result */
+		bsd_nosigpipe_set(ret, true);
+		return ret;
+	}
+	if (!copy_from_user(fds, (void __user *)ctx->args[3], sizeof(fds))) {
+		bsd_nosigpipe_set(fds[0], true);
+		bsd_nosigpipe_set(fds[1], true);
+	}
+	return ret;
+}
+
+/*
  * socket(), socketpair()
  */
 static int bsd_socket_type(struct abi_ctx *ctx, unsigned int type)
@@ -170,6 +249,10 @@ long bsd_sys_socket(struct abi_ctx *ctx)
 
 	if (af < 0)
 		return -EAFNOSUPPORT;
+	if (ctx->args[1] & abi_bsd_ops(ctx)->sock_nosigpipe) {
+		ctx->priv[4] = ~0UL;
+		ctx->post = bsd_socket_post;
+	}
 	return abi_native3(ctx, __NR_socket, af,
 			   bsd_socket_type(ctx, ctx->args[1]), ctx->args[2]);
 }
@@ -181,6 +264,10 @@ long bsd_sys_socketpair(struct abi_ctx *ctx)
 
 	if (af < 0)
 		return -EAFNOSUPPORT;
+	if (ctx->args[1] & abi_bsd_ops(ctx)->sock_nosigpipe) {
+		ctx->priv[4] = ctx->nr;
+		ctx->post = bsd_socket_post;
+	}
 	return abi_native4(ctx, __NR_socketpair, af,
 			   bsd_socket_type(ctx, ctx->args[1]), ctx->args[2],
 			   ctx->args[3]);
@@ -231,11 +318,15 @@ EXPORT_SYMBOL_GPL(bsd_sys_shutdown);
  */
 static long bsd_accept_post(struct abi_ctx *ctx, long ret)
 {
-	return bsd_sa_post(ctx, ret, ctx->args[1], ctx->args[2]);
+	ret = bsd_sa_post(ctx, ret, ctx->args[1], ctx->args[2]);
+	if (!abi_is_error(ret) && ctx->priv[4])	/* NetBSD SOCK_NOSIGPIPE */
+		bsd_nosigpipe_set(ret, true);
+	return ret;
 }
 
 long bsd_sys_accept(struct abi_ctx *ctx)
 {
+	ctx->priv[4] = 0;
 	bsd_sa_gap(ctx);
 	ctx->post = bsd_accept_post;
 	return abi_native4(ctx, __NR_accept4, ctx->args[0], ctx->priv[0],
@@ -253,6 +344,7 @@ long bsd_sys_accept4(struct abi_ctx *ctx)
 		lflags |= SOCK_CLOEXEC;
 	if (flags & ops->sock_nonblock)
 		lflags |= SOCK_NONBLOCK;
+	ctx->priv[4] = flags & ops->sock_nosigpipe;
 	bsd_sa_gap(ctx);
 	ctx->post = bsd_accept_post;
 	return abi_native4(ctx, __NR_accept4, ctx->args[0], ctx->priv[0],
@@ -319,10 +411,22 @@ long bsd_sys_sendto(struct abi_ctx *ctx)
 			return PTR_ERR(sa);
 	}
 	return abi_native(ctx, __NR_sendto, ctx->args[0], ctx->args[1],
-			  ctx->args[2], bsd_msgflags(ctx, ctx->args[3], true),
+			  ctx->args[2], bsd_msgflags(ctx, ctx->args[3], true) |
+			  (bsd_nosigpipe(ctx->args[0]) ? MSG_NOSIGNAL : 0),
 			  (unsigned long)sa, llen);
 }
 EXPORT_SYMBOL_GPL(bsd_sys_sendto);
+
+/* write(fd, buf, n): to a SO_NOSIGPIPE socket, a send without SIGPIPE */
+long bsd_sys_write(struct abi_ctx *ctx)
+{
+	if (bsd_nosigpipe(ctx->args[0]))
+		return abi_native(ctx, __NR_sendto, ctx->args[0], ctx->args[1],
+				  ctx->args[2], MSG_NOSIGNAL, 0, 0);
+	return abi_native3(ctx, __NR_write, ctx->args[0], ctx->args[1],
+			   ctx->args[2]);
+}
+EXPORT_SYMBOL_GPL(bsd_sys_write);
 
 static long bsd_recvfrom_post(struct abi_ctx *ctx, long ret)
 {
@@ -638,9 +742,30 @@ long bsd_sys_sendmsg(struct abi_ctx *ctx)
 	if (err)
 		return err;
 	return abi_native3(ctx, __NR_sendmsg, ctx->args[0], ctx->priv[2],
-			   bsd_msgflags(ctx, ctx->args[2], true));
+			   bsd_msgflags(ctx, ctx->args[2], true) |
+			   (bsd_nosigpipe(ctx->args[0]) ? MSG_NOSIGNAL : 0));
 }
 EXPORT_SYMBOL_GPL(bsd_sys_sendmsg);
+
+/* writev(fd, iov, n): the same, as a sendmsg of the program's iovecs */
+long bsd_sys_writev(struct abi_ctx *ctx)
+{
+	struct user_msghdr lm = {
+		.msg_iov = (struct iovec __user *)ctx->args[1],
+		.msg_iovlen = ctx->args[2],
+	};
+	void __user *g;
+
+	if (!bsd_nosigpipe(ctx->args[0]))
+		return abi_native3(ctx, __NR_writev, ctx->args[0],
+				   ctx->args[1], ctx->args[2]);
+	g = abi_gap(ctx, sizeof(lm));
+	if (!g || bsd_lmsg_put(ctx, g, &lm))
+		return -EFAULT;
+	return abi_native3(ctx, __NR_sendmsg, ctx->args[0], (unsigned long)g,
+			   MSG_NOSIGNAL);
+}
+EXPORT_SYMBOL_GPL(bsd_sys_writev);
 
 static long bsd_recvmsg_post(struct abi_ctx *ctx, long ret)
 {
@@ -774,6 +899,17 @@ long bsd_sys_setsockopt(struct abi_ctx *ctx)
 {
 	int level = ctx->args[1], name = ctx->args[2];
 
+	if (level == BSD_SOL_SOCKET && name == 0x0800 &&	/* SO_NOSIGPIPE */
+	    abi_bsd_ops(ctx)->nosigpipe) {
+		int on;
+
+		if (ctx->args[4] < sizeof(int))
+			return -EINVAL;
+		if (get_user(on, (int __user *)ctx->args[3]))
+			return -EFAULT;
+		return bsd_nosigpipe_set(ctx->args[0], on != 0);
+	}
+
 	if (!bsd_sockopt(ctx, &level, &name)) {
 		if (abi_trace)
 			pr_info("abiemu: %s[%d]: setsockopt(%#lx, %#lx) ignored\n",
@@ -804,6 +940,21 @@ static long bsd_getsockopt_post(struct abi_ctx *ctx, long ret)
 long bsd_sys_getsockopt(struct abi_ctx *ctx)
 {
 	int level = ctx->args[1], name = ctx->args[2];
+
+	if (level == BSD_SOL_SOCKET && name == 0x0800 &&	/* SO_NOSIGPIPE */
+	    abi_bsd_ops(ctx)->nosigpipe) {
+		int len;
+
+		if (get_user(len, (int __user *)ctx->args[4]))
+			return -EFAULT;
+		if (len < (int)sizeof(int))
+			return -EINVAL;
+		if (put_user((int)bsd_nosigpipe(ctx->args[0]),
+			     (int __user *)ctx->args[3]) ||
+		    put_user((int)sizeof(int), (int __user *)ctx->args[4]))
+			return -EFAULT;
+		return 0;
+	}
 
 	if (!bsd_sockopt(ctx, &level, &name))
 		return -ENOPROTOOPT;

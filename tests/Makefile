@@ -60,7 +60,7 @@ run-bsd386:
 		$(MAKE) -s -C xlink i386 >/dev/null; \
 		./run-qemu.sh $(foreach o,freebsd netbsd openbsd,$(if $(wildcard roots/bsd386/$(o)/bin/sh),-r $(o)=roots/bsd386/$(o))) \
 			bsd386/guest.sh workload.sh expected.txt ../scripts/abiemu-chroot \
-			$$(ls xlink/i386/time-*bsd xlink/i386/sysvipc-*bsd 2>/dev/null) | \
+			$$(ls xlink/i386/time-*bsd xlink/i386/sysvipc-*bsd xlink/i386/nosigpipe-*bsd 2>/dev/null) | \
 			grep -a -E '^(RESULT|MISSING|\[)'; \
 	else echo "RESULT bsd386: SKIP (no roots/bsd386)"; fi
 
@@ -260,7 +260,7 @@ run-bsdnet:
 # POSIX threads (and illumos sockets) with each system's own libraries
 XL_PROGS = xlink/pthreads-freebsd xlink/pthreads32-omnios xlink/sockets32-omnios xlink/doors32-omnios xlink/kqueue-freebsd xlink/pshared-freebsd \
 	xlink/robust-freebsd xlink/time-freebsd xlink/time-netbsd \
-	xlink/sysvipc-freebsd xlink/sysvipc-netbsd \
+	xlink/sysvipc-freebsd xlink/sysvipc-netbsd xlink/nosigpipe-freebsd xlink/nosigpipe-netbsd \
 	xlink/pthreads-netbsd xlink/pshared-netbsd xlink/pthreads-illumos \
 	xlink/sockets-illumos xlink/doors-illumos xlink/procfs-illumos \
 	xlink/procctl-illumos

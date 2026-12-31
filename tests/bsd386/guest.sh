@@ -22,7 +22,7 @@ for os in freebsd netbsd openbsd; do
 	# the calls that carry times, through the system's own i386 libc
 	# (xlink/time.c)
 	# and System V IPC, whose structures hold them too (xlink/sysvipc.c)
-	for t in time sysvipc; do
+	for t in time sysvipc nosigpipe; do
 		[ -e /t/$t-$os ] || continue
 		cp /t/$t-$os $R/root/$t; chmod +x $R/root/$t
 		timeout 60 chroot $R /root/$t > /tmp/out 2>&1

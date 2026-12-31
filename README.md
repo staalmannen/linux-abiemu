@@ -479,6 +479,10 @@ Working (tested):
   (`NOTE_EXIT` with the status, `NOTE_FORK`, `NOTE_EXEC`); `EV_CLEAR`,
   `EV_ONESHOT`, `EV_DISPATCH`, `EV_RECEIPT`, `EV_DISABLE`; FreeBSD's
   `pwait` and NetBSD's `tail -F` use it.
+* BSD `SO_NOSIGPIPE` (FreeBSD, NetBSD; NetBSD's `SOCK_NOSIGPIPE` and
+  `F_SETNOSIGPIPE` on sockets too): `write`, `writev`, `send*` to a
+  socket whose peer is gone fail with `EPIPE` without a `SIGPIPE`; an
+  accepted socket inherits the option.
 * BSD System V IPC: shared memory, semaphores and message queues on
   Linux's own, with `IPC_STAT`/`IPC_SET` in each system's structures,
   for 64- and 32-bit programs (FreeBSD's i386 32-bit `time_t`
@@ -787,7 +791,8 @@ Not done yet (roughly in order of importance):
   `EVFILT_DEVICE`/`EXCEPT`, `NOTE_TRACK`; files and vnodes are checked
   every 100 ms rather than notified; a kqueue is shared with a forked child
   instead of left behind.
-* BSD `SO_NOSIGPIPE`; NetBSD and OpenBSD robust mutexes (their thread
+* NetBSD's `F_SETNOSIGPIPE` on a pipe (accepted, no effect); NetBSD and
+  OpenBSD robust mutexes (their thread
   libraries have none to emulate); real priority boosting for FreeBSD's
   priority mutexes.
 * Plan 9 kernel devices without a Linux counterpart here (`#¶`,

@@ -954,9 +954,9 @@ const struct abi_sysent freebsd_sysent[] = {
 
 	/* files */
 	S(read)		= ABI_PASS("read", 3, __NR_read),
-	S(write)	= ABI_PASS("write", 3, __NR_write),
+	S(write)	= ABI_EMUL("write", 3, bsd_sys_write),
 	S(readv)	= ABI_PASS("readv", 3, __NR_readv),
-	S(writev)	= ABI_PASS("writev", 3, __NR_writev),
+	S(writev)	= ABI_EMUL("writev", 3, bsd_sys_writev),
 	S(pread)	= ABI_PASS("pread", 4, __NR_pread64),
 	S(pwrite)	= ABI_PASS("pwrite", 4, __NR_pwrite64),
 	S(open)		= ABI_EMUL("open", 3, bsd_sys_open),

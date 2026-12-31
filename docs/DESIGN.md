@@ -451,6 +451,15 @@ serves all of them. It converts `sockaddr` (length byte, 8 bit family,
 per-OS `AF_INET6`), `SOL_SOCKET` options, `MSG_*` flags, and `msghdr`
 with `SCM_RIGHTS` control messages.
 
+`SO_NOSIGPIPE` (and NetBSD's `SOCK_NOSIGPIPE` and `F_SETNOSIGPIPE`) is
+a bit of the socket's `sk_flags` above Linux's own (bit 63, on a 64-bit
+kernel), set under the socket lock as Linux's own bits are. So it lives
+and dies with the socket and is copied to accepted sockets, as BSD's
+socket options are. `sendto` and `sendmsg` on such a socket add
+`MSG_NOSIGNAL`; FreeBSD's and NetBSD's `write` and `writev` become
+`sendto` and `sendmsg` with it, and only look at the descriptor once
+some program has set the option.
+
 Threads are Linux threads (`clone(CLONE_THREAD|…)`): the personality's
 `fork_child` hook points the new thread at its start function, or lets it
 return from the call on its new stack (OpenBSD). The synchronisation

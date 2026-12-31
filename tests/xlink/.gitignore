@@ -27,3 +27,5 @@ time-netbsd
 i386/
 sysvipc-freebsd
 sysvipc-netbsd
+nosigpipe-freebsd
+nosigpipe-netbsd
