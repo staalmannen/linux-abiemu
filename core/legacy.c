@@ -119,6 +119,12 @@ long abi_native_legacy(struct abi_ctx *ctx, int *nr, unsigned long *a)
 		a[3] = a[1]; a[2] = AT_FDCWD; a[1] = a[0]; a[0] = AT_FDCWD;
 		a[4] = 0;
 		return 0;
+#if __NR_renameat >= ABI_NR_LEGACY
+	case __NR_renameat:	/* (olddir, old, newdir, new) */
+		*nr = __NR_renameat2;
+		a[4] = 0;
+		return 0;
+#endif
 	case __NR_rmdir:	/* (path) */
 	case __NR_unlink:
 		a[2] = *nr == __NR_rmdir ? AT_REMOVEDIR : 0;

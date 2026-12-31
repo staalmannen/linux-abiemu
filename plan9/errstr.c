@@ -69,6 +69,9 @@ static void p9_errsave_put(const char *s, int len)
 /* the first arguments of a probed kernel function (mips has no helper) */
 #ifdef CONFIG_MIPS
 #define regs_get_kernel_argument(regs, n)	((regs)->regs[4 + (n)])
+#elif !defined(CONFIG_KPROBES)
+/* (no kprobes, m68k: the probe is never registered) */
+#define regs_get_kernel_argument(regs, n)	0UL
 #endif
 
 /* p9_errstr2errno(char *errstr, int len) */

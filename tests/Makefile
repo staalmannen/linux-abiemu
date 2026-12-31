@@ -187,9 +187,49 @@ run-ppc64:
 		ARCH=ppc64 ./run-qemu.sh -r freebsd=roots/bsdppc64/freebsd xlink/guest.sh \
 			$$(ls xlink/ppc64/*-freebsd 2>/dev/null) | grep -a -E '^(RESULT [a-z0-9]+-|counter|\[)'; \
 	fi
+	@# 32-bit powerpc NetBSD and OpenBSD (fetch-roots.sh roots bsdppc)
+	@if [ -z "$(MODTOP)" ]; then :; \
+	elif [ ! -d roots/bsdppc ]; then echo "RESULT ppc: SKIP (no roots/bsdppc)"; \
+	else \
+		ROOTS="$(foreach o,netbsd openbsd,$(if $(wildcard roots/bsdppc/$(o)/bin/sh),-r $(o)=roots/bsdppc/$(o)))"; \
+		ARCH=ppc64 ./run-qemu.sh $$ROOTS bsdppc/guest.sh workload.sh expected.txt \
+			../scripts/abiemu-chroot | grep -a -E '^(RESULT|MISSING|\[)'; \
+		$(MAKE) -s -C xlink ppc >/dev/null; \
+		ARCH=ppc64 ./run-qemu.sh $$ROOTS xlink/guest.sh $$(ls xlink/ppc/*-*bsd 2>/dev/null) | \
+			grep -a -E '^(RESULT [a-z0-9]+-|counter|\[)'; \
+	fi
 	@if [ -z "$(MODTOP)" ]; then :; \
 	elif [ -x roots/9front386/amd64/bin/9c ]; then sh 9frontcross/run.sh power64; \
 	else echo "RESULT 9frontpower64: SKIP (no power64 in roots/9front386)"; fi
+	@if [ -z "$(MODTOP)" ]; then :; \
+	elif [ -x roots/9front386/amd64/bin/qc ]; then sh 9frontcross/run.sh power; \
+	else echo "RESULT 9frontpower: SKIP (no power in roots/9front386)"; fi
+
+# riscv64: the BSD workload and the threads tests on FreeBSD, NetBSD and
+# OpenBSD riscv64 (fetch-roots.sh roots bsdriscv64) in qemu-system-riscv64
+# (virt), with a static riscv64 busybox and modules built with
+# riscv64-linux-gnu-:
+#   make run-riscv64 KERNEL=Image BUSYBOX=riscv64/busybox MODTOP=build-riscv64
+run-riscv64:
+	@if [ -z "$(MODTOP)" ]; then echo "RESULT riscv64: SKIP (no MODTOP)"; \
+	elif [ ! -d roots/bsdriscv64 ]; then echo "RESULT riscv64: SKIP (no roots/bsdriscv64)"; \
+	else \
+		ROOTS="$(foreach o,freebsd netbsd openbsd,$(if $(wildcard roots/bsdriscv64/$(o)/bin/sh),-r $(o)=roots/bsdriscv64/$(o)))"; \
+		ARCH=riscv64 ./run-qemu.sh $$ROOTS bsdriscv64/guest.sh workload.sh expected.txt \
+			../scripts/abiemu-chroot | grep -a -E '^(RESULT|MISSING|\[)'; \
+		$(MAKE) -s -C xlink riscv64 >/dev/null; \
+		ARCH=riscv64 ./run-qemu.sh $$ROOTS xlink/guest.sh $$(ls xlink/riscv64/*-*bsd 2>/dev/null) | \
+			grep -a -E '^(RESULT [a-z0-9]+-|counter|\[)'; \
+	fi
+
+# m68k: Plan 9 68020 programs (2c/2l, cross-built in the x86 guest) in
+# qemu-system-m68k (virt, a 68040), with a static m68k busybox and the
+# modules built with m68k-linux-gnu- (only core and the Plan 9 ones):
+#   make run-m68k KERNEL=vmlinux BUSYBOX=m68k/busybox MODTOP=build-m68k
+run-m68k:
+	@if [ -z "$(MODTOP)" ]; then echo "RESULT 9front68020: SKIP (no MODTOP)"; \
+	elif [ -x roots/9front386/amd64/bin/2c ]; then sh 9frontcross/run.sh 68020; \
+	else echo "RESULT 9front68020: SKIP (no 2c in roots/9front386)"; fi
 
 # BSD networking between the FreeBSD and NetBSD roots
 run-bsdnet:
@@ -213,4 +253,4 @@ run-threads:
 			grep -a -E '^(RESULT|counter|\[)'; \
 	else echo "RESULT threads: SKIP (needs roots/freebsd, netbsd or illumos)"; fi
 
-.PHONY: run-mips64el run-mips64 run-sparc64 run-ppc64 run run-rawsys run-plan9 run-9front run-9front386 run-bsdnet run-threads run-omnios
+.PHONY: run-mips64el run-mips64 run-sparc64 run-ppc64 run-riscv64 run-m68k run run-rawsys run-plan9 run-9front run-9front386 run-bsdnet run-threads run-omnios

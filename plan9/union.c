@@ -969,6 +969,24 @@ static void *kprobe_lookup(const char *name)
 
 static unsigned long (*lookup_name)(const char *name);
 
+#ifdef ABI_ARCH_M68K
+/*
+ * m68k has no kprobes, and so no kallsyms_lookup_name: the system calls
+ * we call directly come from the kernel's sys_call_table instead, and
+ * tasklist_lock is a lock that takes no memory (one CPU, no lock
+ * debugging), for which any rwlock does.
+ */
+static const struct { const char *name; int nr; } p9_m68k_sys[] = {
+	{ P9_KSYS("mremap"), __NR_mremap },
+	{ P9_KSYS("mount"), __NR_mount },
+	{ P9_KSYS("umount"), __NR_umount2 },
+	{ P9_KSYS("setpgid"), __NR_setpgid },
+};
+#if !defined(CONFIG_SMP) && !defined(CONFIG_DEBUG_SPINLOCK)
+static DEFINE_RWLOCK(p9_up_tasklist_lock);
+#endif
+#endif
+
 /*
  * A function of another module that it does not export to us (only
  * GPL-only exports may be taken with symbol_get).  The caller must
@@ -976,12 +994,24 @@ static unsigned long (*lookup_name)(const char *name);
  */
 void *p9_ksym(const char *name)
 {
+#ifdef ABI_ARCH_M68K
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(p9_m68k_sys); i++)
+		if (!strcmp(name, p9_m68k_sys[i].name))
+			return abi_m68k_sys_fn(p9_m68k_sys[i].nr);
+#endif
 	return lookup_name ? callable((void *)lookup_name(name)) : NULL;
 }
 
 /* the same for data: no check that it is code */
 void *p9_ksym_data(const char *name)
 {
+#if defined(ABI_ARCH_M68K) && !defined(CONFIG_SMP) && \
+	!defined(CONFIG_DEBUG_SPINLOCK)
+	if (!strcmp(name, "tasklist_lock"))
+		return &p9_up_tasklist_lock;
+#endif
 	return lookup_name ? (void *)lookup_name(name) : NULL;
 }
 

@@ -129,6 +129,44 @@ ppc64/%-freebsd: %.c start-freebsd-ppc64.S
 	   ppc64/start-freebsd.o $@.o $(FBP64)/lib/libthr.so.3 $(FBP64)/lib/libc.so.7
 	printf '\011' | dd of=$@ bs=1 seek=7 conv=notrunc status=none
 
+# riscv64 against the riscv64 roots (fetch-roots.sh bsdriscv64), into
+# riscv64/, for a riscv64 guest
+CCR64 ?= riscv64-linux-gnu-gcc
+LDR64 ?= riscv64-linux-gnu-ld
+CFLAGSR64 = -O1 -fno-stack-protector -fno-pie -fno-builtin
+FBR64 = $(ROOTS)/bsdriscv64/freebsd
+OBR64 = $(ROOTS)/bsdriscv64/openbsd
+NBR64 = $(ROOTS)/bsdriscv64/netbsd
+PROGSR64 = $(if $(wildcard $(FBR64)/lib/libthr.so.3),$(foreach p,pthreads kqueue pshared robust,riscv64/$(p)-freebsd)) \
+	$(if $(wildcard $(NBR64)/usr/lib/libpthread.so.1),riscv64/pthreads-netbsd riscv64/pshared-netbsd) \
+	$(if $(wildcard $(OBR64)/usr/lib/libpthread.so.*),riscv64/pthreads-openbsd)
+
+riscv64: $(PROGSR64)
+
+riscv64/%-freebsd: %.c start-freebsd-riscv64.S
+	@mkdir -p riscv64
+	$(CCR64) $(CFLAGSR64) -DOS_FREEBSD -c $*.c -o $@.o
+	$(CCR64) -c start-freebsd-riscv64.S -o riscv64/start-freebsd.o
+	$(LDR64) -o $@ -no-pie --dynamic-linker=/libexec/ld-elf.so.1 \
+	   riscv64/start-freebsd.o $@.o $(FBR64)/lib/libthr.so.3 $(FBR64)/lib/libc.so.7
+	printf '\011' | dd of=$@ bs=1 seek=7 conv=notrunc status=none
+
+riscv64/%-netbsd: %.c start-netbsd-riscv64.S
+	@mkdir -p riscv64
+	$(CCR64) $(CFLAGSR64) -DOS_NETBSD -c $*.c -o $@.o
+	$(CCR64) -c start-netbsd-riscv64.S -o riscv64/start-netbsd.o
+	$(LDR64) -o $@ -no-pie --dynamic-linker=/usr/libexec/ld.elf_so \
+	   --hash-style=sysv riscv64/start-netbsd.o $@.o \
+	   $(NBR64)/usr/lib/libpthread.so.1 $(NBR64)/usr/lib/libc.so.12
+
+riscv64/%-openbsd: %.c start-openbsd-riscv64.S
+	@mkdir -p riscv64
+	$(CCR64) $(CFLAGSR64) -DOS_OPENBSD -c $*.c -o $@.o
+	$(CCR64) -c start-openbsd-riscv64.S -o riscv64/start-openbsd.o
+	$(LDR64) -o $@ -no-pie --dynamic-linker=/usr/libexec/ld.so \
+	   --hash-style=sysv riscv64/start-openbsd.o $@.o \
+	   $(wildcard $(OBR64)/usr/lib/libpthread.so.*) $(wildcard $(OBR64)/usr/lib/libc.so.*)
+
 # sparc64 against the sparc64 roots (fetch-roots.sh bsdsparc64), into
 # sparc64/, for a sparc64 guest
 CCS64 ?= sparc64-linux-gnu-gcc
@@ -182,6 +220,34 @@ sparc64/%-openbsd: %.c start-openbsd-sparc64.S
 	$(LDS64) -o $@ -no-pie -e _start --dynamic-linker=/usr/libexec/ld.so \
 	   --hash-style=sysv sparc64/start-openbsd.o $@.o \
 	   $(wildcard $(OBS64)/usr/lib/libpthread.so.*) $(wildcard $(OBS64)/usr/lib/libc.so.*)
+
+# 32-bit powerpc against the bsdppc roots (fetch-roots.sh bsdppc), into
+# ppc/, run as 32-bit tasks in a ppc64 guest (make ppc)
+CCP32 ?= powerpc64-linux-gnu-gcc -m32
+LDP32 ?= powerpc64-linux-gnu-ld -m elf32ppc
+CFLAGSP32 = -O1 -fno-stack-protector -fno-pie -fno-builtin -msdata=none
+NBP32 = $(ROOTS)/bsdppc/netbsd
+OBP32 = $(ROOTS)/bsdppc/openbsd
+PROGSP32 = $(if $(wildcard $(NBP32)/usr/lib/libpthread.so.1),ppc/pthreads-netbsd ppc/pshared-netbsd) \
+	$(if $(wildcard $(OBP32)/usr/lib/libpthread.so.*),ppc/pthreads-openbsd)
+
+ppc: $(PROGSP32)
+
+ppc/%-netbsd: %.c start-netbsd-ppc.S
+	@mkdir -p ppc
+	$(CCP32) $(CFLAGSP32) -DOS_NETBSD -c $*.c -o $@.o
+	$(CCP32) -c start-netbsd-ppc.S -o ppc/start-netbsd.o
+	$(LDP32) -o $@ -no-pie --secure-plt --dynamic-linker=/usr/libexec/ld.elf_so \
+	   --hash-style=sysv ppc/start-netbsd.o $@.o \
+	   $(NBP32)/usr/lib/libpthread.so.1 $(NBP32)/usr/lib/libc.so.12
+
+ppc/%-openbsd: %.c start-openbsd-ppc.S
+	@mkdir -p ppc
+	$(CCP32) $(CFLAGSP32) -DOS_OPENBSD -c $*.c -o $@.o
+	$(CCP32) -c start-openbsd-ppc.S -o ppc/start-openbsd.o
+	$(LDP32) -o $@ -no-pie --secure-plt --dynamic-linker=/usr/libexec/ld.so \
+	   --hash-style=sysv ppc/start-openbsd.o $@.o \
+	   $(wildcard $(OBP32)/usr/lib/libpthread.so.*) $(wildcard $(OBP32)/usr/lib/libc.so.*)
 
 # 32-bit arm builds against the armv7 roots (fetch-roots.sh bsdarmv7),
 # into armv7/, run as AArch32 tasks in an arm64 guest (make armv7)
@@ -335,4 +401,4 @@ clean:
 	rm -f procctl-illumos procctl-illumos.o pthreads-freebsd pthreads-netbsd pthreads-illumos sockets-illumos sockets-illumos.o doors-illumos doors-illumos.o procfs-illumos procfs-illumos.o pthreads-freebsd.o \
 	      pthreads-netbsd.o pthreads-illumos.o start-freebsd.o start-netbsd.o
 	rm -rf arm64
-.PHONY: all clean
+.PHONY: riscv64 all clean

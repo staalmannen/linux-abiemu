@@ -2,6 +2,11 @@
 # the 64-bit (sparcv9) ones and the 32-bit (V8+) ones, the shell
 # (ksh93) among them.
 # (machine=sun4: libc's sun4u routines need a %gsr that QEMU loses)
+# A fixed mid-year clock: QEMU 8.2's sparc64 sdiv (32-bit code's signed
+# division) is wrong for every negative dividend (an unsigned division in
+# its helper; fixed in later QEMU), and libc's gmtime() then never ends on
+# 31 December.  Real hardware is not affected.
+date -u -s 2026.06.15-12:00 >/dev/null
 cd /mod; insmod abiemu.ko; insmod abi_bsd.ko; insmod abi_illumos.ko machine=sun4
 R=/roots/illumossparc
 mount -t devtmpfs dev $R/dev; mkdir -p $R/tmp $R/proc

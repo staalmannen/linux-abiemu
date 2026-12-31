@@ -36,6 +36,7 @@ static int netbsd_sysctl_value(const int *mib, unsigned int len, void *buf,
 	case 1 << 16 | 61:	return abi_sysctl_random(buf, 4);	/* urandom */
 	case 1 << 16 | 81:	return abi_sysctl_random(buf, want);	/* arandom */
 	case 6 << 16 | 1:	return abi_sysctl_str(buf, IS_ENABLED(CONFIG_MIPS) ? "evbmips" :
+					      IS_ENABLED(CONFIG_PPC64) ? "evbppc" :
 					      abi_bsd_machine("evbarm"));
 	case 6 << 16 | 10:	return abi_sysctl_str(buf, !IS_ENABLED(CONFIG_MIPS) ?
 					      abi_bsd_machine("earmv7hf") :

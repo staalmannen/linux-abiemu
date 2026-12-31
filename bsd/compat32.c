@@ -22,6 +22,7 @@
 #include <linux/statfs.h>
 #include <linux/file.h>
 #include <linux/fcntl.h>
+#include <linux/mm.h>
 #include <abiemu/abiemu.h>
 #include <abiemu/bsd.h>
 
@@ -71,7 +72,50 @@ int abi_bsd_decode32(struct abi_ctx *ctx)
 	bool arm = !IS_ENABLED(CONFIG_X86_64);
 
 #if defined(ABI_ARCH_PPC)
-	return -ENOSYS;		/* (no 32-bit powerpc BSDs yet) */
+	/*
+	 * powerpc: r0 the number, the words r3-r10 and then the stack from
+	 * sp + 8; a 64-bit argument starts on an even word (an odd
+	 * register), high word first.  0 takes the number from r3, 198
+	 * from the low word of the quad in r3:r4.
+	 */
+	unsigned long sp = (u32)abi_regs_sp(ctx->regs) + 8;
+
+	for (i = 0; i < 8; i++)
+		word[i] = ctx->sv_x[3 + i];
+	for (i = 8; i < NWORDS; i++)
+		if (get_user(word[i], (u32 __user *)(sp + 4 * (i - 8))))
+			break;
+	ctx->nr = (u32)ctx->sv_x[0];
+	ctx->flags &= ~BSD_F_RET64;
+	if (ctx->nr == 0) {
+		ctx->nr = word[0];
+		k = 1;
+	} else if (ctx->nr == 198) {
+		ctx->nr = word[1];
+		k = 2;
+		ctx->flags |= BSD_F_RET64;
+	}
+	for (w = ops->wide32; w && w->nr; w++) {
+		if (w->nr == ctx->nr) {
+			mask = w->args;
+			if (w->ret)
+				ctx->flags |= BSD_F_RET64;
+			break;
+		}
+	}
+	for (i = 0; i < ABI_MAXARGS; i++) {
+		if (mask & (1 << i))
+			k = ALIGN(k, 2);
+		if (k >= NWORDS) {
+			ctx->args[i] = 0;
+		} else if ((mask & (1 << i)) && k + 1 < NWORDS) {
+			ctx->args[i] = (u64)word[k] << 32 | word[k + 1];
+			k += 2;
+		} else {
+			ctx->args[i] = word[k++];
+		}
+	}
+	return 0;
 #elif defined(ABI_ARCH_MIPS)
 	/*
 	 * n32: v0 the number, eight arguments in a0-a7 and the rest in
@@ -284,6 +328,76 @@ void abi_bsd_sigarm_enter(struct pt_regs *regs, unsigned long handler,
 EXPORT_SYMBOL_GPL(abi_bsd_sigarm_enter);
 #endif
 
+#if defined(ABI_ARCH_PPC) && defined(CONFIG_COMPAT)
+/*
+ * Linux's 32-bit rt frame, from the handler's r1: its caller frame (64
+ * bytes and 16), the compat siginfo, then the ucontext32: uc_flags,
+ * uc_link, uc_stack (ss_sp, ss_flags, ss_size), padding, uc_regs (the
+ * address of the mcontext) at 48 and the blocked mask at 52.
+ */
+#define PPC_SI		80
+#define PPC_UC		(PPC_SI + 128)
+#define PPC_UC_STACK	(PPC_UC + 8)
+#define PPC_UC_REGS	(PPC_UC + 48)
+#define PPC_UC_MASK	(PPC_UC + 52)
+
+int abi_bsd_sigppc_get(unsigned long lframe, struct abi_bsd_sigppc *s)
+{
+	u32 st[3], m[2], mc;
+
+	if (get_user(mc, (u32 __user *)(lframe + PPC_UC_REGS)) ||
+	    copy_from_user(s->g, (void __user *)(unsigned long)mc,
+			   sizeof(s->g)) ||
+	    copy_from_user(st, (void __user *)(lframe + PPC_UC_STACK),
+			   sizeof(st)) ||
+	    copy_from_user(m, (void __user *)(lframe + PPC_UC_MASK),
+			   sizeof(m)) ||
+	    copy_from_user(s->info, (void __user *)(lframe + PPC_SI),
+			   sizeof(s->info)))
+		return -EFAULT;
+	s->lmask = (u64)m[1] << 32 | m[0];
+	s->ss_sp = st[0];
+	s->onstack = st[1] & SS_ONSTACK;
+	s->ss_size = st[2];
+	return 0;
+}
+EXPORT_SYMBOL_GPL(abi_bsd_sigppc_get);
+
+long abi_bsd_sigppc_put(struct abi_ctx *ctx, unsigned long lframe,
+			const u32 *g, u64 lmask)
+{
+	static const u8 keep[] = { PT_NIP, PT_LNK, PT_CTR, PT_XER, PT_CCR };
+	u32 m[2] = { lmask, lmask >> 32 }, lg[ABI_PPC_NGREG], mc, insn;
+	int i;
+
+	if (get_user(mc, (u32 __user *)(lframe + PPC_UC_REGS)) ||
+	    copy_from_user(lg, (void __user *)(unsigned long)mc, sizeof(lg)))
+		return -EFAULT;
+	memcpy(lg, g, 32 * sizeof(u32));
+	for (i = 0; i < ARRAY_SIZE(keep); i++)
+		lg[keep[i]] = g[keep[i]];
+	if (copy_to_user((void __user *)(unsigned long)mc, lg, sizeof(lg)) ||
+	    copy_to_user((void __user *)(lframe + PPC_UC_MASK), m, sizeof(m)))
+		return -EFAULT;
+	/*
+	 * Back onto an sc: a call the signal interrupted is restarted, or
+	 * the signal came between the uprobe before the sc and the sc.  Its
+	 * r9-r12 are in the frame, but the entry loses them again, and the
+	 * handler's own calls have replaced the copy core/ppc.c kept.
+	 */
+	if (access_process_vm(current, g[PT_NIP], &insn, sizeof(insn),
+			      FOLL_FORCE) == sizeof(insn) &&	/* (execute-only) */
+	    insn == 0x44000002) {
+		for (i = 0; i < 4; i++)
+			ctx->sv_hi[i] = g[9 + i];
+		ctx->sv_hi_pc = g[PT_NIP] + 4;
+		ctx->sv_hi_li = false;
+	}
+	return abi_sigreturn(ctx, lframe);
+}
+EXPORT_SYMBOL_GPL(abi_bsd_sigppc_put);
+#endif
+
 long abi_bsd_sig32_put(struct abi_ctx *ctx, u32 lframe,
 		       const struct abi_bsd_regs32 *r, u64 lmask)
 {
@@ -452,6 +566,11 @@ long abi_bsd_set_tls(struct abi_ctx *ctx, unsigned long base)
 	ctx->regs->gpr[13] = base;
 	ctx->sv_x[13] = base;
 	return 0;
+#elif defined(ABI_ARCH_RISCV)
+	/* the thread pointer is tp, which the core does not restore */
+	ctx->regs->tp = base;
+	ctx->sv_x[ABI_RV_TP] = base;
+	return 0;
 #else
 	if (abi_user32(ctx->regs)) {
 		abi32_set_gs((u32)base);
@@ -474,6 +593,8 @@ long abi_bsd_get_tls(struct abi_ctx *ctx, unsigned long *base)
 	*base = ctx->regs->u_regs[UREG_G7];
 #elif defined(ABI_ARCH_PPC)
 	*base = abi_user32(ctx->regs) ? ctx->regs->gpr[2] : ctx->regs->gpr[13];
+#elif defined(ABI_ARCH_RISCV)
+	*base = ctx->regs->tp;
 #else
 	*base = current->thread.gsbase;
 #endif

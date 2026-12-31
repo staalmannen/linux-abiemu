@@ -96,6 +96,11 @@ static long freebsd_sys_thr_new(struct abi_ctx *ctx)
 	/* the thread pointer is 0x7010 past the TLS block (cpu_set_user_tls) */
 	if (p.tls_base)
 		p.tls_base += 0x7010;
+#elif defined(ABI_ARCH_RISCV)
+	sp = (p.stack_base + p.stack_size) & ~15UL;
+	/* tp is the TLS block plus TP_OFFSET (16, the tcb), cpu_set_user_tls */
+	if (p.tls_base)
+		p.tls_base += 16;
 #else
 	sp = ((p.stack_base + p.stack_size) & ~15UL) - 8;
 #endif

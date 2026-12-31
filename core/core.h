@@ -49,8 +49,18 @@ void abi_sparc_exit(void);
 #elif defined(CONFIG_PPC64)
 int abi_ppc_init(void);
 void abi_ppc_exit(void);
+void abi_ppc_watch_mm(void);
 #define abi_arch_entry_init	abi_ppc_init
 #define abi_arch_entry_exit	abi_ppc_exit
+#elif defined(ABI_ARCH_M68K)
+int abi_m68k_init(void);
+void abi_m68k_exit(void);
+void abi_m68k_hook(void);
+/* called by m68k-entry.S */
+asmlinkage int abi_m68k_enter(struct pt_regs *regs);
+asmlinkage void abi_m68k_leave(struct pt_regs *regs);
+#define abi_arch_entry_init	abi_m68k_init
+#define abi_arch_entry_exit	abi_m68k_exit
 #else
 static inline int abi_arch_entry_init(void) { return 0; }
 static inline void abi_arch_entry_exit(void) { }
@@ -61,5 +71,7 @@ void abi_tp_exec(void *data, struct task_struct *p, pid_t old_pid,
 		 struct linux_binprm *bprm);
 void abi_binfmt_init(void);
 void abi_binfmt_exit(void);
+/* the exec of the current task has succeeded (m68k: see m68k.c) */
+void abi_exec_done(struct abi_task *t);
 
 #endif

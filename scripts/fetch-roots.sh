@@ -15,8 +15,8 @@
 #          /bin is made of symlinks (Linux has no union directories).
 #          FULL9=1 keeps the whole tree instead of the test subset.
 # 9front386: from the same archive, a root to build and run 386, arm64,
-#          arm, mips, spim (little-endian mips) and power64 programs:
-#          the compilers (8c, 7c, 5c, vc, 9c and their linkers
+#          arm, mips, spim (little-endian mips), power64, power and 68020
+#          programs: the compilers (8c, 7c, 5c, vc, 9c, qc, 2c and their linkers
 #          and assemblers, mk, yacc) and the sources of libc, libbio, rc,
 #          the compilers and a few commands; tests/9front386 and
 #          tests/9frontcross build them there.  About 30 MB.
@@ -46,6 +46,10 @@
 # bsdppc64: FreeBSD powerpc64 (big-endian, ELFv2), for a big-endian
 #          ppc64 kernel (NetBSD has no 64-bit powerpc release, and
 #          OpenBSD's powerpc64 is little-endian).  By name only.
+# bsdppc:  32-bit powerpc NetBSD (evbppc) and OpenBSD (macppc), for a
+#          big-endian ppc64 kernel, as 32-bit tasks.  By name only.
+# bsdriscv64: FreeBSD, NetBSD (11.1, its first riscv64 release) and
+#          OpenBSD riscv64, for a riscv64 kernel.  By name only.
 # illumossparc: an illumos SPARC root (core commands, mostly 32-bit,
 #          some 64-bit; the core libraries; ksh93; ps, the p-tools,
 #          truss and mdb) from Tribblix's package repositories
@@ -170,7 +174,7 @@ if want 9front && [ ! -e "$DEST/9front/bin/rc" ]; then
 	fi
 	rm -rf "$TMP"
 fi
-if want 9front386 && [ ! -e "$DEST/9front386/amd64/bin/9c" ]; then
+if want 9front386 && [ ! -e "$DEST/9front386/amd64/bin/2c" ]; then
 	echo "== 9front386 (nativix root archive: compilers and sources)"
 	TMP=$(mktemp -d)
 	git clone -q --depth 1 https://github.com/staalmannen/nativix "$TMP/nativix"
@@ -182,7 +186,7 @@ if want 9front386 && [ ! -e "$DEST/9front386/amd64/bin/9c" ]; then
 		 $T/bin $T/env $T/tmp $T/dev $T/net $T/mnt $T/srv $T/proc \
 		 $T/fd $T/n $T/usr/glenda
 	cp -a $N/rc $N/386 $T/
-	for a in arm64 arm spim mips power64; do
+	for a in arm64 arm spim mips power64 power 68020; do
 		mkdir -p $T/$a/bin $T/$a/lib
 		cp -a $N/$a/include $N/$a/mkfile $T/$a/
 	done
@@ -190,7 +194,7 @@ if want 9front386 && [ ! -e "$DEST/9front386/amd64/bin/9c" ]; then
 	mkdir -p $T/386/lib $T/386/bin
 	for b in rc ls cat echo date mkdir rm mv cp wc sed awk grep sort \
 		 test tr uniq basename cmp touch tail xd mk ar yacc \
-		 8c 8l 8a 7c 7l 7a 5c 5l 5a vc vl va 9c 9l 9a; do
+		 8c 8l 8a 7c 7l 7a 5c 5l 5a vc vl va 9c 9l 9a qc ql qa 2c 2l 2a; do
 		cp $N/amd64/bin/$b $T/amd64/bin/
 	done
 	cp -a $N/sys/include $T/sys/
@@ -198,7 +202,7 @@ if want 9front386 && [ ! -e "$DEST/9front386/amd64/bin/9c" ]; then
 	cp -a $N/lib/ucd $T/lib/
 	cp -a $N/sys/src/mkfile.proto $N/sys/src/libc $N/sys/src/libbio \
 	      $T/sys/src/
-	for f in mksyslib mkone mkmany mklib rc cc 8c 8l 7c 7l 5c 5l vc vl 9c 9l \
+	for f in mksyslib mkone mkmany mklib rc cc 8c 8l 7c 7l 5c 5l vc vl 9c 9l qc ql 2c 2l \
 		 cat.c echo.c ls.c wc.c; do
 		cp -a $N/sys/src/cmd/$f $T/sys/src/cmd/
 	done
@@ -332,8 +336,19 @@ if want bsdsparc64; then
 	bsdset bsdsparc64 openbsd https://cdn.openbsd.org/pub/OpenBSD/7.9/sparc64/base79.tgz
 	chmod a+x "$DEST/bsdsparc64/openbsd/usr/libexec/ld.so" 2>/dev/null || true
 fi
+if want bsdppc; then
+	bsdset bsdppc netbsd https://cdn.netbsd.org/pub/NetBSD/NetBSD-10.2/evbppc/binary/sets/base.tgz
+	bsdset bsdppc openbsd https://cdn.openbsd.org/pub/OpenBSD/7.9/macppc/base79.tgz
+	chmod a+x "$DEST/bsdppc/openbsd/usr/libexec/ld.so" 2>/dev/null || true
+fi
 if want bsdppc64; then
 	bsdset bsdppc64 freebsd https://download.freebsd.org/releases/powerpc/powerpc64/14.5-RELEASE/base.txz
+fi
+if want bsdriscv64; then
+	bsdset bsdriscv64 freebsd https://download.freebsd.org/releases/riscv/riscv64/14.5-RELEASE/base.txz
+	bsdset bsdriscv64 netbsd https://cdn.netbsd.org/pub/NetBSD/NetBSD-11.1/riscv-riscv64/binary/sets/base.tgz
+	bsdset bsdriscv64 openbsd https://cdn.openbsd.org/pub/OpenBSD/7.9/riscv64/base79.tgz
+	chmod a+x "$DEST/bsdriscv64/openbsd/usr/libexec/ld.so" 2>/dev/null || true
 fi
 if want illumossparc && [ ! -e "$DEST/illumossparc/lib/sparcv9/libc.so.1" ]; then
 	echo "== illumos SPARC (Tribblix packages)"

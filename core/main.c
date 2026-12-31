@@ -69,6 +69,40 @@ static struct abi_task *abi_task_find(struct task_struct *tsk)
 	return NULL;
 }
 
+static void abi_task_unbind(struct abi_task *t);
+
+#ifdef ABI_ARCH_M68K
+/*
+ * Without the sched_process_free tracepoint an entry holds a reference
+ * on its task, so that the task_struct is not reused while the entry
+ * exists.  Entries whose task the kernel has let go of (ours the last
+ * reference) are dropped whenever a new one is made.
+ */
+static void abi_tasks_reap(void)
+{
+	struct abi_task *t;
+	struct hlist_node *tmp;
+	unsigned long flags;
+	HLIST_HEAD(dead);
+	int bkt;
+
+	spin_lock_irqsave(&abi_tasks_lock, flags);
+	hash_for_each_safe(abi_tasks, bkt, tmp, t, node) {
+		if (refcount_read(&t->task->usage) != 1)
+			continue;
+		hash_del_rcu(&t->node);
+		hlist_add_head(&t->reap, &dead);
+	}
+	spin_unlock_irqrestore(&abi_tasks_lock, flags);
+	hlist_for_each_entry_safe(t, tmp, &dead, reap) {
+		abi_task_unbind(t);
+		put_task_struct(t->task);
+		kfree(t->priv);
+		kfree_rcu(t, rcu);
+	}
+}
+#endif
+
 /*
  * The entry for a task is only removed once the task is gone, so the
  * result stays valid for current without further protection.
@@ -88,6 +122,11 @@ struct abi_task *abi_task_current(bool create)
 	if (!t)
 		return NULL;
 	t->task = current;
+#ifdef ABI_ARCH_M68K
+	/* no sched_process_free: hold the task, see abi_tasks_reap() */
+	abi_tasks_reap();
+	get_task_struct(current);
+#endif
 	spin_lock_irqsave(&abi_tasks_lock, flags);
 	hash_add_rcu(abi_tasks, &t->node, (unsigned long)current);
 	spin_unlock_irqrestore(&abi_tasks_lock, flags);
@@ -178,6 +217,9 @@ static void abi_tasks_destroy(void)
 	hash_for_each_safe(abi_tasks, bkt, tmp, t, node) {
 		hash_del(&t->node);
 		abi_task_unbind(t);
+#ifdef ABI_ARCH_M68K
+		put_task_struct(t->task);
+#endif
 		kfree(t->priv);
 		kfree(t);
 	}
@@ -222,6 +264,12 @@ int abi_enable(void)
 	mutex_lock(&abi_enable_mutex);
 	if (abi_enabled)
 		goto out;
+#ifdef ABI_ARCH_M68K
+	abi_m68k_hook();
+	WRITE_ONCE(abi_enabled, true);
+	pr_info("system call interception enabled\n");
+	goto out;
+#endif
 	err = tracepoint_probe_register(tp_sys_exit, abi_sys_exit, NULL);
 	if (err)
 		goto out;
@@ -277,6 +325,20 @@ static int __init abiemu_init(void)
 {
 	int err;
 
+#ifdef ABI_ARCH_M68K
+	/* no tracepoints: core/m68k.c makes the same calls */
+	err = abi_tramp_init();
+	if (err)
+		return err;
+	err = abi_arch_entry_init();
+	if (err) {
+		abi_tramp_exit();
+		return err;
+	}
+	abi_binfmt_init();
+	pr_info("foreign ABI emulation core loaded\n");
+	return 0;
+#endif
 	for_each_kernel_tracepoint(abi_tp_lookup, NULL);
 	if (!tp_sys_enter || !tp_sys_exit || !tp_fork || !tp_exec || !tp_free) {
 		pr_err("required tracepoints not found (CONFIG_HAVE_SYSCALL_TRACEPOINTS?)\n");
@@ -318,6 +380,14 @@ err_tramp:
 static void __exit abiemu_exit(void)
 {
 	abi_binfmt_exit();
+#ifdef ABI_ARCH_M68K
+	abi_arch_entry_exit();		/* (unhooks the vector) */
+	synchronize_rcu();
+	rcu_barrier();
+	abi_tasks_destroy();
+	abi_tramp_exit();
+	return;
+#endif
 	if (abi_enabled) {
 		tracepoint_probe_unregister(tp_sys_enter, abi_sys_enter, NULL);
 		tracepoint_probe_unregister(tp_sys_exit, abi_sys_exit, NULL);

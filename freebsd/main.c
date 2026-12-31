@@ -84,7 +84,12 @@ static const struct abi_bsd_ops freebsd_bsd_ops = {
 static int freebsd_probe_elf(struct linux_binprm *bprm,
 			     const struct elfhdr *eh)
 {
-	return eh->e_ident[EI_OSABI] == ELFOSABI_FREEBSD;
+	if (eh->e_ident[EI_OSABI] == ELFOSABI_FREEBSD)
+		return 1;
+	/* riscv64: OS/ABI 0, and FreeBSD's ABI tag note (NT_FREEBSD_ABI_TAG) */
+	if (eh->e_ident[EI_OSABI] != ELFOSABI_NONE)
+		return 0;
+	return abi_elf_has_note(bprm, eh, "FreeBSD", 1);
 }
 
 /* FreeBSD's auxiliary vector types where they differ from Linux */
@@ -210,6 +215,15 @@ static void freebsd_exec_setup(struct pt_regs *regs)
 		regs->gpr[12] = regs->nip;
 		regs->gpr[1] = (sp - 48) & ~15UL;
 	}
+#elif defined(ABI_ARCH_RISCV)
+	/*
+	 * as exec_setregs(): _start(ap, obj_main, cleanup), a0 at argc,
+	 * ra the entry (rtld passes its exit function in a2)
+	 */
+	regs->a0 = regs->sp;
+	regs->a1 = 0;
+	regs->a2 = 0;
+	regs->ra = regs->epc;
 #else
 	if (abi_user32(regs)) {
 		/* i386 _start: %esp at argc, %edx a cleanup function */

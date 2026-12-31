@@ -90,6 +90,10 @@ struct abi_ctx {
 	const struct abi_sysent		*ent;
 	unsigned int			nr;
 	unsigned long			args[ABI_MAXARGS];
+#ifndef CONFIG_64BIT
+	/* the high halves of 64-bit arguments on a 32-bit kernel */
+	u32				args_hi[ABI_MAXARGS];
+#endif
 	abi_post_t			post;
 	abi_post_t			lpost;	  /* the core's, before @post */
 	unsigned long			priv[6];  /* handler -> post scratch */
@@ -211,6 +215,9 @@ struct abi_personality {
  */
 struct abi_task {
 	struct hlist_node		node;
+#ifdef ABI_ARCH_M68K
+	struct hlist_node		reap;	/* see abi_tasks_reap() */
+#endif
 	struct rcu_head			rcu;
 	struct task_struct		*task;
 	const struct abi_personality	*pers;
@@ -344,6 +351,21 @@ int abi_elf_interp(struct linux_binprm *bprm, const struct elfhdr *eh,
  * in the gap the kernel keeps between the stack and the mmap area.
  */
 #define ABI_TRAMP_ADDR32	0x7e000000UL
+#define ABI_TRAMP_ENTRY32	(ABI_TRAMP_ADDR32 + 32)
+#define ABI_TRAMP_RETURN32	(ABI_TRAMP_ADDR32 + 40)
+#define ABI_TRAMP_CALL32	(ABI_TRAMP_ADDR32 + 48)
+#define ABI_TRAMP_END		56
+#elif defined(ABI_ARCH_M68K)
+/*
+ * m68k: a trap #0 and illegal instructions each, ctx->nr 0, 8, 16;
+ * all tasks are 32-bit ones (the code at +32), the page at 2 GB as for
+ * arm tasks
+ */
+#define ABI_TRAMP_ADDR32	0x7ffe0000UL
+#define ABI_TRAMP_ADDR		ABI_TRAMP_ADDR32
+#define ABI_TRAMP_ENTRY		(ABI_TRAMP_ADDR + 0)
+#define ABI_TRAMP_RETURN	(ABI_TRAMP_ADDR + 8)
+#define ABI_TRAMP_CALL		(ABI_TRAMP_ADDR + 16)
 #define ABI_TRAMP_ENTRY32	(ABI_TRAMP_ADDR32 + 32)
 #define ABI_TRAMP_RETURN32	(ABI_TRAMP_ADDR32 + 40)
 #define ABI_TRAMP_CALL32	(ABI_TRAMP_ADDR32 + 48)
@@ -654,6 +676,18 @@ static inline void abi_decode_ppc(struct abi_ctx *ctx)
 	for (i = 0; i < 8 && i < ABI_MAXARGS; i++)
 		ctx->args[i] = ctx->sv_x[3 + i];
 }
+#elif defined(ABI_ARCH_RISCV)
+/* riscv64 (the BSDs): the number in t0, the arguments in a0-a7 */
+static inline void abi_decode_riscv(struct abi_ctx *ctx)
+{
+	int i;
+
+	ctx->nr = ctx->sv_x[ABI_RV_T0];
+	for (i = 0; i < 8 && i < ABI_MAXARGS; i++)
+		ctx->args[i] = ctx->sv_x[ABI_RV_A0 + i];
+}
+#elif defined(ABI_ARCH_M68K)
+/* (m68k: Plan 9 only, which reads its own arguments) */
 #else
 /* x86_64 SysV style calling convention shared by the BSDs and illumos */
 static inline void abi_decode_sysv(struct abi_ctx *ctx)

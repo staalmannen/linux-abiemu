@@ -51,7 +51,7 @@ static bool abi_elf_ok(const struct elfhdr *eh)
 
 /*
  * A 32-bit image (i386 on x86-64, arm on arm64, n32 or o32 on mips64,
- * V8+ or V8 on sparc64):
+ * V8+ or V8 on sparc64, powerpc on ppc64):
  * its header in the 64-bit form (class still ELFCLASS32), for the
  * personalities that run 32-bit programs.
  */
@@ -61,7 +61,9 @@ static bool abi_elf_ok(const struct elfhdr *eh)
 #define ABI_EM32	EM_MIPS
 #elif defined(CONFIG_SPARC64)
 #define ABI_EM32	EM_SPARC32PLUS	/* (and EM_SPARC, below) */
-#elif defined(CONFIG_COMPAT)
+#elif defined(CONFIG_PPC64) && defined(CONFIG_COMPAT)
+#define ABI_EM32	EM_PPC
+#elif defined(CONFIG_ARM64) && defined(CONFIG_COMPAT)
 #define ABI_EM32	EM_ARM
 #else
 #define ABI_EM32	(-1)
@@ -359,15 +361,28 @@ static int abi_load_binary(struct linux_binprm *bprm)
 void abi_tp_exec(void *data, struct task_struct *tsk, pid_t old_pid,
 		 struct linux_binprm *bprm)
 {
-	const struct abi_personality *p;
 	struct abi_task *t;
 
 	rcu_read_lock();
 	t = abi_task_current(false);
 	if (!t)
 		goto out;
-	p = t->exec_pers;
-	if (p && t->exec_bprm == bprm) {
+	if (t->exec_bprm != bprm)
+		t->exec_pers = NULL;
+	abi_exec_done(t);
+out:
+	rcu_read_unlock();
+}
+
+/*
+ * Brand the new image with the personality that claimed it; the exec
+ * can no longer fail (or, on m68k, has returned 0).  Under RCU.
+ */
+void abi_exec_done(struct abi_task *t)
+{
+	const struct abi_personality *p = t->exec_pers;
+
+	if (p) {
 		unsigned int per;
 
 		/* Careful: p is only valid if it is still registered. */
@@ -384,8 +399,6 @@ void abi_tp_exec(void *data, struct task_struct *tsk, pid_t old_pid,
 	t->exec_bprm = NULL;
 	if (!abi_per_foreign(current->personality & PER_MASK))
 		abi_task_release(t);
-out:
-	rcu_read_unlock();
 }
 
 static struct linux_binfmt abi_binfmt = {

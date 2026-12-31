@@ -1,14 +1,18 @@
 # SPDX-License-Identifier: GPL-2.0
 obj-m += core/
+ifdef CONFIG_M68K
+# m68k: Plan 9 (68020) only so far
+obj-m += plan9/
+obj-m += p9net/
+obj-m += p9draw/
+else
 obj-m += bsd/
-# (not yet on ppc64: NetBSD has no 64-bit powerpc release, OpenBSD's
-# powerpc64 is little-endian)
-ifndef CONFIG_PPC64
+# (on ppc64 for their 32-bit powerpc programs: NetBSD has no 64-bit
+# powerpc release, and OpenBSD's powerpc64 is little-endian)
 obj-m += netbsd/
 obj-m += openbsd/
-endif
-# (not yet on sparc64)
-ifndef CONFIG_SPARC64
+# (not on sparc64 yet, nor on riscv64, for which 9front has no compiler)
+ifeq ($(CONFIG_SPARC64)$(CONFIG_RISCV),)
 obj-m += plan9/
 obj-m += p9net/
 obj-m += p9draw/
@@ -21,3 +25,4 @@ endif
 # (x86 only so far: its register files and frames are amd64/i386 ones)
 obj-$(CONFIG_X86_64) += illumos/
 obj-$(CONFIG_SPARC64) += illumos/
+endif

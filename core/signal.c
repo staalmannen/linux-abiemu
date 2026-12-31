@@ -127,6 +127,31 @@ static const u32 abi_tramp_code[] = {
 	PPC_SC,			/* +48 */
 	PPC_TRAP,
 };
+#elif defined(ABI_ARCH_M68K)
+#define M68K_TRAP0	0x4e40		/* trap #0 */
+#define M68K_ILL	0x4afc		/* illegal */
+#define M68K_ENT	M68K_TRAP0, M68K_ILL, M68K_ILL, M68K_ILL
+static const u16 abi_tramp_code[] = {
+	M68K_ENT,		/* +0: signal entry */
+	M68K_ENT,		/* +8: signal return */
+	M68K_ENT,		/* +16: personality's tramp_call */
+	M68K_ILL, M68K_ILL, M68K_ILL, M68K_ILL,
+	M68K_ENT,		/* +32: the same, where tasks use them */
+	M68K_ENT,		/* +40 */
+	M68K_ENT,		/* +48 */
+	M68K_ENT,		/* +56: a new task's first, see m68k.c */
+};
+#elif defined(ABI_ARCH_RISCV)
+#define RV_ECALL	0x00000073	/* ecall */
+#define RV_UNIMP	0xc0001073	/* unimp */
+static const u32 abi_tramp_code[] = {
+	RV_ECALL,		/* +0: signal entry */
+	RV_UNIMP,
+	RV_ECALL,		/* +8: signal return */
+	RV_UNIMP,
+	RV_ECALL,		/* +16: personality's tramp_call */
+	RV_UNIMP,
+};
 #else
 static const u8 abi_tramp_code[] = {
 	0x0f, 0x05,		/* +0: syscall	(signal entry) */
@@ -161,10 +186,10 @@ struct abi_ksigaction {
 	u64	mask_hi;
 };
 #define SA_RESTORER	0
-#elif defined(ABI_ARCH_PPC)
+#elif defined(ABI_ARCH_PPC) || defined(ABI_ARCH_RISCV)
 /*
- * ppc64: no restorer (handlers return through the vdso, which calls
- * them), and so none in rt_sigaction()'s structure
+ * ppc64 and riscv64: no restorer (handlers return through the vdso),
+ * and so none in rt_sigaction()'s structure
  */
 struct abi_ksigaction {
 	u64	handler;
@@ -174,6 +199,13 @@ struct abi_ksigaction {
 #undef SA_RESTORER
 #define SA_RESTORER	0
 #else
+#ifdef ABI_ARCH_M68K
+/*
+ * m68k: no SA_RESTORER flag either; a handler returns to code the
+ * kernel puts in its frame (ours never: they trap at once)
+ */
+#define SA_RESTORER	0
+#endif
 #ifdef ABI_ARCH_SPARC
 /*
  * sparc: no SA_RESTORER flag; rt_sigaction() takes the restorer as an
@@ -299,7 +331,7 @@ long abi_sigaction(struct abi_ctx *ctx, int lsig,
 		struct abi_ksigaction ka = {
 			.handler = act->handler,
 			.flags = act->flags | SA_RESTORER,
-#if !defined(ABI_ARCH_MIPS) && !defined(ABI_ARCH_PPC)
+#if !defined(ABI_ARCH_MIPS) && !defined(ABI_ARCH_PPC) && !defined(ABI_ARCH_RISCV)
 			.restorer = ABI_TRAMP_RETURN,
 #endif
 			.mask = act->mask,
@@ -325,8 +357,8 @@ long abi_sigaction(struct abi_ctx *ctx, int lsig,
 				.handler = ka.handler == ABI_TRAMP_ENTRY ?
 					   base + TRAMP_ENTRY32 : ka.handler,
 				.flags = ka.flags,
-#if !defined(ABI_ARCH_MIPS) && !defined(ABI_ARCH_PPC)
-				.restorer = base + TRAMP_RETURN32,
+#if !defined(ABI_ARCH_MIPS) && !defined(ABI_ARCH_PPC) && !defined(ABI_ARCH_RISCV)
+				.restorer = base + ABI_TRAMP_RETURN32,
 #endif
 				.mask = { ka.mask, ka.mask >> 32 },
 			};
@@ -438,9 +470,16 @@ long abi_sigreturn(struct abi_ctx *ctx, unsigned long lframe)
 #ifdef ABI_ARCH_X86_64
 	/* rt_sigreturn expects the stack as it is after the handler's ret */
 	ctx->regs->sp = lframe + (abi_user32(ctx->regs) ? 4 : sizeof(u64));
+#elif defined(ABI_ARCH_M68K)
+	/* ... on m68k too (after its rts) */
+	abi_regs_set_sp(ctx->regs, lframe + 4);
 #elif defined(ABI_ARCH_PPC)
-	/* ... on ppc64 at the ucontext, past the handler's caller frame */
-	abi_regs_set_sp(ctx->regs, lframe + __SIGNAL_FRAMESIZE);
+	/*
+	 * ... on ppc64 at the ucontext, past the handler's caller frame;
+	 * a 32-bit task's rt_sigreturn adds that frame (and 16) itself
+	 */
+	abi_regs_set_sp(ctx->regs, abi_user32(ctx->regs) ? lframe :
+				   lframe + __SIGNAL_FRAMESIZE);
 #else
 	/* ... on arm64 and mips, at the frame */
 	abi_regs_set_sp(ctx->regs, lframe);
@@ -478,7 +517,7 @@ void abi_trap_setup(const struct abi_personality *p)
 			ka->sa.sa_flags = SA_SIGINFO | SA_RESTORER | SA_ONSTACK;
 #if defined(ABI_ARCH_SPARC)
 			ka->ka_restorer = (void __user *)ABI_SPARC_RESTORER;
-#elif !defined(ABI_ARCH_MIPS) && !defined(ABI_ARCH_PPC)
+#elif !defined(ABI_ARCH_MIPS) && !defined(ABI_ARCH_PPC) && !defined(ABI_ARCH_RISCV)
 			ka->sa.sa_restorer = (__sigrestore_t)ABI_TRAMP_RETURN;
 #endif
 			sigemptyset(&ka->sa.sa_mask);
@@ -533,8 +572,8 @@ long abi_sig_trap(struct abi_ctx *ctx)
 		int lsig = abi_regs_arg0(regs);
 		u64 handler;
 
-#ifdef ABI_ARCH_X86_64
-		/* (i386: on the stack; arm: in r0, as for 64-bit tasks) */
+#if defined(ABI_ARCH_X86_64) || defined(ABI_ARCH_M68K)
+		/* (i386, m68k: on the stack; arm: in r0, as for 64-bit tasks) */
 		if (is32 && get_user(lsig, (s32 __user *)(abi_regs_sp(regs) + 4)))
 			lsig = 0;
 #endif

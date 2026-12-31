@@ -94,31 +94,6 @@ static inline unsigned long abi_regs_arg0(struct pt_regs *r)	{ return r->orig_x0
 #define ABI_ARCH_SAVED_REGS \
 	unsigned long sv_nr, sv_x[18];
 
-/*
- * The calls arm64 has only in their newer form: numbers of our own,
- * which abi_native() turns into the newer call (core/legacy.c), so
- * that the personalities can name them as on x86-64.
- */
-#include <asm/unistd.h>
-#define ABI_NR_LEGACY		0x20000
-#define __NR_chmod		(ABI_NR_LEGACY + 0)
-#define __NR_chown		(ABI_NR_LEGACY + 1)
-#define __NR_lchown		(ABI_NR_LEGACY + 2)
-#define __NR_dup2		(ABI_NR_LEGACY + 3)
-#define __NR_fork		(ABI_NR_LEGACY + 4)
-#define __NR_vfork		(ABI_NR_LEGACY + 5)
-#define __NR_getpgrp		(ABI_NR_LEGACY + 6)
-#define __NR_link		(ABI_NR_LEGACY + 7)
-#define __NR_mkdir		(ABI_NR_LEGACY + 8)
-#define __NR_poll		(ABI_NR_LEGACY + 9)
-#define __NR_readlink		(ABI_NR_LEGACY + 10)
-#define __NR_rename		(ABI_NR_LEGACY + 11)
-#define __NR_rmdir		(ABI_NR_LEGACY + 12)
-#define __NR_select		(ABI_NR_LEGACY + 13)
-#define __NR_symlink		(ABI_NR_LEGACY + 14)
-#define __NR_unlink		(ABI_NR_LEGACY + 15)
-#define __NR_utimes		(ABI_NR_LEGACY + 16)
-
 #elif defined(CONFIG_MIPS) && defined(CONFIG_64BIT)
 
 #include <linux/sched/task_stack.h>
@@ -377,19 +352,168 @@ static inline unsigned long abi_regs_arg0(struct pt_regs *r)	{ return r->gpr[3];
  * sv_x: the 32 registers as they were at the sc (r0 the foreign
  * number, also when stashed), sv_ccr/ctr/xer the others a native call
  * may change.  sv_res: r3 and CR0[SO] of a call emulated at sys_enter,
- * put back at sys_exit (sv_fix).
+ * put back at sys_exit (sv_fix).  sv_hi: r9-r12 just before the sc at
+ * sv_hi_pc - 4, which the entry loses (see core/ppc.c); sv_hi_ok when
+ * they are this call's, sv_hi_li when a "li r0,N" comes before the sc.
  */
 #define ABI_ARCH_SAVED_REGS \
 	unsigned long sv_nr, sv_x[32], sv_ccr, sv_ctr, sv_xer, sv_res[2]; \
-	bool sv_fix;
+	unsigned long sv_hi[4], sv_hi_pc; \
+	bool sv_fix, sv_hi_ok, sv_hi_li;
+
+/* r9-r12 of a 32-bit program's call, see core/ppc.c */
+struct file;
+void abi_ppc_watch_file(struct file *file);
 
 /* Linux's select() is _newselect on ppc64 (select is ni_syscall there) */
 #undef __NR_select
 #define __NR_select		__NR__newselect
 
+#elif defined(CONFIG_RISCV) && defined(CONFIG_64BIT)
+
+#include <asm/csr.h>
+
+#include <linux/sched/task_stack.h>	/* (current_pt_regs) */
+#define ABI_ARCH_RISCV		1
+#define ABI_ARCH_NAME		"riscv64"
+#define ABI_SC_INSN_LEN		4	/* ecall */
+#define ABI_REDZONE		0
+
+#define abi_arch_user32(r)	false
+
+/*
+ * The first 32 words of struct pt_regs: epc, then x1-x31 (ra, sp, gp,
+ * tp, t0-t2, s0, s1, a0-a7, s2-s11, t3-t6).
+ */
+#define ABI_RV_X(r)		((unsigned long *)(r))
+enum { ABI_RV_SP = 2, ABI_RV_TP = 4, ABI_RV_T0 = 5, ABI_RV_A0 = 10,
+       ABI_RV_A7 = 17 };
+
+/*
+ * The BSDs pass their number in t0; Linux reads its own from a7 and
+ * skips a call when a7 is -1.  a7 is a user register (the BSDs' eighth
+ * argument): skipping keeps it in regs->badaddr, which means nothing at
+ * an ecall, and the core puts it back at sys_exit.  cause -1 keeps
+ * arch_do_signal_or_restart() from restarting the call itself.
+ */
+static inline unsigned long abi_regs_nr(struct pt_regs *r)	{ return r->t0; }
+static inline unsigned int abi_sc_insn_len(struct pt_regs *r)	{ return ABI_SC_INSN_LEN; }
+static inline void abi_regs_skip(struct pt_regs *r)
+{
+	if (r->a7 != -1UL)
+		r->badaddr = r->a7;
+	r->a7 = -1UL;
+	r->cause = -1UL;
+}
+static inline unsigned long abi_regs_sp(struct pt_regs *r)	{ return r->sp; }
+static inline void abi_regs_set_sp(struct pt_regs *r, unsigned long v) { r->sp = v; }
+static inline unsigned long abi_regs_pc(struct pt_regs *r)	{ return r->epc; }
+static inline void abi_regs_set_pc(struct pt_regs *r, unsigned long v) { r->epc = v; }
+static inline unsigned long abi_regs_ret(struct pt_regs *r)	{ return r->a0; }
+static inline void abi_regs_set_ret(struct pt_regs *r, unsigned long v) { r->a0 = v; }
+/* (at the ecall: the kernel has put -ENOSYS in a0, and a0 in orig_a0) */
+static inline unsigned long abi_regs_arg0(struct pt_regs *r)	{ return r->orig_a0; }
+
+/* sv_x: epc and x1-x31 at the ecall (a0 as it was, from orig_a0) */
+#define ABI_ARCH_SAVED_REGS \
+	unsigned long sv_nr, sv_x[32];
+
+#elif defined(CONFIG_M68K) && defined(CONFIG_MMU) && !defined(CONFIG_COLDFIRE)
+
+#include <asm/traps.h>
+#include <linux/sched/task_stack.h>	/* (current_pt_regs) */
+#define ABI_ARCH_M68K		1
+#define ABI_ARCH_NAME		"m68k"
+#define ABI_SC_INSN_LEN		2	/* trap #0 */
+#define ABI_REDZONE		0
+
+/*
+ * A 32-bit kernel: its tasks take the core's 32-bit paths (the i386
+ * structures, ABI_TRAMP_ADDR32), which are its native ones.  There are
+ * no system call tracepoints on m68k: core/m68k.c takes over the trap
+ * #0 vector and calls the hooks itself (see there).
+ */
+#define abi_arch_user32(r)	true
+
+/*
+ * The system call: the number in d0 (kept in orig_d0), the arguments
+ * in d1-d5 and a0, which the kernel's sys_*() read from this pt_regs
+ * on the stack.  The user stack pointer is not in the pt_regs: it is
+ * the usp register of the current task, thread.usp of another.
+ */
+static inline struct task_struct *abi_m68k_task_of(struct pt_regs *r)
+{
+	return ((struct thread_info *)((unsigned long)r &
+				       ~(THREAD_SIZE - 1)))->task;
+}
+static inline unsigned long abi_regs_nr(struct pt_regs *r)	{ return r->orig_d0; }
+static inline unsigned int abi_sc_insn_len(struct pt_regs *r)	{ return ABI_SC_INSN_LEN; }
+static inline void abi_regs_skip(struct pt_regs *r)		{ r->orig_d0 = -1; }
+static inline unsigned long abi_regs_sp(struct pt_regs *r)
+{
+	struct task_struct *t = abi_m68k_task_of(r);
+
+	return t == current ? rdusp() : t->thread.usp;
+}
+static inline void abi_regs_set_sp(struct pt_regs *r, unsigned long v)
+{
+	struct task_struct *t = abi_m68k_task_of(r);
+
+	if (t == current)
+		wrusp(v);
+	else
+		t->thread.usp = v;
+}
+static inline unsigned long abi_regs_pc(struct pt_regs *r)	{ return r->pc; }
+static inline void abi_regs_set_pc(struct pt_regs *r, unsigned long v) { r->pc = v; }
+static inline unsigned long abi_regs_ret(struct pt_regs *r)	{ return r->d0; }
+static inline void abi_regs_set_ret(struct pt_regs *r, unsigned long v) { r->d0 = v; }
+/* (a signal handler gets its arguments on the stack, as on i386) */
+static inline unsigned long abi_regs_arg0(struct pt_regs *r)	{ return r->d1; }
+
+/* the kernel's sys_*() of a system call, see core/m68k.c */
+void *abi_m68k_sys_fn(int nr);
+
+/* sv_r: d1-d5, a0-a2 and d0, the first nine words of the pt_regs */
+#define ABI_M68K_R(r)		((unsigned long *)(r))
+#define ABI_ARCH_SAVED_REGS \
+	unsigned long sv_nr, sv_r[9];
+
 #else
-#error "abiemu supports x86_64, arm64, mips64, sparc64 and ppc64"
+#error "abiemu supports x86_64, arm64, mips64, sparc64, ppc64, riscv64 and m68k"
 #endif
+
+#if defined(ABI_ARCH_ARM64) || defined(ABI_ARCH_RISCV)
+/*
+ * The calls arm64 and riscv64 (asm-generic/unistd.h) have only in their
+ * newer form: numbers of our own,
+ * which abi_native() turns into the newer call (core/legacy.c), so
+ * that the personalities can name them as on x86-64.
+ */
+#include <asm/unistd.h>
+#define ABI_NR_LEGACY		0x20000
+#define __NR_chmod		(ABI_NR_LEGACY + 0)
+#define __NR_chown		(ABI_NR_LEGACY + 1)
+#define __NR_lchown		(ABI_NR_LEGACY + 2)
+#define __NR_dup2		(ABI_NR_LEGACY + 3)
+#define __NR_fork		(ABI_NR_LEGACY + 4)
+#define __NR_vfork		(ABI_NR_LEGACY + 5)
+#define __NR_getpgrp		(ABI_NR_LEGACY + 6)
+#define __NR_link		(ABI_NR_LEGACY + 7)
+#define __NR_mkdir		(ABI_NR_LEGACY + 8)
+#define __NR_poll		(ABI_NR_LEGACY + 9)
+#define __NR_readlink		(ABI_NR_LEGACY + 10)
+#define __NR_rename		(ABI_NR_LEGACY + 11)
+#define __NR_rmdir		(ABI_NR_LEGACY + 12)
+#define __NR_select		(ABI_NR_LEGACY + 13)
+#define __NR_symlink		(ABI_NR_LEGACY + 14)
+#define __NR_unlink		(ABI_NR_LEGACY + 15)
+#define __NR_utimes		(ABI_NR_LEGACY + 16)
+#ifndef __NR_renameat			/* (arm64 has it, riscv64 not) */
+#define __NR_renameat		(ABI_NR_LEGACY + 17)
+#endif
+#endif
+
 
 /*
  * A kernel function found through a kprobe (kp.addr), made fit for an

@@ -636,9 +636,15 @@ static long p9_sys_pread(struct abi_ctx *ctx)
 	if (IS_ENABLED(CONFIG_X86_64) && abi_user32(ctx->regs))
 		return abi_native5(ctx, ABI_NR_I386 + 180, ctx->args[0],
 				   ctx->args[1], ctx->args[2], (u32)ctx->args[3],
-				   ctx->args[3] >> 32);
+				   (u64)p9_arg64(ctx, 3) >> 32);
+#ifndef CONFIG_64BIT
+	/* m68k: the loff_t in two words, the high one first */
+	return abi_native5(ctx, __NR_pread64, ctx->args[0], ctx->args[1],
+			   ctx->args[2], ctx->args_hi[3], ctx->args[3]);
+#else
 	return abi_native4(ctx, __NR_pread64, ctx->args[0], ctx->args[1],
 			   ctx->args[2], ctx->args[3]);
+#endif
 }
 
 /*
@@ -662,9 +668,14 @@ static long p9_sys_pwrite(struct abi_ctx *ctx)
 	if (IS_ENABLED(CONFIG_X86_64) && abi_user32(ctx->regs))
 		return abi_native5(ctx, ABI_NR_I386 + 181, ctx->args[0],
 				   ctx->args[1], ctx->args[2], (u32)ctx->args[3],
-				   ctx->args[3] >> 32);
+				   (u64)p9_arg64(ctx, 3) >> 32);
+#ifndef CONFIG_64BIT
+	return abi_native5(ctx, __NR_pwrite64, ctx->args[0], ctx->args[1],
+			   ctx->args[2], ctx->args_hi[3], ctx->args[3]);
+#else
 	return abi_native4(ctx, __NR_pwrite64, ctx->args[0], ctx->args[1],
 			   ctx->args[2], ctx->args[3]);
+#endif
 }
 
 static long p9_sys_old_read(struct abi_ctx *ctx)
@@ -700,7 +711,7 @@ static long p9_sys_seek(struct abi_ctx *ctx)
 		return -EINVAL;
 	if (p9_isdir(ctx->args[1], &dir)) {
 		fput(dir);
-		if (ctx->args[2] || ctx->args[3] != 0)
+		if (p9_arg64(ctx, 2) || ctx->args[3] != 0)
 			return p9_error(ctx, "seek on a directory");
 	}
 	ctx->post = p9_seek_post;
@@ -711,7 +722,7 @@ static long p9_sys_seek(struct abi_ctx *ctx)
 
 		ctx->priv[0] = (unsigned long)g;
 		return abi_native5(ctx, ABI_NR_COMPAT + 140, ctx->args[1],
-				   ctx->args[2] >> 32, (u32)ctx->args[2],
+				   (u64)p9_arg64(ctx, 2) >> 32, (u32)ctx->args[2],
 				   (unsigned long)g, ctx->args[3]);
 	}
 	return abi_native3(ctx, __NR_lseek, ctx->args[1], ctx->args[2],

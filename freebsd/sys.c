@@ -602,8 +602,8 @@ static long freebsd_sys_sysarch(struct abi_ctx *ctx)
 		}
 		return -EINVAL;
 	}
-#if defined(ABI_ARCH_ARM64) || defined(ABI_ARCH_PPC)
-	/* (arm64 programs set TPIDR_EL0 themselves, powerpc ones r13) */
+#if defined(ABI_ARCH_ARM64) || defined(ABI_ARCH_PPC) || defined(ABI_ARCH_RISCV)
+	/* (arm64 programs set TPIDR_EL0 themselves, powerpc ones r13, riscv tp) */
 	return -EINVAL;
 #else
 	switch ((int)ctx->args[0]) {
