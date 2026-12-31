@@ -93,6 +93,30 @@ main(int argc, char **argv)
 		print("# llud %llud lld %lld lud %lud d %d\n", (uvlong)7, (vlong)-3, 9UL, 11);
 		ok("formats uvlong", strcmp(fb, "       5") == 0);
 	}
+	{
+		static int shared;
+		char *big;
+
+		/* past 0x100000, where the signal trampoline was */
+		big = malloc(8*1024*1024);
+		if(big != nil)
+			memset(big, 1, 8*1024*1024);
+		ok("a heap of 8 MB", big != nil);
+		got = 0;
+		alarm(100);
+		sleep(1000);
+		ok("a note after that", got == 1);
+		switch(rfork(RFPROC|RFMEM)){
+		case 0:
+			shared = 1;
+			exits(nil);
+		case -1:
+			break;
+		default:
+			free(wait());
+		}
+		ok("rfork(RFMEM)", shared == 1);
+	}
 	print("t386 fails: %d\n", fails);
 	exits(fails ? "fail" : nil);
 }

@@ -48,4 +48,5 @@ sleep 2
 mkdir -p /tmp/v/top/sub /tmp/v/new/sub /tmp/v/arch; echo new > /tmp/v/new/sub/b; echo arch > /tmp/v/arch/c
 @{rfork n; bind -b /tmp/v/new /tmp/v/top; bind -b /tmp/v/arch /tmp/v/top/sub
 	@{rfork n; echo union in a union: `{cat /tmp/v/top/sub/^(b c)}; test -e /tmp/v/top/sub/none || echo no such name}}
+echo pri 7 > /proc/$pid/ctl; p=`{cat /proc/$pid/status}; echo priority: $p(11)
 echo done

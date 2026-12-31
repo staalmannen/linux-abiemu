@@ -247,20 +247,44 @@ struct abi_ksigaction32 {
 };
 #endif
 
-static bool abi_is_entry(unsigned long h)
+/* the usual page of a 32-bit task */
+#ifdef ABI_TRAMP_ADDR32
+#define TRAMP_BASE32	ABI_TRAMP_ADDR32
+#else
+#define TRAMP_BASE32	ABI_TRAMP_ADDR
+#endif
+#define TRAMP_ENTRY32	(ABI_TRAMP_ENTRY32 - TRAMP_BASE32)	/* offsets */
+#define TRAMP_RETURN32	(ABI_TRAMP_RETURN32 - TRAMP_BASE32)
+
+/* where the trampoline of the current task is, of personality @p */
+unsigned long abi_tramp_of(const struct abi_personality *p,
+			   struct pt_regs *regs)
 {
-	return h == ABI_TRAMP_ENTRY || h == ABI_TRAMP_ENTRY32;
+	return p->tramp32 && abi_user32(regs) ? p->tramp32 :
+						abi_tramp_base(regs);
+}
+
+/* the trampoline a kernel handler @h is the entry of, or 0 */
+static unsigned long abi_entry_base(const struct abi_personality *p,
+				    unsigned long h)
+{
+	if (h == ABI_TRAMP_ENTRY)
+		return ABI_TRAMP_ADDR;
+	if (h == ABI_TRAMP_ENTRY32)
+		return TRAMP_BASE32;
+	if (p && p->tramp32 && h == p->tramp32 + TRAMP_ENTRY32)
+		return p->tramp32;
+	return 0;
 }
 
 static struct file *abi_tramp_file;
 
-int abi_tramp_map(void)
+int abi_tramp_map(unsigned long base)
 {
 	unsigned long addr;
 
-	unsigned long base = abi_tramp_base(current_pt_regs());
-
-	addr = vm_mmap(abi_tramp_file, base, PAGE_SIZE, PROT_READ | PROT_EXEC,
+	addr = vm_mmap(abi_tramp_file, base, PAGE_SIZE,
+		       PROT_READ | PROT_EXEC,
 		       MAP_PRIVATE | MAP_FIXED_NOREPLACE, 0);
 	if (addr == -EEXIST)
 		return 0;		/* already there */
@@ -273,10 +297,9 @@ int abi_tramp_map(void)
 	return 0;
 }
 
-#define TRAMP_SLOT_OF(regs, field, sig) \
-	((u64 __user *)(abi_tramp_base(regs) + PAGE_SIZE + \
+#define TRAMP_SLOT(base, field, sig) \
+	((u64 __user *)((base) + PAGE_SIZE + \
 			offsetof(struct abi_tramp_data, field[sig])))
-#define TRAMP_SLOT(field, sig)	TRAMP_SLOT_OF(current_pt_regs(), field, sig)
 
 /*
  * Change a signal action on behalf of a foreign program.  Must be the
@@ -288,6 +311,7 @@ long abi_sigaction(struct abi_ctx *ctx, int lsig,
 		   const struct abi_sigact *act, bool want_old)
 {
 	struct abi_ksigaction __user *gact = NULL, *goact = NULL;
+	unsigned long base = abi_tramp_of(ctx->pers, ctx->regs);
 	u64 ohandler = 0, oflags = 0;
 	int err;
 
@@ -297,8 +321,8 @@ long abi_sigaction(struct abi_ctx *ctx, int lsig,
 		return -EINVAL;
 
 	/* The old values may be garbage if the pages are not there yet. */
-	if (get_user(ohandler, TRAMP_SLOT(handler, lsig)) ||
-	    get_user(oflags, TRAMP_SLOT(flags, lsig)))
+	if (get_user(ohandler, TRAMP_SLOT(base, handler, lsig)) ||
+	    get_user(oflags, TRAMP_SLOT(base, flags, lsig)))
 		ohandler = oflags = 0;
 	ctx->priv[4] = ohandler;
 	ctx->priv[5] = oflags;
@@ -319,11 +343,11 @@ long abi_sigaction(struct abi_ctx *ctx, int lsig,
 		     ((lsig == SIGSEGV && ctx->pers->trap) ||
 		      (ctx->pers->catch_sigs & BIT_ULL(lsig - 1))))) {
 			/* (SIGSEGV of a personality with traps: see below) */
-			err = abi_tramp_map();
+			err = abi_tramp_map(base);
 			if (err)
 				return err;
-			if (put_user(act->handler, TRAMP_SLOT(handler, lsig)) ||
-			    put_user(act->flags, TRAMP_SLOT(flags, lsig)))
+			if (put_user(act->handler, TRAMP_SLOT(base, handler, lsig)) ||
+			    put_user(act->flags, TRAMP_SLOT(base, flags, lsig)))
 				return -EFAULT;
 			ka.handler = ABI_TRAMP_ENTRY;
 			ka.flags |= SA_SIGINFO;
@@ -331,10 +355,10 @@ long abi_sigaction(struct abi_ctx *ctx, int lsig,
 		if (abi_user32(ctx->regs)) {
 			struct abi_ksigaction32 k32 = {
 				.handler = ka.handler == ABI_TRAMP_ENTRY ?
-					   ABI_TRAMP_ENTRY32 : ka.handler,
+					   base + TRAMP_ENTRY32 : ka.handler,
 				.flags = ka.flags,
 #if !defined(ABI_ARCH_MIPS) && !defined(ABI_ARCH_PPC) && !defined(ABI_ARCH_RISCV)
-				.restorer = ABI_TRAMP_RETURN32,
+				.restorer = base + ABI_TRAMP_RETURN32,
 #endif
 				.mask = { ka.mask, ka.mask >> 32 },
 			};
@@ -384,7 +408,7 @@ int abi_sigaction_old(struct abi_ctx *ctx, struct abi_sigact *old)
 	old->handler = ka.handler;
 	old->flags = ka.flags & ~SA_RESTORER;
 	old->mask = ka.mask;
-	if (abi_is_entry(ka.handler)) {
+	if (abi_entry_base(ctx->pers, ka.handler)) {
 		old->handler = ctx->priv[4];
 		old->flags = ctx->priv[5];
 	}
@@ -404,6 +428,7 @@ int abi_sigaction_task(struct task_struct *t, int lsig, struct abi_sigact *out)
 	u64 v;
 
 	struct sighand_struct *sh;
+	unsigned long base;
 
 	if (lsig < 1 || lsig > _NSIG)
 		return -ESRCH;
@@ -427,13 +452,12 @@ int abi_sigaction_task(struct task_struct *t, int lsig, struct abi_sigact *out)
 	out->handler = (unsigned long)ka.sa.sa_handler;
 	out->flags = ka.sa.sa_flags & ~SA_RESTORER;
 	out->mask = ka.sa.sa_mask.sig[0];
-	if (abi_is_entry(out->handler)) {
-		if (access_process_vm(t, (unsigned long)
-				      TRAMP_SLOT_OF(task_pt_regs(t), handler, lsig),
+	base = abi_entry_base(NULL, out->handler);	/* (nobody has tramp32) */
+	if (base) {
+		if (access_process_vm(t, (unsigned long)TRAMP_SLOT(base, handler, lsig),
 				      &v, sizeof(v), FOLL_FORCE) == sizeof(v))
 			out->handler = v;
-		if (access_process_vm(t, (unsigned long)
-				      TRAMP_SLOT_OF(task_pt_regs(t), flags, lsig),
+		if (access_process_vm(t, (unsigned long)TRAMP_SLOT(base, flags, lsig),
 				      &v, sizeof(v), FOLL_FORCE) == sizeof(v))
 			out->flags = v;
 	}
@@ -472,18 +496,19 @@ EXPORT_SYMBOL_GPL(abi_sigreturn);
  */
 void abi_trap_setup(const struct abi_personality *p)
 {
+	unsigned long base = ABI_TRAMP_ADDR;	/* 64-bit only */
 	u64 sigs = p->catch_sigs;
 	struct k_sigaction *ka;
 	int lsig;
 
 	if (p->trap)
 		sigs |= BIT_ULL(SIGSEGV - 1);
-	if (!sigs || abi_tramp_map())
+	if (!sigs || abi_tramp_map(base))
 		return;
 	for (lsig = 1; lsig <= 64; lsig++) {
 		if (!(sigs & BIT_ULL(lsig - 1)) ||
-		    put_user(0, TRAMP_SLOT(handler, lsig)) ||
-		    put_user(0, TRAMP_SLOT(flags, lsig)))
+		    put_user(0, TRAMP_SLOT(base, handler, lsig)) ||
+		    put_user(0, TRAMP_SLOT(base, flags, lsig)))
 			continue;
 		spin_lock_irq(&current->sighand->siglock);
 		ka = &current->sighand->action[lsig - 1];
@@ -542,6 +567,7 @@ long abi_sig_trap(struct abi_ctx *ctx)
 
 	if (ctx->nr == ABI_TRAMP_ENTRY - ABI_TRAMP_ADDR && p->sig_deliver) {
 		/* entered like a Linux handler: (sig, info, uc), sp = frame */
+		unsigned long base = abi_tramp_of(p, regs);
 		bool is32 = abi_user32(regs);
 		int lsig = abi_regs_arg0(regs);
 		u64 handler;
@@ -553,7 +579,7 @@ long abi_sig_trap(struct abi_ctx *ctx)
 #endif
 		ret = -EFAULT;
 		if (lsig >= 1 && lsig <= _NSIG &&
-		    !get_user(handler, TRAMP_SLOT(handler, lsig))) {
+		    !get_user(handler, TRAMP_SLOT(base, handler, lsig))) {
 			if (lsig == SIGSEGV && p->trap && !is32 &&
 			    abi_trap(ctx, handler)) {
 				/* emulated, or back to the default action */

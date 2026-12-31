@@ -901,6 +901,7 @@ static void abi_back_up(struct abi_ctx *ctx, struct pt_regs *regs)
 
 void abi_sys_enter(void *data, struct pt_regs *regs, long id)
 {
+	unsigned long tramp;
 	unsigned int per = current->personality & PER_MASK;
 	const struct abi_personality *p;
 	const struct abi_sysent *ent;
@@ -955,10 +956,9 @@ void abi_sys_enter(void *data, struct pt_regs *regs, long id)
 	abi_save_regs(ctx, regs);
 
 	/* calls made by our signal trampoline, see signal.c */
-	if (unlikely(abi_regs_pc(regs) - abi_sc_insn_len(regs) -
-		     abi_tramp_base(regs) < ABI_TRAMP_END)) {
-		ctx->nr = abi_regs_pc(regs) - abi_sc_insn_len(regs) -
-			  abi_tramp_base(regs);
+	tramp = abi_regs_pc(regs) - abi_sc_insn_len(regs) - abi_tramp_of(p, regs);
+	if (unlikely(tramp < ABI_TRAMP_END)) {
+		ctx->nr = tramp;
 #ifdef ABI_ARCH_X86_64
 		ctx->nr &= 15;		/* 32-bit: +16 */
 #else
@@ -1222,7 +1222,7 @@ void abi_sys_exit(void *data, struct pt_regs *regs, long ret)
 			p = abi_task_bind(t, per);
 #ifdef ABI_ARCH_SPARC
 			/* its system calls go through the page, see sparc.c */
-			if (p && abi_tramp_map())
+			if (p && abi_tramp_map(abi_tramp_of(p, regs)))
 				pr_warn_ratelimited("no trampoline page\n");
 #endif
 #ifdef ABI_ARCH_PPC

@@ -866,6 +866,27 @@ bool p9_mlock_prologue(struct abi_ctx *ctx)
 	return true;
 }
 
+/* pri n: as in status, 10 is normal, more is better, and two of nice each */
+static int p9_ctl_pri(struct pid *pid, const char *arg)
+{
+	struct task_struct *t;
+	int pri, err = -EPERM;
+
+	if (kstrtoint(skip_spaces(arg), 10, &pri))
+		return -EINVAL;
+	pri = clamp(pri, 0, 19);
+	t = get_pid_task(pid, PIDTYPE_TGID);
+	if (!t)
+		return -ESRCH;
+	if ((uid_eq(task_uid(t), current_uid()) && pri <= 10) ||
+	    capable(CAP_SYS_NICE)) {
+		set_user_nice(t, clamp((10 - pri) * 2, MIN_NICE, MAX_NICE));
+		err = 0;
+	}
+	put_task_struct(t);
+	return err;
+}
+
 static ssize_t proc_file_write(struct file *file, const char __user *ubuf,
 			       size_t n, loff_t *ppos)
 {
@@ -929,8 +950,10 @@ static ssize_t proc_file_write(struct file *file, const char __user *ubuf,
 			return p9_ctl_private(pid) ?: n;
 		else if (!strcmp(msg, "noswap"))
 			return p9_ctl_noswap(pid) ?: n;
+		else if (!strncmp(msg, "pri ", 4))
+			return p9_ctl_pri(pid, msg + 4) ?: n;
 		else
-			return n;	/* hang, pri, wired, ...: ignored */
+			return n;	/* hang, wired, ...: ignored */
 		err = kill_pid(pid, sig, 1);
 		break;
 	default:

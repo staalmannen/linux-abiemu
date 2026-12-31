@@ -32,7 +32,9 @@
 
 #include "plan9.h"
 
-#define P9_MEMRESERVE	(4UL << 30)	/* heap room of a shared region */
+/* heap room of a shared region; a 386 program's ends below its stack */
+#define P9_MEMRESERVE	(4UL << 30)
+#define P9_MEMRESERVE386 (2UL << 30)
 
 struct p9_mem {
 	struct list_head	list;
@@ -95,6 +97,8 @@ int p9_mem_share(void)
 	struct mm_struct *mm = current->mm;
 	unsigned long base = mm->start_data & PAGE_MASK;
 	unsigned long end = PAGE_ALIGN(mm->brk), off, addr;
+	unsigned long size = abi_user32(current_pt_regs()) ?
+			     P9_MEMRESERVE386 : P9_MEMRESERVE;
 	struct p9_mem *m;
 	struct file *shm;
 	void *buf;
@@ -109,7 +113,7 @@ int p9_mem_share(void)
 	if (!base || end <= base)
 		return -EINVAL;
 
-	shm = shmem_file_setup("plan9-rfmem", P9_MEMRESERVE, VM_NORESERVE);
+	shm = shmem_file_setup("plan9-rfmem", size, VM_NORESERVE);
 	if (IS_ERR(shm))
 		return PTR_ERR(shm);
 	buf = kmalloc(PAGE_SIZE, GFP_KERNEL);
@@ -130,7 +134,7 @@ int p9_mem_share(void)
 			goto fail;
 		}
 	}
-	addr = vm_mmap(shm, base, P9_MEMRESERVE, PROT_READ | PROT_WRITE,
+	addr = vm_mmap(shm, base, size, PROT_READ | PROT_WRITE,
 		       MAP_SHARED | MAP_FIXED, 0);
 	if (IS_ERR_VALUE(addr)) {
 		err = addr;
@@ -139,7 +143,7 @@ int p9_mem_share(void)
 	kfree(buf);
 	m->shm = shm;			/* our reference */
 	m->base = base;
-	m->size = P9_MEMRESERVE;
+	m->size = size;
 	m->brk = mm->brk;
 	mutex_lock(&p9_mem_lock);
 	p9_mem_gc();
