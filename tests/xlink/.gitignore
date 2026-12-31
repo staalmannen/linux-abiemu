@@ -25,3 +25,5 @@ riscv64/
 time-freebsd
 time-netbsd
 i386/
+sysvipc-freebsd
+sysvipc-netbsd
