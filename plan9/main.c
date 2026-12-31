@@ -29,6 +29,9 @@
 #ifdef CONFIG_X86_64
 #include <asm/segment.h>
 #endif
+#ifdef CONFIG_RISCV
+#include <asm/switch_to.h>
+#endif
 #ifdef CONFIG_MIPS
 #include <asm/fpu.h>
 #include <asm/dsemul.h>
@@ -313,6 +316,9 @@ static int p9_decode(struct abi_ctx *ctx)
 			types = p9_argtypes[ctx->nr];
 		return p9_decode386(ctx, types);
 	}
+#elif defined(ABI_ARCH_RISCV)
+	/* riscv64: "MOVW $n, R8; ECALL", the arguments at 0(FP), sp + 8 */
+	ctx->nr = (u32)ctx->sv_x[8];
 #else
 	if (abi_user32(ctx->regs)) {	/* arm: SWI 0, the same as 386 */
 		ctx->nr = (u32)ctx->sv_x[0];
@@ -601,6 +607,41 @@ static void p9_set_model(bool is386)
 #endif
 }
 
+#ifdef ABI_ARCH_RISCV
+/*
+ * What start_thread() (not exported) does: 64-bit user mode with the FP
+ * registers on, and all of them, and fcsr, zero.
+ */
+static void p9_start_riscv(struct pt_regs *regs, unsigned long pc,
+			   unsigned long sp)
+{
+	regs->status = SR_PIE | SR_UXL_64;
+	regs->epc = pc;
+	regs->sp = sp;
+#ifdef CONFIG_FPU
+	if (has_fpu()) {
+		preempt_disable();
+		csr_set(CSR_SSTATUS, SR_FS);
+#define Z4(a, b, c, d) \
+		asm volatile(".option push\n.option arch, +d\n" \
+			     "fmv.d.x f" #a ", zero\nfmv.d.x f" #b ", zero\n" \
+			     "fmv.d.x f" #c ", zero\nfmv.d.x f" #d ", zero\n" \
+			     ".option pop")
+		Z4(0, 1, 2, 3); Z4(4, 5, 6, 7); Z4(8, 9, 10, 11);
+		Z4(12, 13, 14, 15); Z4(16, 17, 18, 19); Z4(20, 21, 22, 23);
+		Z4(24, 25, 26, 27); Z4(28, 29, 30, 31);
+#undef Z4
+		asm volatile(".option push\n.option arch, +d\nfscsr zero\n"
+			     ".option pop");
+		csr_clear(CSR_SSTATUS, SR_FS);
+		/* dirty: the state saved for this task is not this one */
+		regs->status |= SR_FS_DIRTY;
+		preempt_enable();
+	}
+#endif
+}
+#endif
+
 static int p9_load_binary(struct linux_binprm *bprm)
 {
 	const u8 *h = bprm->buf;
@@ -760,6 +801,8 @@ static int p9_load_binary(struct linux_binprm *bprm)
 		r->cp0_epc = entry;
 		r->regs[29] = sp;
 	}
+#elif defined(ABI_ARCH_RISCV)
+	p9_start_riscv(current_pt_regs(), entry, sp);
 #else
 	start_thread(current_pt_regs(), entry, sp);
 #endif
@@ -807,6 +850,15 @@ static void p9_exec_setup(struct pt_regs *regs)
 		regs->gpr[1] = sp;
 		regs->gpr[3] = p9_tos(regs);
 		regs->ctr = regs->link = regs->xer = regs->ccr = 0;
+	}
+#elif defined(ABI_ARCH_RISCV)
+	{
+		unsigned long pc = regs->epc, sp = regs->sp;
+
+		memset(ABI_RV_X(regs), 0, 32 * sizeof(long));
+		regs->epc = pc;
+		regs->sp = sp;
+		regs->s0 = p9_tos(regs);	/* _main takes the Tos in R8 */
 	}
 #elif defined(ABI_ARCH_M68K)
 	/* _main takes the Tos in R0 (and sets A6 itself) */

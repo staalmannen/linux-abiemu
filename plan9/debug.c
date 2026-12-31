@@ -41,6 +41,8 @@
 #include <asm/processor-flags.h>
 #elif defined(CONFIG_ARM64)
 #include <asm/esr.h>
+#elif defined(CONFIG_RISCV)
+#include <asm/csr.h>
 #endif
 
 #include "plan9.h"
@@ -297,6 +299,10 @@ int p9_dbg_may_access(struct task_struct *t)
 /* power: the interrupt vector, a program check (trap) or a system call */
 #define TYPE_BPT	0x700
 #define TYPE_SYSCALL	0xc00
+#elif defined(ABI_ARCH_RISCV)
+/* riscv: scause */
+#define TYPE_BPT	EXC_BREAKPOINT
+#define TYPE_SYSCALL	EXC_SYSCALL
 #elif defined(ABI_ARCH_M68K)
 /* 68020: the vector offset, of trap #1 (the breakpoint) or trap #0 */
 #define TYPE_BPT	(33 * 4)
@@ -364,6 +370,19 @@ static void ureg_to_regs(struct p9_ureg *u, struct pt_regs *r)
 	r->ctr = u->ctr;
 	r->xer = u->xer;
 	r->ccr = u->cr;
+}
+#define UREG_TYPE(u)	((u).cause)
+#elif defined(ABI_ARCH_RISCV)
+static void regs_to_ureg(struct pt_regs *r, struct p9_ureg *u)
+{
+	memset(u, 0, sizeof(*u));
+	memcpy(u->r, ABI_RV_X(r), sizeof(u->r));
+	u->status = r->status;
+}
+
+static void ureg_to_regs(struct p9_ureg *u, struct pt_regs *r)
+{
+	memcpy(ABI_RV_X(r), u->r, sizeof(u->r));
 }
 #define UREG_TYPE(u)	((u).cause)
 #elif defined(ABI_ARCH_M68K)
@@ -592,8 +611,9 @@ static void fp_out(char *buf)
 #define LFPSAVE	FPSAVE
 static void fp_in(char *buf) { }
 static void fp_out(char *buf) { }
-#elif defined(ABI_ARCH_PPC)
-/* power's FPsave and Linux's NT_PRFPREG: f0-f31, then the FPSCR */
+#elif defined(ABI_ARCH_PPC) || defined(ABI_ARCH_RISCV)
+/* power's and riscv's FPsave and Linux's NT_PRFPREG: f0-f31, then the
+ * FPSCR or fcsr */
 #define FPSAVE	(33 * 8)
 #define LFPSAVE	FPSAVE
 static void fp_in(char *buf) { }

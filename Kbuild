@@ -11,8 +11,8 @@ obj-m += bsd/
 # powerpc release, and OpenBSD's powerpc64 is little-endian)
 obj-m += netbsd/
 obj-m += openbsd/
-# (not on sparc64 yet, nor on riscv64, for which 9front has no compiler)
-ifeq ($(CONFIG_SPARC64)$(CONFIG_RISCV),)
+# (not on sparc64 yet; on riscv64 the programs are APExp's)
+ifeq ($(CONFIG_SPARC64),)
 obj-m += plan9/
 obj-m += p9net/
 obj-m += p9draw/
