@@ -14,6 +14,8 @@
 #include <asm/esr.h>
 #elif defined(CONFIG_PPC64)
 #include <asm/reg.h>
+#elif defined(CONFIG_RISCV)
+#include <asm/csr.h>
 #elif defined(CONFIG_M68K)
 #include <linux/signal.h>	/* (for asm/ucontext.h) */
 #include <asm/ucontext.h>
@@ -37,6 +39,8 @@
 #define P9_SC_REGS	offsetof(struct sigcontext, __reserved)
 #elif defined(ABI_ARCH_PPC)
 #define P9_SC_REGS	offsetof(struct sigcontext, fp_regs)
+#elif defined(ABI_ARCH_RISCV)
+#define P9_SC_REGS	sizeof(struct user_regs_struct)
 #else
 #define P9_SC_REGS	sizeof(struct sigcontext)
 #endif
@@ -188,6 +192,22 @@ static const char *p9_trap_name(int lsig, char *buf, unsigned long addr,
 		return buf;
 	case SIGILL:
 		what = "reserved instruction";
+		break;
+	}
+#elif defined(ABI_ARCH_RISCV)
+	switch (lsig) {
+	case SIGSEGV:
+	case SIGBUS:
+		snprintf(buf, P9_ERRMAX, "sys: trap: fault %s addr=%#lx pc=%#lx",
+			 current->thread.bad_cause == EXC_STORE_PAGE_FAULT ||
+			 current->thread.bad_cause == EXC_STORE_ACCESS ?
+			 "write" : "read", addr, pc);
+		return buf;
+	case SIGFPE:
+		snprintf(buf, P9_ERRMAX, "sys: fp: trap pc=%#lx", pc);
+		return buf;
+	case SIGILL:
+		what = "illegal instruction";
 		break;
 	}
 #elif defined(ABI_ARCH_PPC) || defined(ABI_ARCH_M68K)
@@ -940,6 +960,13 @@ static int p9_sig_deliver64(struct abi_ctx *ctx, int lsig,
 			 note + 22);
 		strscpy(note, buf, sizeof(note));
 	}
+#elif defined(ABI_ARCH_RISCV)
+	memcpy(u.r, &sc->sc_regs, sizeof(u.r));	/* pc, x1-x31 */
+	u.status = regs->status;
+	u.cause = current->thread.bad_cause;
+	u.tval = (unsigned long)lf->info.si_addr;
+	strscpy(note, p9_note_name(lsig, buf, (unsigned long)lf->info.si_addr,
+				   sc->sc_regs.pc), sizeof(note));
 #else
 	u.ax = sc->ax; u.bx = sc->bx; u.cx = sc->cx; u.dx = sc->dx;
 	u.si = sc->si; u.di = sc->di; u.bp = sc->bp; u.r8 = sc->r8;
@@ -982,6 +1009,10 @@ static int p9_sig_deliver64(struct abi_ctx *ctx, int lsig,
 	regs->nip = handler;
 	regs->gpr[3] = nureg;		/* first argument in R3 */
 	regs->link = 0;
+#elif defined(ABI_ARCH_RISCV)
+	regs->epc = handler;
+	regs->s0 = nureg;		/* first argument in R8 */
+	regs->ra = 0;
 #else
 	regs->ip = handler;
 	regs->bp = nureg;		/* first argument in RARG */
@@ -1098,6 +1129,10 @@ static long p9_noted64(struct abi_ctx *ctx, struct p9_task *t,
 		unsigned long handler, oldmask, regs;
 		elf_gregset_t gp_regs;
 	} sc;
+#elif defined(ABI_ARCH_RISCV)
+	struct {			/* struct sigcontext's sc_regs */
+		u64 r[32];
+	} sc;
 #else
 	struct sigcontext sc;
 #endif
@@ -1149,6 +1184,12 @@ static long p9_noted64(struct abi_ctx *ctx, struct p9_task *t,
 	if (arg == P9_NSAVE) {
 		sc.gp_regs[1] = nureg - 4 * 8 - P9_ERRMAX;
 		sc.gp_regs[3] = nureg;	/* first argument in R3 */
+#elif defined(ABI_ARCH_RISCV)
+	/* pc and x1-x31 are all of it: the FP registers stay */
+	memcpy(sc.r, u.r, sizeof(sc.r));
+	if (arg == P9_NSAVE) {
+		sc.r[2] = nureg - 4 * 8 - P9_ERRMAX;
+		sc.r[8] = nureg;	/* first argument in R8 */
 #else
 	if (copy_from_user(&sc, &luc->uc_mcontext, P9_SC_COPY))
 		return -EFAULT;
@@ -1166,6 +1207,8 @@ static long p9_noted64(struct abi_ctx *ctx, struct p9_task *t,
 #ifdef ABI_ARCH_PPC
 		if (copy_to_user((void __user *)sc.gp_regs[1], args,
 				 sizeof(args)))
+#elif defined(ABI_ARCH_RISCV)
+		if (copy_to_user((void __user *)sc.r[2], args, sizeof(args)))
 #else
 		if (copy_to_user((void __user *)sc.sp, args, sizeof(args)))
 #endif
