@@ -158,7 +158,7 @@ asmlinkage void abi_m68k_leave(struct pt_regs *regs)
 
 	/* children need the trampoline page for their first instruction */
 	if (exec_done && abi_per_foreign(current->personality & PER_MASK) &&
-	    abi_tramp_map())
+	    abi_tramp_map(abi_tramp_base(regs)))
 		pr_warn_ratelimited("no trampoline page\n");
 	module_put(THIS_MODULE);
 }

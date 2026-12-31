@@ -358,7 +358,7 @@ long abi_sigaction(struct abi_ctx *ctx, int lsig,
 					   base + TRAMP_ENTRY32 : ka.handler,
 				.flags = ka.flags,
 #if !defined(ABI_ARCH_MIPS) && !defined(ABI_ARCH_PPC) && !defined(ABI_ARCH_RISCV)
-				.restorer = base + ABI_TRAMP_RETURN32,
+				.restorer = base + TRAMP_RETURN32,
 #endif
 				.mask = { ka.mask, ka.mask >> 32 },
 			};
