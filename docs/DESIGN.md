@@ -1386,6 +1386,14 @@ token and exit registry of `abi_bsd`. When spinning fails, libc's locks
 fall back on `lwp_mutex_timedlock`/`lwp_mutex_wakeup` and
 `lwp_cond_wait`; these work on the lock word and wait on a sequence
 number per address, like the FreeBSD kernel condition variables.
+Process-shared semaphores are kept by the kernel altogether
+(`lwp_sema_post`, `_trywait`, `_timedwait` change the count with
+compare-and-swap and wait the same way). A process-shared rwlock is
+taken in user space while its waiters bit is clear; once a contender
+has set it, libc calls `lwp_rwlock_sys` holding the lock's mutex, which
+the call releases. The last unlock clears the bit and wakes every
+sleeper, and each returns `EAGAIN`, which libc answers by setting the
+bit again and calling back, as after a spurious wakeup on illumos.
 
 Sockets have their own calls (`so_socket`, `bind`, ... with a version
 argument) and nearly Linux structures: no `sa_len`, `AF_INET6` is 26 and

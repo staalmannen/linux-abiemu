@@ -29,3 +29,5 @@ sysvipc-freebsd
 sysvipc-netbsd
 nosigpipe-freebsd
 nosigpipe-netbsd
+pshared-illumos
+pshared32-omnios

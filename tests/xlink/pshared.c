@@ -5,12 +5,19 @@
  *
  * FreeBSD (libthr): mutex, condition variable, barrier, rwlock and
  * semaphore.  NetBSD (libpthread) only has process-shared semaphores
- * (it does not even export pthread_mutexattr_setpshared).
+ * (it does not even export pthread_mutexattr_setpshared).  illumos
+ * (libc): all five, the objects in the page itself; its semaphores and
+ * contended rwlocks are kept by the kernel (lwp_sema_*, lwp_rwlock_sys).
  */
 typedef unsigned long size_t;
 typedef void *pthread_attr_ptr;
 #if defined(OS_NETBSD)
 typedef long sem_t;
+#elif defined(OS_ILLUMOS)
+typedef struct { unsigned long long w[16]; } pthread_mutex_t,
+	pthread_cond_t, pthread_barrier_t, pthread_rwlock_t, sem_t;
+typedef void *pthread_mutexattr_t, *pthread_condattr_t,
+	     *pthread_barrierattr_t, *pthread_rwlockattr_t;
 #else
 typedef void *pthread_mutex_t, *pthread_mutexattr_t, *pthread_cond_t,
 	     *pthread_condattr_t, *pthread_barrier_t, *pthread_barrierattr_t,
@@ -21,7 +28,11 @@ typedef struct { unsigned b[4]; } sem_t;
 #define PTHREAD_PROCESS_SHARED	1
 #define PROT_RW			3
 #define MAP_SHARED		1
+#if defined(OS_ILLUMOS)
+#define MAP_ANON		0x100
+#else
 #define MAP_ANON		0x1000
+#endif
 #define NLOOP			20000
 
 int printf(const char *, ...);
@@ -67,7 +78,7 @@ struct shared {
 	pthread_barrier_t	b;
 	pthread_rwlock_t	rw;
 #endif
-	volatile int		counter, waiting, flag, rwsum;
+	volatile int		counter, waiting, flag, rwsum, rdseen;
 };
 
 static int nfail, ntest;
@@ -96,6 +107,11 @@ static void child(struct shared *s)
 	while (!s->flag)
 		pthread_cond_wait(&s->c, &s->m);
 	pthread_mutex_unlock(&s->m);
+	pthread_rwlock_rdlock(&s->rw);	/* waits for the parent's write lock */
+	pthread_mutex_lock(&s->m);
+	s->rdseen++;
+	pthread_mutex_unlock(&s->m);
+	pthread_rwlock_unlock(&s->rw);
 	pthread_rwlock_wrlock(&s->rw);
 	s->rwsum++;
 	pthread_rwlock_unlock(&s->rw);
@@ -135,6 +151,9 @@ int main(void)
 #endif
 	check(sem_init(&s->go, 1, 0) == 0 && sem_init(&s->done, 1, 0) == 0,
 	      "shared semaphores");
+#if !defined(OS_NETBSD)
+	check(pthread_rwlock_wrlock(&s->rw) == 0, "rwlock write-locked");
+#endif
 
 	for (i = 0; i < 2; i++) {
 		pid[i] = fork();
@@ -162,6 +181,9 @@ int main(void)
 	s->flag = 1;
 	pthread_cond_broadcast(&s->c);
 	pthread_mutex_unlock(&s->m);
+	usleep(200000);			/* children wait in rwlock_rdlock */
+	check(s->rdseen == 0, "readers kept out by the write lock");
+	pthread_rwlock_unlock(&s->rw);
 #endif
 	usleep(100000);			/* children are in sem_wait now */
 	sem_post(&s->go);
@@ -176,7 +198,7 @@ int main(void)
 		      "child exited cleanly");
 #if !defined(OS_NETBSD)
 	check(s->counter == 3 * NLOOP, "no lost updates under the shared mutex");
-	check(s->rwsum == 2, "shared rwlock");
+	check(s->rdseen == 2 && s->rwsum == 2, "shared rwlock");
 	printf("counter %d (expect %d)\n", s->counter, 3 * NLOOP);
 #endif
 	printf("RESULT pshared: %s (%d/%d)\n", nfail ? "FAIL" : "PASS",

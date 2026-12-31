@@ -325,7 +325,8 @@ Each suite boots the kernel in QEMU with a busybox initramfs:
 * `threads`: a pthreads program linked against FreeBSD's libthr,
   NetBSD's libpthread and illumos' libc, a sockets test linked
   against illumos' libsocket, and a kqueue test linked against FreeBSD's
-  libc, a process-shared objects test for FreeBSD and NetBSD, a
+  libc, a process-shared objects test for FreeBSD, NetBSD and illumos
+  (64- and 32-bit), a
   robust mutex test for FreeBSD, and doors and `/proc` tests linked
   against illumos' libc and libproc (`tests/xlink`).
 * `omnios`: OmniOS's `ps`, process tools (`pfiles` through the agent
@@ -466,7 +467,9 @@ Working (tested):
 * BSD process-shared thread objects: FreeBSD's shared mutexes, condition
   variables, barriers, rwlocks and semaphores (`UMTX_OP_SHM`), NetBSD's
   shared semaphores (the only kind its libpthread has; OpenBSD's has
-  none).
+  none), and illumos' process-shared mutexes, condition variables,
+  barriers, rwlocks and semaphores (`lwp_sema_*`, `lwp_rwlock_sys`), in
+  64- and 32-bit programs.
 * FreeBSD robust mutexes: when the owner exits, is killed, or is a
   thread that ends, the next locker (also one already waiting) gets
   `EOWNERDEAD`; `pthread_mutex_consistent` repairs it, otherwise it
@@ -784,9 +787,8 @@ Not done yet (roughly in order of importance):
   `PCUNKILL`, watchpoints on larger areas than the debug registers cover
   or on the kernel's accesses outside system calls; `usage`, `xmap`; door
   unreferenced notifications (`DOOR_UNREF`),
-  setting privileges (accepted, no effect), event ports, `lwp_sema_*` and `lwp_rwlock`
-  (process-shared semaphores and rwlocks), `lwp_suspend` of a running
-  LWP.
+  setting privileges (accepted, no effect), event ports, `lwp_suspend`
+  of a running LWP.
 * BSD kqueue: `EVFILT_AIO`, `EVFILT_FS`, `EVFILT_EMPTY`, OpenBSD's
   `EVFILT_DEVICE`/`EXCEPT`, `NOTE_TRACK`; files and vnodes are checked
   every 100 ms rather than notified; a kqueue is shared with a forked child

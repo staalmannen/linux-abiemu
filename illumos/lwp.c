@@ -595,6 +595,219 @@ long il_lwp_cond_broadcast(struct abi_ctx *ctx)
 	return 0;
 }
 
+/*
+ * lwp_sema_t: libc's semaphores that are process-shared (USYNC_PROCESS)
+ * are kept by the kernel: the count at 0, the type at 4, the waiters
+ * byte at 15 (flags[7]).  Sleepers wait as for the condition variables
+ * above, on a sequence number per address, which is shared between
+ * processes when the semaphore is in shared memory.
+ */
+#define S_COUNT		0
+#define S_WAITERS	15
+#define IL_SEM_VALUE_MAX 0x7fffffffu
+
+static long il_sema_try(unsigned long sp)
+{
+	u32 __user *cp = (u32 __user *)(sp + S_COUNT);
+	u32 v, cur;
+	int err;
+
+	if (get_user(v, cp))
+		return -EFAULT;
+	for (;;) {
+		if (!v)
+			return -EBUSY;
+		err = abi_cmpxchg_user(cp, v, v - 1, &cur);
+		if (err)
+			return err;
+		if (cur == v)
+			return 0;
+		v = cur;
+	}
+}
+
+/* lwp_sema_trywait(sp) */
+long il_lwp_sema_trywait(struct abi_ctx *ctx)
+{
+	return il_sema_try(ctx->args[0]);
+}
+
+/* lwp_sema_post(sp) */
+long il_lwp_sema_post(struct abi_ctx *ctx)
+{
+	unsigned long sp = ctx->args[0];
+	u32 __user *cp = (u32 __user *)(sp + S_COUNT);
+	u32 v, cur;
+	u8 w;
+	int err;
+
+	if (get_user(v, cp))
+		return -EFAULT;
+	for (;;) {
+		if (v >= IL_SEM_VALUE_MAX)
+			return -EOVERFLOW;
+		err = abi_cmpxchg_user(cp, v, v + 1, &cur);
+		if (err)
+			return err;
+		if (cur == v)
+			break;
+		v = cur;
+	}
+	if (!get_user(w, (u8 __user *)(sp + S_WAITERS)) && w)
+		abi_kcv_wake(sp, true);
+	return 0;
+}
+
+/* lwp_sema_timedwait(sp, timespec *rel, check_park) */
+long il_lwp_sema_timedwait(struct abi_ctx *ctx)
+{
+	unsigned long sp = ctx->args[0];
+	struct timespec64 ts, end, now;
+	long ret;
+	u32 seq;
+
+	if (ctx->args[1]) {
+		ret = il_rel_ts(ctx->args[1], &ts);
+		if (ret)
+			return ret;
+		ktime_get_ts64(&now);
+		end = timespec64_add(now, ts);
+	}
+	for (;;) {
+		seq = abi_kcv_seq(sp);
+		if (put_user((u8)1, (u8 __user *)(sp + S_WAITERS)))
+			return -EFAULT;
+		ret = il_sema_try(sp);
+		if (ret != -EBUSY)
+			return ret;
+		if (ctx->args[1]) {
+			ktime_get_ts64(&now);
+			ts = timespec64_sub(end, now);
+			if (ts.tv_sec < 0)
+				return -ETIME;
+		}
+		ret = abi_kcv_wait(sp, seq, ctx->args[1] ? &ts : NULL, false,
+				   CLOCK_MONOTONIC);
+		if (ret == -ETIMEDOUT)
+			return -ETIME;
+		if (ret)
+			return ret;
+	}
+}
+
+/*
+ * lwp_rwlock_t of process-shared rwlocks: the state word at 0 (readers
+ * in the low 30 bits, then URW_WRITE_LOCKED and URW_HAS_WAITERS), the
+ * type at 4 and a process-shared mutex at 8, which libc holds when it
+ * calls in and which these release.  libc takes and drops the lock
+ * itself while URW_HAS_WAITERS is clear; once it is set, every lock
+ * and unlock comes here.  The last unlock clears it and wakes all the
+ * sleepers, who return EAGAIN; libc then sets it again and calls back
+ * (as illumos does after a spurious wakeup).
+ */
+#define URW_HAS_WAITERS		0x80000000u
+#define URW_WRITE_LOCKED	0x40000000u
+#define URW_READERS_MASK	0x3fffffffu
+#define RW_MUTEX		8
+
+static long il_rwlock_lock(unsigned long rw, unsigned long uts, bool wr,
+			   bool try)
+{
+	u32 __user *sp = (u32 __user *)rw;
+	struct timespec64 ts;
+	bool got;
+	u32 v, nv, cur, seq;
+	long ret;
+
+	if (uts && !try) {
+		ret = il_rel_ts(uts, &ts);
+		if (ret)
+			goto out;
+	}
+	seq = abi_kcv_seq(rw);
+	if (get_user(v, sp)) {
+		ret = -EFAULT;
+		goto out;
+	}
+	for (;;) {
+		got = !(v & URW_WRITE_LOCKED) &&
+		      (!wr || !(v & URW_READERS_MASK));
+		nv = got ? (wr ? v | URW_WRITE_LOCKED : v + 1) :
+			   v | URW_HAS_WAITERS;
+		ret = abi_cmpxchg_user(sp, v, nv, &cur);
+		if (ret)
+			goto out;
+		if (cur == v)
+			break;
+		v = cur;
+	}
+	if (got || try) {
+		ret = got ? 0 : -EBUSY;
+		goto out;
+	}
+	ret = il_mutex_release(rw + RW_MUTEX);
+	if (ret)
+		return ret;
+	ret = abi_kcv_wait(rw, seq, uts ? &ts : NULL, false, CLOCK_MONOTONIC);
+	if (ret == -ETIMEDOUT)
+		return -ETIME;
+	return ret ?: -EAGAIN;
+out:
+	il_mutex_release(rw + RW_MUTEX);
+	return ret;
+}
+
+/* called with the mutex held; libc releases it */
+static long il_rwlock_unlock(unsigned long rw)
+{
+	u32 __user *sp = (u32 __user *)rw;
+	u32 v, nv, cur;
+	int err;
+
+	if (get_user(v, sp))
+		return -EFAULT;
+	for (;;) {
+		if (v & URW_WRITE_LOCKED)
+			nv = 0;
+		else if (v & URW_READERS_MASK)
+			nv = (v & URW_READERS_MASK) == 1 ? 0 : v - 1;
+		else
+			return 0;
+		err = abi_cmpxchg_user(sp, v, nv, &cur);
+		if (err)
+			return err;
+		if (cur == v)
+			break;
+		v = cur;
+	}
+	if (!nv && (v & URW_HAS_WAITERS))
+		abi_kcv_wake(rw, true);
+	return 0;
+}
+
+/* lwp_rwlock_sys(subcode, rwlp, timespec *rel) */
+long il_lwp_rwlock_sys(struct abi_ctx *ctx)
+{
+	unsigned long rw = ctx->args[1];
+	u16 type;
+
+	if (get_user(type, (u16 __user *)(rw + 4)))
+		return -EFAULT;
+	if (type != USYNC_PROCESS)
+		return -EINVAL;
+	switch (ctx->args[0]) {
+	case 0:
+	case 1:
+	case 2:
+	case 3:
+		return il_rwlock_lock(rw, ctx->args[2], ctx->args[0] & 1,
+				      ctx->args[0] >= 2);
+	case 4:
+		return il_rwlock_unlock(rw);
+	}
+	return -EINVAL;
+}
+
 /* schedctl(): no shared scheduler page; libc copes without one */
 long il_schedctl(struct abi_ctx *ctx)
 {
