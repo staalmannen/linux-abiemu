@@ -729,7 +729,7 @@ static long freebsd_sys_ppoll(struct abi_ctx *ctx)
 		if (copy_from_user(set, (void __user *)ctx->args[3], sizeof(set)))
 			return -EFAULT;
 		gset = abi_gap_sigset(ctx);
-		if (put_user(abi_bsd_sigset_to_linux(set), gset))
+		if (abi_put_lsigset(ctx, abi_bsd_sigset_to_linux(set), gset))
 			return -EFAULT;
 	}
 	return abi_bsd_ppoll(ctx, gset);
@@ -738,41 +738,107 @@ static long freebsd_sys_ppoll(struct abi_ctx *ctx)
 /* pselect(nd, in, ou, ex, const struct timespec *ts, const sigset_t *sm) */
 static long freebsd_sys_pselect(struct abi_ctx *ctx)
 {
-	struct { u64 set; u64 size; } __user *garg = NULL, arg;
-	u64 __user *gset;
+	u64 lmask;
 	u32 set[4];
 
-	if (ctx->args[5]) {
-		if (copy_from_user(set, (void __user *)ctx->args[5], sizeof(set)))
-			return -EFAULT;
-		gset = abi_gap_sigset(ctx);
-		garg = abi_gap(ctx, sizeof(arg));
-		arg.set = (unsigned long)gset;
-		arg.size = ABI_SIGSET_SIZE;
-		if (put_user(abi_bsd_sigset_to_linux(set), gset) ||
-		    copy_to_user(garg, &arg, sizeof(arg)))
-			return -EFAULT;
-	}
-	if (abi_user32(ctx->regs)) {
-		/* pselect6_time64: a 64-bit timespec, { u32 set, size } */
-		void __user *g = abi_bsd_ts_in(ctx, ctx->args[4]);
-		u32 __user *g32 = NULL;
+	if (!ctx->args[5])
+		return abi_bsd_pselect(ctx, NULL);
+	if (copy_from_user(set, (void __user *)ctx->args[5], sizeof(set)))
+		return -EFAULT;
+	lmask = abi_bsd_sigset_to_linux(set);
+	return abi_bsd_pselect(ctx, &lmask);
+}
 
-		if (IS_ERR(g))
-			return PTR_ERR(g);
-		if (garg) {
-			g32 = abi_gap(ctx, 2 * sizeof(u32));
-			if (put_user((u32)arg.set, g32) ||
-			    put_user(8U, g32 + 1))
-				return -EFAULT;
-		}
-		return abi_native(ctx, ABI_NR_I386 + 413, ctx->args[0],
-				  ctx->args[1], ctx->args[2], ctx->args[3],
-				  (unsigned long)g, (unsigned long)g32);
+static long freebsd_sys_clock_settime(struct abi_ctx *ctx)
+{
+	int id = freebsd_clockid(ctx->args[0]);
+
+	if (id < 0)
+		return -EINVAL;
+	return abi_bsd_clock_settime(ctx, id, ctx->args[1]);
+}
+
+/*
+ * siginfo: { signo, errno, code, pid, uid, status, addr, value, ... },
+ * 64 bytes in a 32-bit program and 80 in a 64-bit one
+ */
+static const int freebsd_si_codes[] = {
+	0x10001, 0x10002, 0x10003, 0x10005, 0x10004, 0x10007, 0x10006
+};
+
+static int freebsd_siput(struct abi_ctx *ctx, void __user *u,
+			 const struct abi_bsd_si *si)
+{
+	s32 w[6] = { si->sig, si->errno_,
+		     abi_bsd_si_code(si->code, freebsd_si_codes),
+		     si->pid, si->uid, si->sig == 20 ? si->status : 0 };
+	u8 b[80] = { };
+	bool w32 = abi_user32(ctx->regs);
+
+	memcpy(b, w, sizeof(w));
+	if (w32) {
+		u32 v = si->value;
+
+		memcpy(b + 28, &v, 4);
+	} else {
+		memcpy(b + 32, &si->value, 8);
 	}
-	return abi_native(ctx, __NR_pselect6, ctx->args[0], ctx->args[1],
-			  ctx->args[2], ctx->args[3], ctx->args[4],
-			  (unsigned long)garg);
+	return copy_to_user(u, b, w32 ? 64 : 80) ? -EFAULT : 0;
+}
+
+/* sigtimedwait(set, info, timeout), sigwaitinfo(set, info) */
+static long freebsd_sys_sigtimedwait(struct abi_ctx *ctx)
+{
+	u32 set[4];
+
+	if (copy_from_user(set, (void __user *)ctx->args[0], sizeof(set)))
+		return -EFAULT;
+	return abi_bsd_sigtimedwait(ctx, abi_bsd_sigset_to_linux(set),
+				    ctx->args[1], ctx->args[2], freebsd_siput);
+}
+
+static long freebsd_sys_sigwaitinfo(struct abi_ctx *ctx)
+{
+	ctx->args[2] = 0;
+	return freebsd_sys_sigtimedwait(ctx);
+}
+
+/*
+ * sigwait(const sigset_t *set, int *sig): the error is the result (0,
+ * EINTR, ...), not errno
+ */
+static long freebsd_sigwait_post(struct abi_ctx *ctx, long ret)
+{
+	if (abi_is_error(ret))
+		return abi_errno(ctx->pers, ret);
+	return put_user(abi_bsd_sig_from_linux(ret),
+			(int __user *)ctx->args[1]) ? EFAULT : 0;
+}
+
+static long freebsd_sys_sigwait(struct abi_ctx *ctx)
+{
+	u64 __user *gset = abi_gap_sigset(ctx);
+	u32 set[4];
+
+	if (copy_from_user(set, (void __user *)ctx->args[0], sizeof(set)))
+		return EFAULT;
+	if (abi_put_lsigset(ctx, abi_bsd_sigset_to_linux(set), gset))
+		return EFAULT;
+	ctx->post = freebsd_sigwait_post;
+	ctx->flags |= ABI_F_NORESTART;
+	return abi_native4(ctx, abi_user32(ctx->regs) ? ABI_NR_I386 + 421 :
+			   __NR_rt_sigtimedwait, (unsigned long)gset, 0, 0,
+			   ABI_SIGSET_SIZE);
+}
+
+/* ktimer_create(clockid, struct sigevent *evp, int *timerid) */
+static long freebsd_sys_ktimer_create(struct abi_ctx *ctx)
+{
+	int id = freebsd_clockid(ctx->args[0]);
+
+	if (id < 0)
+		return -EINVAL;
+	return abi_bsd_timer_create(ctx, id, ctx->args[1], ctx->args[2]);
 }
 
 #define S(nr)	[FREEBSD_SYS_##nr]
@@ -965,6 +1031,19 @@ const struct abi_sysent freebsd_sysent[] = {
 	S(setitimer)	= ABI_EMUL("setitimer", 3, bsd_sys_setitimer),
 	S(select)	= ABI_EMUL("select", 5, bsd_sys_select),
 	S(pselect)	= ABI_EMUL("pselect", 6, freebsd_sys_pselect),
+	S(clock_settime) = ABI_EMUL("clock_settime", 2, freebsd_sys_clock_settime),
+	S(settimeofday)	= ABI_EMUL("settimeofday", 2, bsd_sys_settimeofday),
+	S(utimes)	= ABI_EMUL("utimes", 2, bsd_sys_utimes),
+	S(lutimes)	= ABI_EMUL("lutimes", 2, bsd_sys_lutimes),
+	S(futimes)	= ABI_EMUL("futimes", 2, bsd_sys_futimes),
+	S(sigtimedwait)	= ABI_EMUL("sigtimedwait", 3, freebsd_sys_sigtimedwait),
+	S(sigwaitinfo)	= ABI_EMUL("sigwaitinfo", 2, freebsd_sys_sigwaitinfo),
+	S(sigwait)	= ABI_EMUL("sigwait", 2, freebsd_sys_sigwait),
+	S(ktimer_create) = ABI_EMUL("ktimer_create", 3, freebsd_sys_ktimer_create),
+	S(ktimer_delete) = ABI_PASS("ktimer_delete", 1, __NR_timer_delete),
+	S(ktimer_settime) = ABI_EMUL("ktimer_settime", 4, bsd_sys_timer_settime),
+	S(ktimer_gettime) = ABI_EMUL("ktimer_gettime", 2, bsd_sys_timer_gettime),
+	S(ktimer_getoverrun) = ABI_PASS("ktimer_getoverrun", 1, __NR_timer_getoverrun),
 	S(poll)		= ABI_PASS("poll", 3, __NR_poll),
 	S(ppoll)	= ABI_EMUL("ppoll", 4, freebsd_sys_ppoll),
 	S(getrandom)	= ABI_PASS("getrandom", 3, __NR_getrandom),

@@ -1344,7 +1344,7 @@ static long il_pollsys(struct abi_ctx *ctx)
 		if (copy_from_user(set, (void __user *)ctx->args[3], sizeof(set)))
 			return -EFAULT;
 		gset = abi_gap(ctx, sizeof(u64));
-		if (put_user(illumos_sigset_to_linux(set), gset))
+		if (abi_put_lsigset(ctx, illumos_sigset_to_linux(set), gset))
 			return -EFAULT;
 	}
 	return abi_native5(ctx, __NR_ppoll, ctx->args[0], ctx->args[1],

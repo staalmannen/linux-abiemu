@@ -21,3 +21,6 @@ sparc64/
 ppc64/
 ppc/
 riscv64/
+time-freebsd
+time-netbsd
+i386/

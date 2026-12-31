@@ -86,7 +86,7 @@ static long openbsd_oldmask_post(struct abi_ctx *ctx, long ret)
 
 	if (ret)
 		return ret;
-	if (get_user(lset, (u64 __user *)ctx->priv[0]))
+	if (abi_get_lsigset(ctx, &lset, (u64 __user *)ctx->priv[0]))
 		return -EFAULT;
 	return openbsd_sigset_from_linux(lset);
 }
@@ -100,7 +100,7 @@ long openbsd_sys_sigprocmask(struct abi_ctx *ctx)
 
 	if (how < 1 || how > 3)
 		return -EINVAL;
-	if (put_user(openbsd_sigset_to_linux(ctx->args[1]), gset))
+	if (abi_put_lsigset(ctx, openbsd_sigset_to_linux(ctx->args[1]), gset))
 		return -EFAULT;
 	ctx->priv[0] = (unsigned long)gold;
 	ctx->post = openbsd_oldmask_post;
@@ -114,7 +114,7 @@ long openbsd_sys_sigsuspend(struct abi_ctx *ctx)
 {
 	u64 __user *gset = abi_gap_sigset(ctx);
 
-	if (put_user(openbsd_sigset_to_linux(ctx->args[0]), gset))
+	if (abi_put_lsigset(ctx, openbsd_sigset_to_linux(ctx->args[0]), gset))
 		return -EFAULT;
 	return abi_native2(ctx, __NR_rt_sigsuspend, (unsigned long)gset,
 			   ABI_SIGSET_SIZE);

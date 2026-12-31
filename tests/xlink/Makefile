@@ -13,7 +13,9 @@ OM = $(ROOTS)/omnios
 PROGS = $(if $(wildcard $(FB)/lib/libthr.so.3),pthreads-freebsd kqueue-freebsd pshared-freebsd robust-freebsd) \
 	$(if $(wildcard $(NB)/usr/lib/libpthread.so.1),pthreads-netbsd pshared-netbsd) \
 	$(if $(wildcard $(IL)/lib/amd64/libc.so.1),pthreads-illumos sockets-illumos doors-illumos procfs-illumos procctl-illumos) \
-	$(if $(wildcard $(OM)/lib/libc.so.1),pthreads32-omnios sockets32-omnios doors32-omnios)
+	$(if $(wildcard $(OM)/lib/libc.so.1),pthreads32-omnios sockets32-omnios doors32-omnios) \
+	$(if $(wildcard $(FB)/lib/libc.so.7),time-freebsd) \
+	$(if $(wildcard $(NB)/usr/lib/libc.so.12),time-netbsd)
 
 all: $(PROGS)
 
@@ -25,9 +27,9 @@ CFLAGS64 = -O1 -fno-stack-protector -fno-pie -fno-builtin
 FB64 = $(ROOTS)/bsdarm64/freebsd
 NB64 = $(ROOTS)/bsdarm64/netbsd
 OB64 = $(ROOTS)/bsdarm64/openbsd
-PROGS64 = $(if $(wildcard $(FB64)/lib/libthr.so.3),arm64/pthreads-freebsd arm64/kqueue-freebsd arm64/pshared-freebsd) \
-	$(if $(wildcard $(NB64)/usr/lib/libpthread.so.1),arm64/pthreads-netbsd arm64/pshared-netbsd) \
-	$(if $(wildcard $(OB64)/usr/lib/libpthread.so.*),arm64/pthreads-openbsd)
+PROGS64 = $(if $(wildcard $(FB64)/lib/libthr.so.3),arm64/pthreads-freebsd arm64/time-freebsd arm64/kqueue-freebsd arm64/pshared-freebsd) \
+	$(if $(wildcard $(NB64)/usr/lib/libpthread.so.1),arm64/pthreads-netbsd arm64/time-netbsd arm64/pshared-netbsd) \
+	$(if $(wildcard $(OB64)/usr/lib/libpthread.so.*),arm64/pthreads-openbsd arm64/time-openbsd)
 
 arm64: $(PROGS64)
 
@@ -62,8 +64,8 @@ LDM64 ?= mips64el-linux-gnuabi64-ld
 CFLAGSM64 = -O1 -fno-stack-protector -fno-builtin -mabicalls -fpic -mno-shared
 OBM64 = $(ROOTS)/bsdmips64el/openbsd
 NBM64 = $(ROOTS)/bsdmips64el/netbsd
-PROGSM64 = $(if $(wildcard $(OBM64)/usr/lib/libpthread.so.*),mips64el/pthreads-openbsd) \
-	$(if $(wildcard $(NBM64)/usr/lib/libpthread.so.1),mips64el/pthreads-netbsd mips64el/pshared-netbsd)
+PROGSM64 = $(if $(wildcard $(OBM64)/usr/lib/libpthread.so.*),mips64el/pthreads-openbsd mips64el/time-openbsd) \
+	$(if $(wildcard $(NBM64)/usr/lib/libpthread.so.1),mips64el/pthreads-netbsd mips64el/time-netbsd mips64el/pshared-netbsd)
 
 mips64el: $(PROGSM64)
 
@@ -90,8 +92,8 @@ CCM64B ?= mips64-linux-gnuabi64-gcc
 LDM64B ?= mips64-linux-gnuabi64-ld
 OBM64B = $(ROOTS)/bsdmips64/openbsd
 NBM64B = $(ROOTS)/bsdmips64/netbsd
-PROGSM64B = $(if $(wildcard $(OBM64B)/usr/lib/libpthread.so.*),mips64/pthreads-openbsd) \
-	$(if $(wildcard $(NBM64B)/usr/lib/libpthread.so.1),mips64/pthreads-netbsd mips64/pshared-netbsd)
+PROGSM64B = $(if $(wildcard $(OBM64B)/usr/lib/libpthread.so.*),mips64/pthreads-openbsd mips64/time-openbsd) \
+	$(if $(wildcard $(NBM64B)/usr/lib/libpthread.so.1),mips64/pthreads-netbsd mips64/time-netbsd mips64/pshared-netbsd)
 
 mips64: $(PROGSM64B)
 
@@ -117,7 +119,7 @@ CCP64 ?= powerpc64-linux-gnu-gcc
 LDP64 ?= powerpc64-linux-gnu-ld
 CFLAGSP64 = -O1 -fno-stack-protector -fno-pie -fno-builtin -mabi=elfv2
 FBP64 = $(ROOTS)/bsdppc64/freebsd
-PROGSP64 = $(if $(wildcard $(FBP64)/lib/libthr.so.3),$(foreach p,pthreads kqueue pshared robust,ppc64/$(p)-freebsd))
+PROGSP64 = $(if $(wildcard $(FBP64)/lib/libthr.so.3),$(foreach p,pthreads kqueue pshared robust time,ppc64/$(p)-freebsd))
 
 ppc64: $(PROGSP64)
 
@@ -137,9 +139,9 @@ CFLAGSR64 = -O1 -fno-stack-protector -fno-pie -fno-builtin
 FBR64 = $(ROOTS)/bsdriscv64/freebsd
 OBR64 = $(ROOTS)/bsdriscv64/openbsd
 NBR64 = $(ROOTS)/bsdriscv64/netbsd
-PROGSR64 = $(if $(wildcard $(FBR64)/lib/libthr.so.3),$(foreach p,pthreads kqueue pshared robust,riscv64/$(p)-freebsd)) \
-	$(if $(wildcard $(NBR64)/usr/lib/libpthread.so.1),riscv64/pthreads-netbsd riscv64/pshared-netbsd) \
-	$(if $(wildcard $(OBR64)/usr/lib/libpthread.so.*),riscv64/pthreads-openbsd)
+PROGSR64 = $(if $(wildcard $(FBR64)/lib/libthr.so.3),$(foreach p,pthreads kqueue pshared robust time,riscv64/$(p)-freebsd)) \
+	$(if $(wildcard $(NBR64)/usr/lib/libpthread.so.1),riscv64/pthreads-netbsd riscv64/time-netbsd riscv64/pshared-netbsd) \
+	$(if $(wildcard $(OBR64)/usr/lib/libpthread.so.*),riscv64/pthreads-openbsd riscv64/time-openbsd)
 
 riscv64: $(PROGSR64)
 
@@ -174,8 +176,8 @@ LDS64 ?= sparc64-linux-gnu-ld
 CFLAGSS64 = -O1 -fno-stack-protector -fno-pie -fno-pic -fno-builtin -mcmodel=medlow
 OBS64 = $(ROOTS)/bsdsparc64/openbsd
 NBS64 = $(ROOTS)/bsdsparc64/netbsd
-PROGSS64 = $(if $(wildcard $(OBS64)/usr/lib/libpthread.so.*),sparc64/pthreads-openbsd) \
-	$(if $(wildcard $(NBS64)/usr/lib/libpthread.so.1),sparc64/pthreads-netbsd sparc64/pshared-netbsd)
+PROGSS64 = $(if $(wildcard $(OBS64)/usr/lib/libpthread.so.*),sparc64/pthreads-openbsd sparc64/time-openbsd) \
+	$(if $(wildcard $(NBS64)/usr/lib/libpthread.so.1),sparc64/pthreads-netbsd sparc64/time-netbsd sparc64/pshared-netbsd)
 
 ILS64 = $(ROOTS)/illumossparc
 PROGSS64 += $(if $(wildcard $(ILS64)/lib/sparcv9/libc.so.1),$(foreach p,pthreads sockets doors watch,sparc64/$(p)-illumos))
@@ -228,8 +230,8 @@ LDP32 ?= powerpc64-linux-gnu-ld -m elf32ppc
 CFLAGSP32 = -O1 -fno-stack-protector -fno-pie -fno-builtin -msdata=none
 NBP32 = $(ROOTS)/bsdppc/netbsd
 OBP32 = $(ROOTS)/bsdppc/openbsd
-PROGSP32 = $(if $(wildcard $(NBP32)/usr/lib/libpthread.so.1),ppc/pthreads-netbsd ppc/pshared-netbsd) \
-	$(if $(wildcard $(OBP32)/usr/lib/libpthread.so.*),ppc/pthreads-openbsd)
+PROGSP32 = $(if $(wildcard $(NBP32)/usr/lib/libpthread.so.1),ppc/pthreads-netbsd ppc/time-netbsd ppc/pshared-netbsd) \
+	$(if $(wildcard $(OBP32)/usr/lib/libpthread.so.*),ppc/pthreads-openbsd ppc/time-openbsd)
 
 ppc: $(PROGSP32)
 
@@ -257,9 +259,9 @@ CFLAGS32A = -O1 -fno-stack-protector -fno-pie -fno-builtin -marm -march=armv7-a+
 FB32A = $(ROOTS)/bsdarmv7/freebsd
 NB32A = $(ROOTS)/bsdarmv7/netbsd
 OB32A = $(ROOTS)/bsdarmv7/openbsd
-PROGS32A = $(if $(wildcard $(FB32A)/lib/libthr.so.3),armv7/pthreads-freebsd armv7/kqueue-freebsd armv7/pshared-freebsd armv7/robust-freebsd) \
-	$(if $(wildcard $(NB32A)/usr/lib/libpthread.so.1),armv7/pthreads-netbsd armv7/pshared-netbsd) \
-	$(if $(wildcard $(OB32A)/usr/lib/libpthread.so.*),armv7/pthreads-openbsd)
+PROGS32A = $(if $(wildcard $(FB32A)/lib/libthr.so.3),armv7/pthreads-freebsd armv7/time-freebsd armv7/kqueue-freebsd armv7/pshared-freebsd armv7/robust-freebsd) \
+	$(if $(wildcard $(NB32A)/usr/lib/libpthread.so.1),armv7/pthreads-netbsd armv7/time-netbsd armv7/pshared-netbsd) \
+	$(if $(wildcard $(OB32A)/usr/lib/libpthread.so.*),armv7/pthreads-openbsd armv7/time-openbsd)
 
 armv7: $(PROGS32A)
 
@@ -286,6 +288,53 @@ armv7/%-openbsd: %.c start-openbsd-armv7.S
 	$(LD32A) -o $@ -no-pie --dynamic-linker=/usr/libexec/ld.so \
 	   --hash-style=sysv armv7/start-openbsd.o $@.o \
 	   $(wildcard $(OB32A)/usr/lib/libpthread.so.*) $(wildcard $(OB32A)/usr/lib/libc.so.*)
+
+time-freebsd: time.c start-freebsd.S
+	$(CC) $(CFLAGS) -DOS_FREEBSD -c time.c -o $@.o
+	$(CC) -c start-freebsd.S -o start-freebsd.o
+	ld -o $@ -no-pie --dynamic-linker=/libexec/ld-elf.so.1 \
+	   start-freebsd.o $@.o $(FB)/lib/libc.so.7
+	printf '\011' | dd of=$@ bs=1 seek=7 conv=notrunc status=none
+
+time-netbsd: time.c start-netbsd.S
+	$(CC) $(CFLAGS) -DOS_NETBSD -c time.c -o $@.o
+	$(CC) -c start-netbsd.S -o start-netbsd.o
+	ld -o $@ -no-pie --dynamic-linker=/usr/libexec/ld.elf_so \
+	   --hash-style=sysv start-netbsd.o $@.o $(NB)/usr/lib/libc.so.12
+
+# i386 builds against the i386 roots (fetch-roots.sh bsd386), into
+# i386/, for the bsd386 suite (make i386)
+B386 = $(ROOTS)/bsd386
+CFLAGS386 = -m32 $(CFLAGS) -DOS_I386
+PROGS386 = $(if $(wildcard $(B386)/freebsd/lib/libc.so.7),i386/time-freebsd) \
+	$(if $(wildcard $(B386)/netbsd/usr/lib/libc.so.12),i386/time-netbsd) \
+	$(if $(wildcard $(B386)/openbsd/usr/lib/libc.so.*),i386/time-openbsd)
+
+i386: $(PROGS386)
+
+i386/%-freebsd: %.c start-freebsd386.S
+	@mkdir -p i386
+	$(CC) $(CFLAGS386) -DOS_FREEBSD -c $*.c -o $@.o
+	$(CC) -m32 -c start-freebsd386.S -o i386/start-freebsd.o
+	ld -m elf_i386 -o $@ -no-pie --dynamic-linker=/libexec/ld-elf.so.1 \
+	   i386/start-freebsd.o $@.o $(B386)/freebsd/lib/libthr.so.3 \
+	   $(B386)/freebsd/lib/libc.so.7
+	printf '\011' | dd of=$@ bs=1 seek=7 conv=notrunc status=none
+
+i386/%-netbsd: %.c start-netbsd386.S
+	@mkdir -p i386
+	$(CC) $(CFLAGS386) -DOS_NETBSD -c $*.c -o $@.o
+	$(CC) -m32 -c start-netbsd386.S -o i386/start-netbsd.o
+	ld -m elf_i386 -o $@ -no-pie --dynamic-linker=/usr/libexec/ld.elf_so \
+	   --hash-style=sysv i386/start-netbsd.o $@.o $(B386)/netbsd/usr/lib/libc.so.12
+
+i386/%-openbsd: %.c start-openbsd386.S
+	@mkdir -p i386
+	$(CC) $(CFLAGS386) -DOS_OPENBSD -c $*.c -o $@.o
+	$(CC) -m32 -c start-openbsd386.S -o i386/start-openbsd.o
+	ld -m elf_i386 -o $@ -no-pie --dynamic-linker=/usr/libexec/ld.so \
+	   --hash-style=sysv i386/start-openbsd.o $@.o \
+	   $(wildcard $(B386)/openbsd/usr/lib/libc.so.*)
 
 pthreads-freebsd: pthreads.c start-freebsd.S
 	$(CC) $(CFLAGS) -DOS_FREEBSD -c pthreads.c -o $@.o
@@ -400,5 +449,5 @@ procctl-illumos: procctl.c
 clean:
 	rm -f procctl-illumos procctl-illumos.o pthreads-freebsd pthreads-netbsd pthreads-illumos sockets-illumos sockets-illumos.o doors-illumos doors-illumos.o procfs-illumos procfs-illumos.o pthreads-freebsd.o \
 	      pthreads-netbsd.o pthreads-illumos.o start-freebsd.o start-netbsd.o
-	rm -rf arm64
-.PHONY: riscv64 all clean
+	rm -rf arm64 i386
+.PHONY: riscv64 i386 all clean

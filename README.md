@@ -586,7 +586,15 @@ Working (tested):
   with the real i386 userlands of FreeBSD 14.5, NetBSD 10.2 and OpenBSD
   7.9 (`make run-bsd386`): their shells, `ls`, `cp`, `find`, `awk`,
   `sort`, `tail -F` and the rest of the shared workload, dynamically
-  linked.
+  linked, and `tests/xlink/time.c` through each system's own i386 libc
+  (times after 2038 where `time_t` is 64 bits).
+* BSD calls that carry times, on every architecture: `utimes`,
+  `futimes`, `lutimes`, `pselect`, `sigtimedwait` (FreeBSD's
+  `sigwaitinfo` and `sigwait`, OpenBSD's `__thrsigdivert`, with each
+  system's `siginfo`), the POSIX timers (NetBSD's `timer_*`, FreeBSD's
+  `ktimer_*`, with `SIGEV_NONE` and `SIGEV_SIGNAL`), `clock_settime`
+  and `settimeofday`; tested by `tests/xlink/time.c` on each
+  architecture's BSDs.
 * BSD arm64 programs (FreeBSD, NetBSD, OpenBSD) on an arm64 kernel: each
   system's way of passing the call number (`x8`, the `svc` immediate on
   NetBSD, the indirect `syscall`/`__syscall`), results with PSTATE.C,
@@ -777,12 +785,11 @@ Not done yet (roughly in order of importance):
   does not report a process descriptor.
 * BSD i386 programs: FreeBSD's i386 `sysarch` handles only the `%gs` base;
   `ioctl`s, `sysctl`s and other calls whose structures hold pointers or
-  `long`s are passed on unconverted; on NetBSD and OpenBSD, time
-  structures are converted only for `kevent`, `nanosleep`, `clock_*`,
-  `pollts`/`ppoll`, `utimensat`, `select`, `*itimer`, `getrusage`,
-  `wait4` and the thread calls' timeouts (others, such as
-  `__sigtimedwait50` or the `timer_*` calls, still get Linux's 32-bit
-  `time_t`).
+  `long`s are passed on unconverted; a 32-bit program's `settimeofday`
+  ignores the time zone.
+* BSD calls with times that are not emulated at all (on any
+  architecture): `adjtime`, `ntp_*`, `mq_timedsend`/`mq_timedreceive`,
+  `aio_suspend`, `recvmmsg`, `timerfd_*` and the System V IPC calls.
 * Other architectures (see "Architectures" below).
 
 ## Architectures

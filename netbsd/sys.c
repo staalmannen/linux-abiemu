@@ -652,6 +652,78 @@ static long netbsd_sys_clock_getres(struct abi_ctx *ctx)
 		abi_bsd_clock(ctx, true, id, ctx->args[1]);
 }
 
+static long netbsd_sys_clock_settime(struct abi_ctx *ctx)
+{
+	int id = netbsd_clockid(ctx->args[0]);
+
+	return id < 0 ? -EINVAL : abi_bsd_clock_settime(ctx, id, ctx->args[1]);
+}
+
+/* timer_create(clockid, struct sigevent *evp, timer_t *timerid) */
+static long netbsd_sys_timer_create(struct abi_ctx *ctx)
+{
+	int id = netbsd_clockid(ctx->args[0]);
+
+	return id < 0 ? -EINVAL :
+		abi_bsd_timer_create(ctx, id, ctx->args[1], ctx->args[2]);
+}
+
+/* __pselect50(nd, in, ou, ex, const struct timespec *ts, const sigset_t *mask) */
+static long netbsd_sys_pselect(struct abi_ctx *ctx)
+{
+	u64 lmask;
+	u32 set[4];
+
+	if (!ctx->args[5])
+		return abi_bsd_pselect(ctx, NULL);
+	if (copy_from_user(set, (void __user *)ctx->args[5], sizeof(set)))
+		return -EFAULT;
+	lmask = abi_bsd_sigset_to_linux(set);
+	return abi_bsd_pselect(ctx, &lmask);
+}
+
+/*
+ * siginfo (128 bytes): { signo, code, errno, then a union: { pid, uid,
+ * value } for signals sent, { pid, uid, status, ... } for SIGCHLD },
+ * the union at 12 in an i386 program and at 16 elsewhere (it holds a
+ * uint64_t)
+ */
+static const int netbsd_si_codes[] = { 0, -1, -2, -4, -3, -5, 0 };
+
+static int netbsd_siput(struct abi_ctx *ctx, void __user *u,
+			const struct abi_bsd_si *si)
+{
+	s32 w[3] = { si->sig, abi_bsd_si_code(si->code, netbsd_si_codes),
+		     si->errno_ };
+	unsigned int un = abi_bsd_i386(ctx->regs) ? 12 : 16;
+	u8 b[128] = { };
+
+	memcpy(b, w, sizeof(w));
+	memcpy(b + un, &si->pid, 4);
+	memcpy(b + un + 4, &si->uid, 4);
+	if (si->sig == 20) {		/* SIGCHLD */
+		memcpy(b + un + 8, &si->status, 4);
+	} else if (abi_user32(ctx->regs)) {
+		u32 v = si->value;
+
+		memcpy(b + un + 8, &v, 4);
+	} else {
+		memcpy(b + un + 8, &si->value, 8);
+	}
+	return copy_to_user(u, b, sizeof(b)) ? -EFAULT : 0;
+}
+
+/* ____sigtimedwait50(const sigset_t *set, siginfo_t *info, const struct timespec *timeout) */
+static long netbsd_sys_sigtimedwait(struct abi_ctx *ctx)
+{
+	u32 set[4];
+
+	if (copy_from_user(set, (void __user *)ctx->args[0], sizeof(set)))
+		return -EFAULT;
+	return abi_bsd_sigtimedwait(ctx, abi_bsd_sigset_to_linux(set),
+				    ctx->args[1], ctx->args[2], netbsd_siput);
+}
+
 /* clock_nanosleep() reports errors as its return value, not via errno */
 static long netbsd_clock_nanosleep_post(struct abi_ctx *ctx, long ret)
 {
@@ -707,7 +779,7 @@ static long netbsd_sys_pollts(struct abi_ctx *ctx)
 		if (copy_from_user(set, (void __user *)ctx->args[3], sizeof(set)))
 			return -EFAULT;
 		gset = abi_gap_sigset(ctx);
-		if (put_user(abi_bsd_sigset_to_linux(set), gset))
+		if (abi_put_lsigset(ctx, abi_bsd_sigset_to_linux(set), gset))
 			return -EFAULT;
 	}
 	return abi_bsd_ppoll(ctx, gset);
@@ -867,7 +939,9 @@ const struct abi_sysent netbsd_sysent[] = {
 	S(fchownat)	= ABI_EMUL("fchownat", 5, bsd_sys_fchownat),
 	S(futimens)	= ABI_EMUL("futimens", 2, bsd_sys_futimens),
 	S(utimensat)	= ABI_EMUL("utimensat", 4, bsd_sys_utimensat),
-	S(__utimes50)	= ABI_PASS("utimes", 2, __NR_utimes),
+	S(__utimes50)	= ABI_EMUL("utimes", 2, bsd_sys_utimes),
+	S(__lutimes50)	= ABI_EMUL("lutimes", 2, bsd_sys_lutimes),
+	S(__futimes50)	= ABI_EMUL("futimes", 2, bsd_sys_futimes),
 	S(pathconf)	= ABI_EMUL("pathconf", 2, netbsd_sys_pathconf),
 	S(fpathconf)	= ABI_EMUL("fpathconf", 2, netbsd_sys_pathconf),
 	S(lpathconf)	= ABI_EMUL("lpathconf", 2, netbsd_sys_pathconf),
@@ -894,6 +968,15 @@ const struct abi_sysent netbsd_sysent[] = {
 	S(__getitimer50) = ABI_EMUL("getitimer", 2, bsd_sys_getitimer),
 	S(__setitimer50) = ABI_EMUL("setitimer", 3, bsd_sys_setitimer),
 	S(__select50)	= ABI_EMUL("select", 5, bsd_sys_select),
+	S(__pselect50)	= ABI_EMUL("pselect", 6, netbsd_sys_pselect),
+	S(__clock_settime50) = ABI_EMUL("clock_settime", 2, netbsd_sys_clock_settime),
+	S(__settimeofday50) = ABI_EMUL("settimeofday", 2, bsd_sys_settimeofday),
+	S(____sigtimedwait50) = ABI_EMUL("sigtimedwait", 3, netbsd_sys_sigtimedwait),
+	S(timer_create)	= ABI_EMUL("timer_create", 3, netbsd_sys_timer_create),
+	S(timer_delete)	= ABI_PASS("timer_delete", 1, __NR_timer_delete),
+	S(__timer_settime50) = ABI_EMUL("timer_settime", 4, bsd_sys_timer_settime),
+	S(__timer_gettime50) = ABI_EMUL("timer_gettime", 2, bsd_sys_timer_gettime),
+	S(timer_getoverrun) = ABI_PASS("timer_getoverrun", 1, __NR_timer_getoverrun),
 	S(poll)		= ABI_PASS("poll", 3, __NR_poll),
 	S(__pollts50)	= ABI_EMUL("pollts", 4, netbsd_sys_pollts),
 };

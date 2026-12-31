@@ -290,6 +290,36 @@ char __user *abi_gap_str(struct abi_ctx *ctx, const char *s);
 #define ABI_SIGSET_SIZE		sizeof(sigset_t)
 u64 __user *abi_gap_sigset(struct abi_ctx *ctx);
 /*
+ * Store or load the first 64 signals of a Linux sigset in user memory
+ * (the gap) for a native call.  A 32-bit task's is two 32-bit words, the
+ * low one first, which on a big-endian machine is not the u64's order.
+ */
+static inline u64 abi_lsigset_order(struct abi_ctx *ctx, u64 set)
+{
+#ifdef __BIG_ENDIAN
+	if (abi_user32(ctx->regs))
+		return set << 32 | set >> 32;
+#endif
+	return set;
+}
+
+static inline int abi_put_lsigset(struct abi_ctx *ctx, u64 set,
+				  u64 __user *g)
+{
+	return put_user(abi_lsigset_order(ctx, set), g);
+}
+
+static inline int abi_get_lsigset(struct abi_ctx *ctx, u64 *set,
+				  const u64 __user *g)
+{
+	u64 v;
+
+	if (get_user(v, g))
+		return -EFAULT;
+	*set = abi_lsigset_order(ctx, v);
+	return 0;
+}
+/*
  * rt_sigprocmask's how from SIG_BLOCK/SIG_UNBLOCK/SIG_SETMASK = 1/2/3
  * (Linux has 0/1/2, 1/2/3 on mips and 1/2/4 on sparc)
  */

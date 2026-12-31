@@ -559,7 +559,7 @@ static long bsd_sigprocmask_post(struct abi_ctx *ctx, long ret)
 
 	if (ret || !ctx->args[2])
 		return ret;
-	if (get_user(lset, (u64 __user *)ctx->priv[0]))
+	if (abi_get_lsigset(ctx, &lset, (u64 __user *)ctx->priv[0]))
 		return -EFAULT;
 	abi_bsd_sigset_from_linux(lset, set);
 	if (copy_to_user((void __user *)ctx->args[2], set, sizeof(set)))
@@ -579,7 +579,7 @@ long bsd_sys_sigprocmask_set(struct abi_ctx *ctx)
 		if (copy_from_user(set, (void __user *)ctx->args[1], sizeof(set)))
 			return -EFAULT;
 		gset = abi_gap_sigset(ctx);
-		if (put_user(abi_bsd_sigset_to_linux(set), gset))
+		if (abi_put_lsigset(ctx, abi_bsd_sigset_to_linux(set), gset))
 			return -EFAULT;
 	}
 	if (ctx->args[2])

@@ -110,9 +110,9 @@ static long openbsd_put_stat(const struct kstat *k, void __user *ubuf)
 	st.st_uid = from_kuid_munged(current_user_ns(), k->uid);
 	st.st_gid = from_kgid_munged(current_user_ns(), k->gid);
 	st.st_rdev = openbsd_dev(k->rdev);
-	st.st_atim = (struct __kernel_timespec){ k->atime.tv_sec, k->atime.tv_nsec };
-	st.st_mtim = (struct __kernel_timespec){ k->mtime.tv_sec, k->mtime.tv_nsec };
-	st.st_ctim = (struct __kernel_timespec){ k->ctime.tv_sec, k->ctime.tv_nsec };
+	st.st_atim = abi_bsd_kts(k->atime.tv_sec, k->atime.tv_nsec);
+	st.st_mtim = abi_bsd_kts(k->mtime.tv_sec, k->mtime.tv_nsec);
+	st.st_ctim = abi_bsd_kts(k->ctime.tv_sec, k->ctime.tv_nsec);
 	st.st_birthtim = st.st_ctim;
 	st.st_size = k->size;
 	st.st_blocks = k->blocks;
@@ -583,6 +583,69 @@ static long openbsd_sys_clock_getres(struct abi_ctx *ctx)
 		abi_bsd_clock(ctx, true, id, ctx->args[1]);
 }
 
+static long openbsd_sys_clock_settime(struct abi_ctx *ctx)
+{
+	int id = openbsd_clockid(ctx->args[0]);
+
+	return id < 0 ? -EINVAL : abi_bsd_clock_settime(ctx, id, ctx->args[1]);
+}
+
+/* pselect(nd, in, ou, ex, const struct timespec *ts, const sigset_t *mask) */
+static long openbsd_sys_pselect(struct abi_ctx *ctx)
+{
+	u64 lmask;
+	u32 mask;
+
+	if (!ctx->args[5])
+		return abi_bsd_pselect(ctx, NULL);
+	if (get_user(mask, (u32 __user *)ctx->args[5]))
+		return -EFAULT;
+	lmask = openbsd_sigset_to_linux(mask);
+	return abi_bsd_pselect(ctx, &lmask);
+}
+
+/*
+ * siginfo (128 bytes): { signo, code, errno, then a union: { pid, then
+ * { uid, value } for signals sent or { utime, status, stime } for
+ * SIGCHLD } }.  The union is 4-byte aligned on i386, where it starts
+ * at 12; elsewhere its clock_t (64 bits) and pointers put it at 16 and
+ * the part after the pid at 24.
+ */
+static const int openbsd_si_codes[] = { 0, -2, -3, 0, 0, -1, 0 };
+
+static int openbsd_siput(struct abi_ctx *ctx, void __user *u,
+			 const struct abi_bsd_si *si)
+{
+	s32 w[3] = { si->sig, abi_bsd_si_code(si->code, openbsd_si_codes),
+		     si->errno_ };
+	bool i386 = abi_bsd_i386(ctx->regs), w32 = abi_user32(ctx->regs);
+	unsigned int un = i386 ? 12 : 16, pd = i386 ? un + 4 : 24;
+	u8 b[128] = { };
+
+	memcpy(b, w, sizeof(w));
+	memcpy(b + un, &si->pid, 4);
+	if (si->sig == 20) {		/* SIGCHLD: after a clock_t */
+		memcpy(b + pd + 8, &si->status, 4);
+	} else {
+		memcpy(b + pd, &si->uid, 4);
+		if (w32) {
+			u32 v = si->value;
+
+			memcpy(b + pd + 4, &v, 4);
+		} else {
+			memcpy(b + pd + 8, &si->value, 8);
+		}
+	}
+	return copy_to_user(u, b, sizeof(b)) ? -EFAULT : 0;
+}
+
+/* __thrsigdivert(sigset_t set, siginfo_t *info, const struct timespec *timeout) */
+static long openbsd_sys_thrsigdivert(struct abi_ctx *ctx)
+{
+	return abi_bsd_sigtimedwait(ctx, openbsd_sigset_to_linux(ctx->args[0]),
+				    ctx->args[1], ctx->args[2], openbsd_siput);
+}
+
 /* ppoll(fds, nfds, ts, const sigset_t *mask) */
 static long openbsd_sys_ppoll(struct abi_ctx *ctx)
 {
@@ -593,7 +656,7 @@ static long openbsd_sys_ppoll(struct abi_ctx *ctx)
 		if (get_user(mask, (u32 __user *)ctx->args[3]))
 			return -EFAULT;
 		gset = abi_gap_sigset(ctx);
-		if (put_user(openbsd_sigset_to_linux(mask), gset))
+		if (abi_put_lsigset(ctx, openbsd_sigset_to_linux(mask), gset))
 			return -EFAULT;
 	}
 	return abi_bsd_ppoll(ctx, gset);
@@ -786,7 +849,8 @@ const struct abi_sysent openbsd_sysent[] = {
 	S(fchownat)	= ABI_EMUL("fchownat", 5, bsd_sys_fchownat),
 	S(futimens)	= ABI_EMUL("futimens", 2, bsd_sys_futimens),
 	S(utimensat)	= ABI_EMUL("utimensat", 4, bsd_sys_utimensat),
-	S(utimes)	= ABI_PASS("utimes", 2, __NR_utimes),
+	S(utimes)	= ABI_EMUL("utimes", 2, bsd_sys_utimes),
+	S(futimes)	= ABI_EMUL("futimes", 2, bsd_sys_futimes),
 	S(chflags)	= ABI_EMUL("chflags", 2, bsd_sys_zero),
 	S(fchflags)	= ABI_EMUL("fchflags", 2, bsd_sys_zero),
 
@@ -809,6 +873,10 @@ const struct abi_sysent openbsd_sysent[] = {
 	S(getitimer)	= ABI_EMUL("getitimer", 2, bsd_sys_getitimer),
 	S(setitimer)	= ABI_EMUL("setitimer", 3, bsd_sys_setitimer),
 	S(select)	= ABI_EMUL("select", 5, bsd_sys_select),
+	S(pselect)	= ABI_EMUL("pselect", 6, openbsd_sys_pselect),
+	S(clock_settime) = ABI_EMUL("clock_settime", 2, openbsd_sys_clock_settime),
+	S(settimeofday)	= ABI_EMUL("settimeofday", 2, bsd_sys_settimeofday),
+	S(__thrsigdivert) = ABI_EMUL("__thrsigdivert", 3, openbsd_sys_thrsigdivert),
 	S(poll)		= ABI_PASS("poll", 3, __NR_poll),
 	S(ppoll)	= ABI_EMUL("ppoll", 4, openbsd_sys_ppoll),
 };

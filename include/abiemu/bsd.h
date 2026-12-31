@@ -364,6 +364,32 @@ void __user *abi_bsd_ts_in(struct abi_ctx *ctx, unsigned long uts);
 long abi_bsd_clock(struct abi_ctx *ctx, bool res, int id, unsigned long uts);
 long abi_bsd_ppoll(struct abi_ctx *ctx, void __user *gset);
 long bsd_sys_gettimeofday(struct abi_ctx *ctx);
+long bsd_sys_settimeofday(struct abi_ctx *ctx);
+long abi_bsd_clock_settime(struct abi_ctx *ctx, int id, unsigned long uts);
+long bsd_sys_utimes(struct abi_ctx *ctx);
+long bsd_sys_lutimes(struct abi_ctx *ctx);
+long bsd_sys_futimes(struct abi_ctx *ctx);
+long abi_bsd_pselect(struct abi_ctx *ctx, const u64 *lmask);
+
+/*
+ * sigtimedwait: what Linux's siginfo held (sig the BSD number, code
+ * Linux's), for the personality's @put to write as its siginfo
+ */
+struct abi_bsd_si {
+	int	sig, code, errno_, pid, status;
+	u32	uid;
+	u64	value;
+};
+typedef int (*abi_bsd_siput_t)(struct abi_ctx *ctx, void __user *u,
+			       const struct abi_bsd_si *si);
+long abi_bsd_sigtimedwait(struct abi_ctx *ctx, u64 lset, unsigned long uinfo,
+			  unsigned long uts, abi_bsd_siput_t put);
+/* @bsd: the codes for SI_USER, QUEUE, TIMER, MESGQ, ASYNCIO, TKILL, KERNEL */
+int abi_bsd_si_code(int code, const int *bsd);
+long abi_bsd_timer_create(struct abi_ctx *ctx, int id, unsigned long uevp,
+			  unsigned long utimer);
+long bsd_sys_timer_settime(struct abi_ctx *ctx);
+long bsd_sys_timer_gettime(struct abi_ctx *ctx);
 long bsd_sys_getrusage(struct abi_ctx *ctx);
 long bsd_sys_select(struct abi_ctx *ctx);
 long bsd_sys_getitimer(struct abi_ctx *ctx);

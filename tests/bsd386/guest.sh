@@ -19,5 +19,15 @@ for os in freebsd netbsd openbsd; do
 	m=$(chroot $R /usr/bin/uname -m)
 	[ "$m" = i386 ] || { echo "MISSING: uname -m i386 (got $m)"; fail=1; }
 	[ $fail = 0 ] && echo "RESULT $os-i386: PASS" || echo "RESULT $os-i386: FAIL"
+	# the calls that carry times, through the system's own i386 libc
+	# (xlink/time.c)
+	if [ -e /t/time-$os ]; then
+		cp /t/time-$os $R/root/time; chmod +x $R/root/time
+		timeout 60 chroot $R /root/time > /tmp/out 2>&1
+		cat /tmp/out
+		grep -q "RESULT time: PASS" /tmp/out &&
+			echo "RESULT time-$os-i386: PASS" ||
+			echo "RESULT time-$os-i386: FAIL"
+	fi
 done
 dmesg | grep -E "abiemu: (free|net|open)bsd|traps:|BUG|Oops|WARNING|bad signal frame" | grep -v cap_enter

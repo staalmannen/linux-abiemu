@@ -217,7 +217,7 @@ static long illumos_sigprocmask_post(struct abi_ctx *ctx, long ret)
 
 	if (ret || !ctx->priv[1])
 		return ret;
-	if (get_user(lset, (u64 __user *)ctx->priv[0]))
+	if (abi_get_lsigset(ctx, &lset, (u64 __user *)ctx->priv[0]))
 		return -EFAULT;
 	illumos_sigset_from_linux(lset, set);
 	if (ctx->priv[1] == 1)		/* sigprocmask: to user memory */
@@ -236,7 +236,7 @@ static long illumos_do_sigmask(struct abi_ctx *ctx, int how, const u32 *set,
 		if (how < 1 || how > 3)
 			return -EINVAL;
 		gset = abi_gap(ctx, sizeof(u64));
-		if (put_user(illumos_sigset_to_linux(set), gset))
+		if (abi_put_lsigset(ctx, illumos_sigset_to_linux(set), gset))
 			return -EFAULT;
 	}
 	ctx->priv[0] = (unsigned long)gold;
@@ -274,7 +274,7 @@ long illumos_sys_sigsuspend(struct abi_ctx *ctx)
 
 	if (copy_from_user(set, (void __user *)ctx->args[0], sizeof(set)))
 		return -EFAULT;
-	if (put_user(illumos_sigset_to_linux(set), gset))
+	if (abi_put_lsigset(ctx, illumos_sigset_to_linux(set), gset))
 		return -EFAULT;
 	return abi_native2(ctx, __NR_rt_sigsuspend, (unsigned long)gset, 8);
 }
@@ -286,7 +286,7 @@ static long illumos_sigpending_post(struct abi_ctx *ctx, long ret)
 
 	if (ret)
 		return ret;
-	if (get_user(lset, (u64 __user *)ctx->priv[0]))
+	if (abi_get_lsigset(ctx, &lset, (u64 __user *)ctx->priv[0]))
 		return -EFAULT;
 	illumos_sigset_from_linux(lset, set);
 	return copy_to_user((void __user *)ctx->args[1], set, sizeof(set)) ?

@@ -56,6 +56,10 @@ the real one (the Plan 9 `noswap` above); its `post` then sets
 Structures that need converting before a native call are written to a
 *stack gap* below the user stack pointer (and its red zone), because
 native calls only accept user pointers.
+A Linux signal mask there goes through `abi_put_lsigset()` and comes
+back through `abi_get_lsigset()`: a 32-bit task's (a compat task's, or
+any task's on m68k) is 32-bit words with the low one first, which on a
+big-endian machine is not a `u64`'s byte order.
 
 At `sys_exit` the original registers are restored, `post` runs, and the
 personality stores the result using its own convention (carry flag plus
@@ -548,6 +552,25 @@ personality's ops says which, and `abi_bsd_get_timespec()` reads either.
 For NetBSD and OpenBSD the calls that return a `timeval`, `itimerval`
 or `rusage` run on a Linux i386 copy in the gap and convert it back;
 `gettimeofday` is answered without a native call.
+
+The other calls with times share their code in `bsd/compat32.c` for
+every architecture, reading the program's form and handing Linux its
+own (in a 32-bit program, a 64-bit `timespec` in the gap for the
+`*_time64` call, which all 32-bit Linux ABIs number alike):
+`utimes`, `futimes` and `lutimes` become `utimensat` (no path for
+`futimes`); `clock_settime`, and `settimeofday` as `clock_settime`;
+`pselect`; the timers' `itimerspec`s, in and out. `sigtimedwait`
+collects Linux's `siginfo` in the gap and the personality writes its
+own (`abi_bsd_siput_t`: the three systems order `si_code` and
+`si_errno` differently, number `SI_USER` and the rest differently, and
+lay the union out differently, at 12 on i386 and 16 elsewhere on NetBSD
+and OpenBSD). `timer_create`'s `sigevent` starts `{ notify, signo,
+value }` on NetBSD and FreeBSD, with `SIGEV_NONE` 0 and `SIGEV_SIGNAL`
+1, and becomes Linux's (the compat one in a 32-bit program); a timer is
+an `int` on all three. A 64-bit program's `timeval` has a `long` usec
+on FreeBSD and OpenBSD and an `int` followed by padding on NetBSD,
+which on a big-endian machine are different halves of the word: the
+`long` is taken when it is a valid usec, else the `int`.
 
 Signals: the core hands over the Linux ia32 frame it built; each system
 builds its own i386 frame below it (FreeBSD's `ucontext` with the 20
