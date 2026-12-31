@@ -363,7 +363,10 @@ static inline unsigned long abi_regs_arg0(struct pt_regs *r)	{ return r->gpr[3];
 
 /* r9-r12 of a 32-bit program's call, see core/ppc.c */
 struct file;
+struct abi_ctx;
 void abi_ppc_watch_file(struct file *file);
+void abi_ppc_sigreturn_hi(struct abi_ctx *ctx, unsigned long pc,
+			  const unsigned long hi[4]);
 
 /* Linux's select() is _newselect on ppc64 (select is ni_syscall there) */
 #undef __NR_select

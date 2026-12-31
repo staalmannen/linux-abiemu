@@ -43,9 +43,11 @@
 #          octeon), for a big-endian mips64 kernel.  By name only.
 # bsdsparc64: NetBSD and OpenBSD sparc64, for a sparc64 kernel.  By
 #          name only.
-# bsdppc64: FreeBSD powerpc64 (big-endian, ELFv2), for a big-endian
-#          ppc64 kernel (NetBSD has no 64-bit powerpc release, and
-#          OpenBSD's powerpc64 is little-endian).  By name only.
+# bsdppc64: FreeBSD powerpc64 and OpenBSD powerpc64 (both big-endian,
+#          ELFv2), for a big-endian ppc64 kernel (NetBSD has no 64-bit
+#          powerpc release).  By name only.
+# bsdppc64le: FreeBSD powerpc64le, for a little-endian ppc64 kernel.
+#          By name only.
 # bsdppc:  32-bit powerpc NetBSD (evbppc) and OpenBSD (macppc), for a
 #          big-endian ppc64 kernel, as 32-bit tasks.  By name only.
 # bsdriscv64: FreeBSD, NetBSD (11.1, its first riscv64 release) and
@@ -343,6 +345,11 @@ if want bsdppc; then
 fi
 if want bsdppc64; then
 	bsdset bsdppc64 freebsd https://download.freebsd.org/releases/powerpc/powerpc64/14.5-RELEASE/base.txz
+	bsdset bsdppc64 openbsd https://cdn.openbsd.org/pub/OpenBSD/7.9/powerpc64/base79.tgz
+	chmod a+x "$DEST/bsdppc64/openbsd/usr/libexec/ld.so" 2>/dev/null || true
+fi
+if want bsdppc64le; then
+	bsdset bsdppc64le freebsd https://download.freebsd.org/releases/powerpc/powerpc64le/14.5-RELEASE/base.txz
 fi
 if want bsdriscv64; then
 	bsdset bsdriscv64 freebsd https://download.freebsd.org/releases/riscv/riscv64/14.5-RELEASE/base.txz

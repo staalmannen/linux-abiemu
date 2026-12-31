@@ -1056,8 +1056,11 @@ area of each process's own), or a change to Linux's spill handlers.
 
 ## ppc64
 
-The ppc64 port (`ABI_ARCH_PPC`) is for a big-endian ELFv2 kernel with
-`COMPAT` (FreeBSD powerpc64 and Plan 9 power64 are big-endian):
+The ppc64 port (`ABI_ARCH_PPC`) is for an ELFv2 kernel with `COMPAT`,
+big-endian for FreeBSD and OpenBSD powerpc64 and Plan 9 power64, and
+little-endian for FreeBSD powerpc64le (the same code, with the byte
+order read from the ELF files where it matters; 9front's power programs
+are big-endian, so the Plan 9 modules are not built for little-endian):
 
 * Calls arrive by `sc`, the number in `r0`, as on Linux. But
   `do_syscall_trace_enter()` skips the `sys_enter` tracepoint for a
@@ -1087,6 +1090,15 @@ The ppc64 port (`ABI_ARCH_PPC`) is for a big-endian ELFv2 kernel with
 * FreeBSD's `long` thread ids (`thr_new`'s `child_tid`/`parent_tid`,
   `UMTX_OP_WAIT` on a long) take Linux's 32-bit tids in their low half,
   the word at +4 on big-endian.
+* OpenBSD powerpc64: `setregs()` starts a program with argc, argv,
+  envp and the AuxInfo in r3-r6 and the entry in r12; every stub
+  returns its errno in r0 (0 for none) and keeps a return guard
+  (`cookie ^ lr`) in r11 across the `sc`, checked with a `tdne` after
+  it. Linux zeroes r0 and r4-r12 on the fast `sc` return, so the
+  personality has `ppc_hi64`: its 64-bit programs get the same r9-r12
+  uprobes as 32-bit ones (below). Its signal frame is `{ signum, sip,
+  sigcontext, siginfo }` 288 bytes below the stack, the handler entered
+  with r1 32 bytes under it, r12 the handler and lr the trampoline.
 * Plan 9 power64 (`T_MAGIC`, text at `0x1000` + the 40-byte header):
   the stub loads the number into `R3` (`R0` is always zero there, so
   Linux sees call 0 and the tracepoint fires); the arguments are on the
@@ -1121,6 +1133,8 @@ compat tasks (`TIF_32BIT`, ELF `EM_PPC` or `Q_MAGIC`):
   mmap's offset is in r9:r10, and OpenBSD's stubs keep their return
   guard in r11 and r12 across the call. When a foreign 32-bit program
   maps code (exec and every `PROT_EXEC` mmap of a file), `core/ppc.c`
+  (also for a 64-bit program of a personality with `ppc_hi64`, reading
+  ELF32 or ELF64 headers and code in the file's byte order)
   puts a uprobe on the instruction before each `sc`, unless that
   instruction branches or writes r9-r12. The libc stubs have
   `li r0,N` there, which uprobes emulate without a single step. The

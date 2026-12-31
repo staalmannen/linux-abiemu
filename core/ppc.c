@@ -24,6 +24,7 @@
 #include <linux/slab.h>
 #include <linux/mutex.h>
 #include <linux/mm.h>
+#include <linux/unaligned.h>
 
 #include <abiemu/abiemu.h>
 #include "core.h"
@@ -66,9 +67,11 @@ static struct kprobe abi_ppc_kp = {
  * one (abi_back_up()), to be seen again; after other instructions only
  * onto the sc, which then has what was saved last.
  *
- * The executable segments of a 32-bit foreign program's files are
- * scanned for the pair once per file: at exec (the program and its
- * interpreter) and when one is mapped executable (abi_ppc_watch_file).
+ * The executable segments of a 32-bit foreign program's files (and of
+ * a 64-bit one's, for a personality with ppc_hi64) are scanned for the
+ * pair once per file: at exec (the program and its interpreter) and
+ * when one is mapped executable (abi_ppc_watch_file).  An ELF file's
+ * header and instructions are in its own byte order.
  */
 #define ABI_PPC_LI_R0	0x38000000U	/* addi r0,0,N */
 #define ABI_PPC_LI_MASK	0xffff0000U
@@ -139,9 +142,22 @@ static bool abi_ppc_probe_ok(u32 w)
 	       (rt < 9 || rt > 12);
 }
 
+/* a 16-, 32- or 64-bit field of an ELF file, big- or little-endian */
+static u64 abi_elf_get(const void *p, int size, bool le)
+{
+	switch (size) {
+	case 2:
+		return le ? get_unaligned_le16(p) : get_unaligned_be16(p);
+	case 4:
+		return le ? get_unaligned_le32(p) : get_unaligned_be32(p);
+	default:
+		return le ? get_unaligned_le64(p) : get_unaligned_be64(p);
+	}
+}
+
 /* the sc instructions in [start, end) of the file */
 static void abi_ppc_scan(struct file *file, struct abi_ppc_file *f,
-			 loff_t start, loff_t end, u32 *buf)
+			 loff_t start, loff_t end, u32 *buf, bool le)
 {
 	loff_t pos = start & ~3LL;
 	u32 prev = 0;
@@ -155,7 +171,7 @@ static void abi_ppc_scan(struct file *file, struct abi_ppc_file *f,
 		if (got < 4)
 			return;
 		for (i = 0; i < got / 4; i++) {
-			u32 w = be32_to_cpu((__force __be32)buf[i]);
+			u32 w = abi_elf_get(&buf[i], 4, le);
 
 			if (w == ABI_PPC_SC && pos + 4 * i > start &&
 			    abi_ppc_probe_ok(prev))
@@ -170,12 +186,16 @@ static void abi_ppc_scan(struct file *file, struct abi_ppc_file *f,
 static void abi_ppc_watch(struct file *file)
 {
 	struct inode *inode = file_inode(file);
-	struct elf32_phdr *ph = NULL;
 	struct abi_ppc_file *f;
-	struct elf32_hdr eh;
+	union {
+		struct elf32_hdr e32;
+		struct elf64_hdr e64;
+	} eh;
+	u8 *ph = NULL, *q;
 	loff_t pos = 0;
 	u32 *buf = NULL;
-	int i;
+	bool le, is64;
+	int i, phsz;
 
 	if (!(file->f_mode & FMODE_READ))
 		return;
@@ -193,28 +213,53 @@ static void abi_ppc_watch(struct file *file)
 		goto out;
 	}
 	list_add(&f->node, &abi_ppc_files);	/* (scanned once, even if not ELF) */
-	if (kernel_read(file, &eh, sizeof(eh), &pos) != sizeof(eh) ||
-	    memcmp(eh.e_ident, ELFMAG, SELFMAG) ||
-	    eh.e_ident[EI_CLASS] != ELFCLASS32 ||
-	    be16_to_cpu((__force __be16)eh.e_machine) != EM_PPC)
+	if (kernel_read(file, &eh, sizeof(eh), &pos) < (ssize_t)sizeof(eh.e32) ||
+	    memcmp(eh.e32.e_ident, ELFMAG, SELFMAG))
 		goto out;
-	i = be16_to_cpu((__force __be16)eh.e_phnum);
-	if (!i || i > 64 ||
-	    be16_to_cpu((__force __be16)eh.e_phentsize) != sizeof(*ph))
+	le = eh.e32.e_ident[EI_DATA] == ELFDATA2LSB;
+	is64 = eh.e32.e_ident[EI_CLASS] == ELFCLASS64;
+	phsz = is64 ? sizeof(struct elf64_phdr) : sizeof(struct elf32_phdr);
+	if (abi_elf_get(&eh.e32.e_machine, 2, le) != (is64 ? EM_PPC64 : EM_PPC))
 		goto out;
-	ph = kmalloc_array(i, sizeof(*ph), GFP_KERNEL);
+	if (is64) {
+		i = abi_elf_get(&eh.e64.e_phnum, 2, le);
+		pos = abi_elf_get(&eh.e64.e_phoff, 8, le);
+		if (abi_elf_get(&eh.e64.e_phentsize, 2, le) != phsz)
+			goto out;
+	} else {
+		i = abi_elf_get(&eh.e32.e_phnum, 2, le);
+		pos = abi_elf_get(&eh.e32.e_phoff, 4, le);
+		if (abi_elf_get(&eh.e32.e_phentsize, 2, le) != phsz)
+			goto out;
+	}
+	if (!i || i > 64)
+		goto out;
+	ph = kmalloc_array(i, phsz, GFP_KERNEL);
 	buf = kmalloc(ABI_PPC_SCAN_CHUNK, GFP_KERNEL);
-	pos = be32_to_cpu((__force __be32)eh.e_phoff);
-	if (!ph || !buf ||
-	    kernel_read(file, ph, i * sizeof(*ph), &pos) != i * sizeof(*ph))
+	if (!ph || !buf || kernel_read(file, ph, i * phsz, &pos) != i * phsz)
 		goto out;
 	while (i--) {
-		loff_t off = be32_to_cpu((__force __be32)ph[i].p_offset);
+		loff_t off, sz;
+		u32 type, flags;
 
-		if (be32_to_cpu((__force __be32)ph[i].p_type) == PT_LOAD &&
-		    (be32_to_cpu((__force __be32)ph[i].p_flags) & PF_X))
-			abi_ppc_scan(file, f, off, off +
-				be32_to_cpu((__force __be32)ph[i].p_filesz), buf);
+		q = ph + i * phsz;
+		if (is64) {
+			struct elf64_phdr *p = (void *)q;
+
+			type = abi_elf_get(&p->p_type, 4, le);
+			flags = abi_elf_get(&p->p_flags, 4, le);
+			off = abi_elf_get(&p->p_offset, 8, le);
+			sz = abi_elf_get(&p->p_filesz, 8, le);
+		} else {
+			struct elf32_phdr *p = (void *)q;
+
+			type = abi_elf_get(&p->p_type, 4, le);
+			flags = abi_elf_get(&p->p_flags, 4, le);
+			off = abi_elf_get(&p->p_offset, 4, le);
+			sz = abi_elf_get(&p->p_filesz, 4, le);
+		}
+		if (type == PT_LOAD && (flags & PF_X))
+			abi_ppc_scan(file, f, off, off + sz, buf, le);
 	}
 out:
 	mutex_unlock(&abi_ppc_lock);
@@ -222,11 +267,41 @@ out:
 	kfree(buf);
 }
 
-/* a 32-bit foreign program maps @file executable */
+/*
+ * A sigreturn to @pc with r9-r12 @hi (a signal frame's): back onto an
+ * sc, a call the signal interrupted is restarted, or the signal came
+ * between the uprobe before the sc and the sc.  The frame has r9-r12,
+ * but the entry loses them again, and the handler's own calls have
+ * replaced the copy the uprobe kept: keep the frame's for that sc.
+ */
+void abi_ppc_sigreturn_hi(struct abi_ctx *ctx, unsigned long pc,
+			  const unsigned long hi[4])
+{
+	u32 insn;
+
+	if (access_process_vm(current, pc, &insn, sizeof(insn),
+			      FOLL_FORCE) == sizeof(insn) &&	/* (execute-only) */
+	    insn == ABI_PPC_SC) {
+		memcpy(ctx->sv_hi, hi, sizeof(ctx->sv_hi));
+		ctx->sv_hi_pc = pc + 4;
+		ctx->sv_hi_li = false;
+	}
+}
+EXPORT_SYMBOL_GPL(abi_ppc_sigreturn_hi);
+
+/* a foreign program maps @file executable: a 32-bit one, or ppc_hi64 */
 void abi_ppc_watch_file(struct file *file)
 {
-	if (file && abi_user32(current_pt_regs()))
-		abi_ppc_watch(file);
+	struct abi_task *t;
+
+	if (!file)
+		return;
+	if (!abi_user32(current_pt_regs())) {
+		t = abi_task_current(false);
+		if (!t || !t->pers || !t->pers->ppc_hi64)
+			return;
+	}
+	abi_ppc_watch(file);
 }
 EXPORT_SYMBOL_GPL(abi_ppc_watch_file);
 

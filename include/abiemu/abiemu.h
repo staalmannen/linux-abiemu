@@ -205,6 +205,11 @@ struct abi_personality {
 	 * Called in atomic context.
 	 */
 	int  (*sparc_trap)(struct pt_regs *regs, unsigned int lvl);
+	/*
+	 * ppc64: the 64-bit programs too need r9-r12 kept across an sc
+	 * (OpenBSD's stubs keep a return guard there; core/ppc.c)
+	 */
+	bool ppc_hi64;
 
 	struct list_head	list;
 };

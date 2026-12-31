@@ -17,11 +17,11 @@ as Linux runs its own compat tasks):
 
 | module            | runs                                   | programs (Linux kernel)                         |
 |-------------------|----------------------------------------|-------------------------------------------------|
-| `abiemu.ko`       | core: interception, exec, signals      | x86-64, arm64, mips64 (both byte orders), sparc64, ppc64 (big-endian), riscv64, m68k |
+| `abiemu.ko`       | core: interception, exec, signals      | x86-64, arm64, mips64 (both byte orders), sparc64, ppc64 (both byte orders), riscv64, m68k |
 | `abi_bsd.ko`      | code shared by the BSDs                |                                                 |
-| `abi_freebsd.ko`  | FreeBSD ELF                            | amd64, i386 (x86-64); arm64, armv7 (arm64); powerpc64 (ppc64); riscv64 |
+| `abi_freebsd.ko`  | FreeBSD ELF                            | amd64, i386 (x86-64); arm64, armv7 (arm64); powerpc64 (ppc64); powerpc64le (ppc64le); riscv64 |
 | `abi_netbsd.ko`   | NetBSD ELF                             | amd64, i386 (x86-64); arm64, armv7 (arm64); evbmips N32 (mips64, mips64el); sparc64; evbppc (ppc64); riscv64 |
-| `abi_openbsd.ko`  | OpenBSD ELF                            | amd64, i386 (x86-64); arm64, armv7 (arm64); loongson, octeon (mips64el, mips64); sparc64; macppc (ppc64); riscv64 |
+| `abi_openbsd.ko`  | OpenBSD ELF                            | amd64, i386 (x86-64); arm64, armv7 (arm64); loongson, octeon (mips64el, mips64); sparc64; powerpc64, macppc (ppc64); riscv64 |
 | `abi_illumos.ko`  | illumos ELF (OmniOS, SmartOS, Tribblix…) | amd64, i386 (x86-64); sparcv9, V8+ (sparc64)  |
 | `abi_plan9.ko`    | Plan 9 (9front) a.out                  | amd64, 386 (x86-64); arm64, arm (arm64); spim, mips (mips64el, mips64); power64, power (ppc64); 68020 (m68k) |
 | `abi_p9net.ko`    | Plan 9 `/net` (`cs`, `tcp`, `udp`)     | with `abi_plan9.ko` (tested on x86-64 and arm64) |
@@ -128,7 +128,8 @@ scripts/fetch-roots.sh /srv/roots bsdmips64el  # mips64el NetBSD and OpenBSD
 scripts/fetch-roots.sh /srv/roots bsdmips64    # big-endian mips64 NetBSD and OpenBSD
 scripts/fetch-roots.sh /srv/roots bsdsparc64   # sparc64 NetBSD and OpenBSD
 scripts/fetch-roots.sh /srv/roots illumossparc # illumos SPARC (Tribblix packages)
-scripts/fetch-roots.sh /srv/roots bsdppc64     # FreeBSD powerpc64 (big-endian)
+scripts/fetch-roots.sh /srv/roots bsdppc64     # FreeBSD and OpenBSD powerpc64 (big-endian)
+scripts/fetch-roots.sh /srv/roots bsdppc64le   # FreeBSD powerpc64le
 scripts/fetch-roots.sh /srv/roots bsdppc       # 32-bit powerpc NetBSD and OpenBSD
 scripts/fetch-roots.sh /srv/roots bsdriscv64   # riscv64 FreeBSD, NetBSD and OpenBSD
 ```
@@ -397,8 +398,8 @@ make -C tests run-sparc64 KERNEL=/path/to/linux/vmlinux \
 ```
 
 `make -C tests run-ppc64` runs the workload and the threads tests on
-the FreeBSD powerpc64 root (`fetch-roots.sh tests/roots bsdppc64`) and
-on the 32-bit NetBSD and OpenBSD ones (`bsdppc`), and the Plan 9 power64
+the FreeBSD and OpenBSD powerpc64 roots (`fetch-roots.sh tests/roots
+bsdppc64`) and on the 32-bit NetBSD and OpenBSD ones (`bsdppc`), and the Plan 9 power64
 and power programs, in `qemu-system-ppc64 -M pseries -cpu
 POWER9`, with a big-endian kernel built from `ppc64_defconfig` (ELFv2,
 `COMPAT`) plus `FTRACE_SYSCALLS` and `KPROBES`, made with
@@ -408,6 +409,17 @@ POWER9`, with a big-endian kernel built from `ppc64_defconfig` (ELFv2,
 scripts/cross-build.sh build-ppc /path/to/linux powerpc powerpc64-linux-gnu-
 make -C tests run-ppc64 KERNEL=/path/to/linux/vmlinux \
 	BUSYBOX=/path/to/ppc64/busybox MODTOP=$PWD/build-ppc
+```
+
+`make -C tests run-ppc64le` does the same for FreeBSD powerpc64le
+(`fetch-roots.sh tests/roots bsdppc64le`) with a little-endian kernel
+(the same configuration with `CPU_LITTLE_ENDIAN`), made with
+`gcc-powerpc64le-linux-gnu`, and a static ppc64le busybox:
+
+```
+scripts/cross-build.sh build-ppcle /path/to/linux-le powerpc powerpc64le-linux-gnu-
+make -C tests run-ppc64le KERNEL=/path/to/linux-le/vmlinux \
+	BUSYBOX=/path/to/ppc64le/busybox MODTOP=$PWD/build-ppcle
 ```
 
 `make -C tests run-riscv64` runs the workload and the threads tests on
@@ -701,6 +713,16 @@ Working (tested):
   Linux's 32-bit values in their low half, which is the second word on
   big-endian. The workload, pthreads, kqueue, the process-shared test
   and robust mutexes pass (`make run-ppc64`).
+* OpenBSD 7.9 powerpc64 programs (big-endian too) on the same kernel:
+  the workload, pthreads and the time calls pass (`make run-ppc64`).
+  Errors come back in r0 as on macppc, the program starts with argc,
+  argv, envp and the AuxInfo in r3-r6, and every stub keeps a return
+  guard in r11 across the `sc`, which the uprobes described below keep
+  for 64-bit programs too.
+* FreeBSD 14.5 powerpc64le programs on a little-endian ppc64 kernel:
+  the workload, pthreads, kqueue, the process-shared test, robust
+  mutexes and the time calls pass (`make run-ppc64le`). The Plan 9
+  modules are not built there: 9front's power programs are big-endian.
 * Plan 9 power64 programs (`9c`/`9l`, `T_MAGIC`) on the same kernel:
   rc, the commands, notes and `9c` itself, cross-built by 9front's amd64
   compilers; the 27 checks pass (`make run-ppc64`). The call number is
@@ -790,6 +812,8 @@ Not done yet (roughly in order of importance):
 * BSD calls with times that are not emulated at all (on any
   architecture): `adjtime`, `ntp_*`, `mq_timedsend`/`mq_timedreceive`,
   `aio_suspend`, `recvmmsg`, `timerfd_*` and the System V IPC calls.
+* OpenBSD's `statfs`, `fstatfs` and `getfsstat` are not emulated, so
+  its `df` fails (on every architecture).
 * Other architectures (see "Architectures" below).
 
 ## Architectures
@@ -798,8 +822,9 @@ Everything runs on x86-64, with 32-bit x86 programs of illumos, Plan 9
 and the BSDs on the same kernel. FreeBSD, NetBSD, OpenBSD and Plan 9
 also run on arm64, NetBSD, OpenBSD and Plan 9 on mips64 of either
 byte order, NetBSD, OpenBSD and illumos (64- and 32-bit) on
-sparc64, FreeBSD and Plan 9 on big-endian ppc64, NetBSD, OpenBSD
-and Plan 9 32-bit powerpc programs on it, FreeBSD, NetBSD and
+sparc64, FreeBSD, OpenBSD and Plan 9 on big-endian ppc64, NetBSD,
+OpenBSD and Plan 9 32-bit powerpc programs on it, FreeBSD on
+little-endian ppc64, FreeBSD, NetBSD and
 OpenBSD on riscv64, and Plan 9 68020 programs on m68k. The plan, in
 this order:
 
@@ -841,11 +866,10 @@ this order:
    hardware: HP-UX on PA-RISC (Linux once had an HP-UX layer there, in
    `arch/parisc/hpux`, removed in 4.14) and AIX on POWER (XCOFF
    binaries whose system calls are imported from the kernel by name).
-6. **power64**: FreeBSD powerpc64 (big-endian) and Plan 9 power64
-   done, on a big-endian ppc64 kernel (NetBSD has no 64-bit powerpc
-   release). Still to do: OpenBSD powerpc64 and FreeBSD powerpc64le,
-   which are little-endian (a little-endian kernel and harness; the
-   module code should carry over), and AIX (see 5). **power**
+6. **power64**: FreeBSD powerpc64, OpenBSD powerpc64 (both
+   big-endian) and Plan 9 power64 done, on a big-endian ppc64 kernel
+   (NetBSD has no 64-bit powerpc release), and FreeBSD powerpc64le on
+   a little-endian one. Still to do: AIX (see 5). **power**
    (32-bit): Plan 9 `qc`/`ql`, NetBSD evbppc and OpenBSD macppc done,
    as 32-bit tasks on ppc64. FreeBSD dropped 32-bit powerpc after 14.
 7. **risc-v**: FreeBSD 14.5, NetBSD 11.1 (its first riscv64 release)
@@ -896,7 +920,7 @@ What a port needs (arm64 shows how):
   and the foreign roots of that architecture; with `ARCH=mips64el` or
   `ARCH=mips64`, `qemu-system-mips64el` or `qemu-system-mips64`
   `-M malta` with a kernel built for it, with `ARCH=sparc64`
-  `qemu-system-sparc64 -M sun4u`, with `ARCH=ppc64`
+  `qemu-system-sparc64 -M sun4u`, with `ARCH=ppc64` or `ARCH=ppc64le`
   `qemu-system-ppc64 -M pseries`, with `ARCH=riscv64`
   `qemu-system-riscv64 -M virt`, and with `ARCH=m68k`
   `qemu-system-m68k -M virt -cpu m68040`.

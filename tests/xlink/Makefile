@@ -119,7 +119,9 @@ CCP64 ?= powerpc64-linux-gnu-gcc
 LDP64 ?= powerpc64-linux-gnu-ld
 CFLAGSP64 = -O1 -fno-stack-protector -fno-pie -fno-builtin -mabi=elfv2
 FBP64 = $(ROOTS)/bsdppc64/freebsd
-PROGSP64 = $(if $(wildcard $(FBP64)/lib/libthr.so.3),$(foreach p,pthreads kqueue pshared robust time,ppc64/$(p)-freebsd))
+OBP64 = $(ROOTS)/bsdppc64/openbsd
+PROGSP64 = $(if $(wildcard $(FBP64)/lib/libthr.so.3),$(foreach p,pthreads kqueue pshared robust time,ppc64/$(p)-freebsd)) \
+	   $(if $(wildcard $(OBP64)/usr/lib/libc.so.*),$(foreach p,pthreads time,ppc64/$(p)-openbsd))
 
 ppc64: $(PROGSP64)
 
@@ -129,6 +131,31 @@ ppc64/%-freebsd: %.c start-freebsd-ppc64.S
 	$(CCP64) -mabi=elfv2 -c start-freebsd-ppc64.S -o ppc64/start-freebsd.o
 	$(LDP64) -o $@ -no-pie --dynamic-linker=/libexec/ld-elf.so.1 \
 	   ppc64/start-freebsd.o $@.o $(FBP64)/lib/libthr.so.3 $(FBP64)/lib/libc.so.7
+	printf '\011' | dd of=$@ bs=1 seek=7 conv=notrunc status=none
+
+ppc64/%-openbsd: %.c start-openbsd-ppc64.S
+	@mkdir -p ppc64
+	$(CCP64) $(CFLAGSP64) -DOS_OPENBSD -c $*.c -o $@.o
+	$(CCP64) -mabi=elfv2 -c start-openbsd-ppc64.S -o ppc64/start-openbsd.o
+	$(LDP64) -o $@ -no-pie --dynamic-linker=/usr/libexec/ld.so \
+	   --hash-style=sysv ppc64/start-openbsd.o $@.o \
+	   $(wildcard $(OBP64)/usr/lib/libpthread.so.*) $(wildcard $(OBP64)/usr/lib/libc.so.*)
+
+# little-endian powerpc64 against the ppc64le root (fetch-roots.sh
+# bsdppc64le), into ppc64le/, for a ppc64le guest
+CCP64LE ?= powerpc64le-linux-gnu-gcc
+LDP64LE ?= powerpc64le-linux-gnu-ld
+FBP64LE = $(ROOTS)/bsdppc64le/freebsd
+PROGSP64LE = $(if $(wildcard $(FBP64LE)/lib/libthr.so.3),$(foreach p,pthreads kqueue pshared robust time,ppc64le/$(p)-freebsd))
+
+ppc64le: $(PROGSP64LE)
+
+ppc64le/%-freebsd: %.c start-freebsd-ppc64.S
+	@mkdir -p ppc64le
+	$(CCP64LE) $(CFLAGSP64) -DOS_FREEBSD -c $*.c -o $@.o
+	$(CCP64LE) -c start-freebsd-ppc64.S -o ppc64le/start-freebsd.o
+	$(LDP64LE) -o $@ -no-pie --dynamic-linker=/libexec/ld-elf.so.1 \
+	   ppc64le/start-freebsd.o $@.o $(FBP64LE)/lib/libthr.so.3 $(FBP64LE)/lib/libc.so.7
 	printf '\011' | dd of=$@ bs=1 seek=7 conv=notrunc status=none
 
 # riscv64 against the riscv64 roots (fetch-roots.sh bsdriscv64), into
@@ -449,5 +476,5 @@ procctl-illumos: procctl.c
 clean:
 	rm -f procctl-illumos procctl-illumos.o pthreads-freebsd pthreads-netbsd pthreads-illumos sockets-illumos sockets-illumos.o doors-illumos doors-illumos.o procfs-illumos procfs-illumos.o pthreads-freebsd.o \
 	      pthreads-netbsd.o pthreads-illumos.o start-freebsd.o start-netbsd.o
-	rm -rf arm64 i386
-.PHONY: riscv64 i386 all clean
+	rm -rf arm64 i386 ppc64le
+.PHONY: riscv64 ppc64le i386 all clean

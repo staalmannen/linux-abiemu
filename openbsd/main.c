@@ -144,7 +144,26 @@ static void openbsd_exec_setup(struct pt_regs *regs)
 #elif defined(ABI_ARCH_SPARC)
 	/* (setregs(): all registers 0 but %sp, as Linux has them) */
 #elif defined(ABI_ARCH_PPC)
-	{
+	if (!abi_user32(regs)) {
+		/*
+		 * powerpc64 setregs(): r3 argc, r4 argv, r5 envp, r6 the
+		 * AuxInfo, r12 the entry (an ELFv2 function's TOC comes
+		 * from it); r7 is crt0's cleanup, none here
+		 */
+		unsigned long sp = abi_regs_sp(regs), e, v;
+		unsigned long argc = 0;
+
+		get_user(argc, (unsigned long __user *)sp);
+		regs->gpr[3] = argc;
+		regs->gpr[4] = sp + 8;
+		e = sp + 8 * (argc + 2);
+		regs->gpr[5] = e;
+		while (!get_user(v, (unsigned long __user *)e) && v)
+			e += 8;
+		regs->gpr[6] = e + 8;
+		regs->gpr[7] = 0;
+		regs->gpr[12] = regs->nip;
+	} else {
 		/*
 		 * setregs(): __start(argc, argv, envp, nenv), r1 32 below
 		 * where it rounds the stack to (cleanup, from ld.so, is r7)
@@ -183,6 +202,7 @@ static struct abi_personality openbsd_personality = {
 	.sysent		= openbsd_sysent,
 	.sysent32	= openbsd_sysent,
 	.errno_map	= openbsd_errno,
+	.ppc_hi64	= true,
 	.nerrno		= ARRAY_SIZE(openbsd_errno),
 	.data		= &openbsd_bsd_ops,
 	.decode		= abi_bsd_decode,

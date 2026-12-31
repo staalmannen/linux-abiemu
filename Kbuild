@@ -7,12 +7,13 @@ obj-m += p9net/
 obj-m += p9draw/
 else
 obj-m += bsd/
-# (on ppc64 for their 32-bit powerpc programs: NetBSD has no 64-bit
-# powerpc release, and OpenBSD's powerpc64 is little-endian)
+# (NetBSD on ppc64 for its 32-bit powerpc programs: it has no 64-bit
+# powerpc release; OpenBSD for those and its big-endian powerpc64 ones)
 obj-m += netbsd/
 obj-m += openbsd/
-# (not on sparc64 yet; on riscv64 the programs are APExp's)
-ifeq ($(CONFIG_SPARC64),)
+# (not on sparc64 yet, nor on little-endian ppc64: 9front's power and
+# power64 programs are big-endian; on riscv64 the programs are APExp's)
+ifeq ($(CONFIG_SPARC64)$(and $(CONFIG_PPC64),$(CONFIG_CPU_LITTLE_ENDIAN)),)
 obj-m += plan9/
 obj-m += p9net/
 obj-m += p9draw/

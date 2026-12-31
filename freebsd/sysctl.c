@@ -117,7 +117,9 @@ static int freebsd_sysctl_value(int what, void *buf, size_t want)
 #ifdef ABI_ARCH_PPC
 	case N_MACHINE:		return sc_str(buf, "powerpc");
 	case N_MACHINE_ARCH:	return sc_str(buf, abi_user32(current_pt_regs()) ?
-					      "powerpc" : "powerpc64");
+					      "powerpc" :
+					      IS_ENABLED(CONFIG_CPU_LITTLE_ENDIAN) ?
+					      "powerpc64le" : "powerpc64");
 	case N_CACHELINE:	return sc_int(buf, 128);
 #elif defined(ABI_ARCH_RISCV)
 	case N_MACHINE:		return sc_str(buf, "riscv");

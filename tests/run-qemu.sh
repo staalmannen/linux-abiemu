@@ -18,7 +18,7 @@
 #              script runs (e.g. "netfs 9pnet 9pnet_fd 9p")
 #   APPEND     extra kernel command line, e.g. "vga=0x318" for a frame buffer
 #   ARCH       x86_64 (default), arm64, mips64el, mips64 (big-endian),
-#              sparc64, ppc64 (big-endian), riscv64 or m68k: the guest's
+#              sparc64, ppc64 (big-endian), ppc64le, riscv64 or m68k: the guest's
 #              architecture
 #   MODTOP     where the abiemu modules were built (default: the source
 #              tree; for arm64, the cross build's tree)
@@ -113,8 +113,8 @@ riscv64)
 	# virt (KERNEL an Image), with QEMU's own OpenSBI
 	QEMU="qemu-system-riscv64 -M virt -cpu rv64"
 	CONSOLE=ttyS0 ;;
-ppc64)
-	# pseries (KERNEL a vmlinux), POWER9
+ppc64|ppc64le)
+	# pseries (KERNEL a vmlinux, of either byte order), POWER9
 	QEMU="qemu-system-ppc64 -M pseries,cap-cfpc=broken,cap-sbbc=broken,cap-ibs=broken,cap-ccf-assist=off -cpu POWER9"
 	CONSOLE=hvc0 ;;
 *)

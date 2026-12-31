@@ -1233,7 +1233,7 @@ void abi_sys_exit(void *data, struct pt_regs *regs, long ret)
 			 */
 			if (!abi_user32(regs))
 				set_thread_flag(TIF_ELF2ABI);
-			else if (p)
+			if (p && (abi_user32(regs) || p->ppc_hi64))
 				abi_ppc_watch_mm();	/* r9-r12 */
 #endif
 			if (p && setup && p->exec_setup)
