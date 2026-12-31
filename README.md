@@ -23,7 +23,7 @@ as Linux runs its own compat tasks):
 | `abi_netbsd.ko`   | NetBSD ELF                             | amd64, i386 (x86-64); arm64, armv7 (arm64); evbmips N32 (mips64, mips64el); sparc64; evbppc (ppc64); riscv64 |
 | `abi_openbsd.ko`  | OpenBSD ELF                            | amd64, i386 (x86-64); arm64, armv7 (arm64); loongson, octeon (mips64el, mips64); sparc64; macppc (ppc64); riscv64 |
 | `abi_illumos.ko`  | illumos ELF (OmniOS, SmartOS, Tribblix…) | amd64, i386 (x86-64); sparcv9, V8+ (sparc64)  |
-| `abi_plan9.ko`    | Plan 9 (9front) a.out                  | amd64, 386 (x86-64); arm64, arm (arm64); spim, mips (mips64el, mips64); power64, power (ppc64); 68020 (m68k) |
+| `abi_plan9.ko`    | Plan 9 (9front) a.out                  | amd64, 386 (x86-64); arm64, arm (arm64); spim, mips (mips64el, mips64); power64, power (ppc64); 68020 (m68k); riscv64 (compiled with APExp) |
 | `abi_p9net.ko`    | Plan 9 `/net` (`cs`, `tcp`, `udp`)     | with `abi_plan9.ko` (tested on x86-64 and arm64) |
 | `abi_p9draw.ko`   | Plan 9 `/dev/draw`, `/dev/mouse`, `/dev/cursor`, keyboard `/dev/cons` | the same; output on the Linux frame buffer |
 
@@ -843,8 +843,9 @@ this order:
    as 32-bit tasks on ppc64. FreeBSD dropped 32-bit powerpc after 14.
 7. **risc-v**: FreeBSD 14.5, NetBSD 11.1 (its first riscv64 release)
    and OpenBSD 7.9 done, on a riscv64 kernel; the workload and the
-   threads tests pass (`make run-riscv64`). 9front has no risc-v
-   compiler, so the Plan 9 modules are not built there. Still to do:
+   threads tests pass (`make run-riscv64`). Plan 9 programs run too:
+   9front has no risc-v compiler, but [APExp][8] has one, and what
+   9front's source needs besides (`sys/src/riscv64`). Still to do:
    illumos (an unofficial risc-v port only) and 32-bit risc-v.
 8. **m68k**: Plan 9 68020 programs (`2c`/`2l`) done, on a Linux m68k
    kernel (tested on QEMU's `virt` machine, a 68040; Atari, Amiga and
@@ -910,3 +911,4 @@ SourceForge, and the Glendix git sources on the same day from GitHub.
 [1]: http://linux-abi.sourceforge.net/
 [6]: https://github.com/anantn/glendix
 [7]: https://github.com/staalmannen/nativix
+[8]: https://github.com/staalmannen/APExp

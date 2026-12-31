@@ -1129,8 +1129,9 @@ compat tasks (`TIF_32BIT`, ELF `EM_PPC` or `Q_MAGIC`):
 ## riscv64
 
 The riscv64 port (`ABI_ARCH_RISCV`) is for a 64-bit riscv kernel with
-the generic entry code, and runs FreeBSD, NetBSD and OpenBSD programs
-(9front has no risc-v compiler, so the Plan 9 modules are left out):
+the generic entry code, and runs FreeBSD, NetBSD, OpenBSD and Plan 9
+programs (9front has no risc-v compiler: they are made with APExp's `jc`,
+`ja` and `jl`, which come from Inferno's):
 
 * Calls arrive by `ecall`. Linux takes its number from `a7`, copies
   `a0` to `orig_a0` and puts `-ENOSYS` in `a0` before the `sys_enter`
@@ -1171,6 +1172,15 @@ the generic entry code, and runs FreeBSD, NetBSD and OpenBSD programs
   enters with all registers 0 but `sp`, and its `ld.so` passes the
   cleanup in `a3`. FreeBSD's riscv64 programs have OS/ABI 0 in their
   header and are recognised by their ABI note.
+* Plan 9: there is no kernel to follow, so the ABI is what arm64's would
+  be with this compiler's registers. An a.out has the magic
+  `_MAGIC(HDR_MAGIC, 30)` and the text at 64 KB. The number is in `R8`
+  (`s0`, the register of the first argument and of the result), the
+  arguments are on the stack above the place for the link register, and
+  `ecall` enters. A program starts with the address of its Tos in `R8`.
+  A note's Ureg is the pc and `R1` to `R31`, then `status`, `cause` and
+  `tval`. The compiler keeps 32-bit values sign-extended, and so does
+  the kernel with a result. Registers are not kept over a call.
 
 ## m68k
 
