@@ -3,7 +3,7 @@ ccflags-y := -I$(src)/../include
 
 obj-m := abi_illumos.o
 abi_illumos-y := main.o sys.o signal.o mmapobj.o lwp.o socket.o door.o priv.o
-abi_illumos-y += procfs.o prctl.o
+abi_illumos-y += procfs.o prctl.o port.o
 # x86 only: the debug registers (watchpoints) and the i386 gates
 abi_illumos-$(CONFIG_X86_64) += watch.o compat32.o
 abi_illumos-$(CONFIG_SPARC64) += sparc.o pagewatch.o

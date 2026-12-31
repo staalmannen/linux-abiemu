@@ -31,3 +31,5 @@ nosigpipe-freebsd
 nosigpipe-netbsd
 pshared-illumos
 pshared32-omnios
+ports-illumos
+ports32-omnios

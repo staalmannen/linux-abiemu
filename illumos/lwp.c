@@ -279,7 +279,7 @@ static int il_unpark(u32 id)
  * the time left is written back.  1: unpark(id), 2: unpark_all(ids, n).
  */
 /* a timespec of the caller's model (two 32-bit words for 32-bit code) */
-static int il_get_ts(unsigned long uaddr, struct __kernel_timespec *k)
+int il_get_ts(unsigned long uaddr, struct __kernel_timespec *k)
 {
 	if (abi_user32(current_pt_regs())) {
 		s32 t[2];

@@ -517,6 +517,12 @@ Working (tested):
   `SIGINFO` is Linux signal 32 (so `dd` reports on `kill -INFO`), and
   `sigaction` on the illumos signals that are never sent here
   (`SIGWAITING`, `SIGLWP`, `SIGCANCEL`, ...) succeeds without effect.
+* illumos event ports (`port_create`, `port_associate`, `port_get`,
+  `port_getn`, `port_send`, `port_sendn`, `port_alert`,
+  `port_dissociate`): user events, one-shot descriptor events (a blocked
+  `port_get` wakes when a watched descriptor becomes ready), file watches
+  (`PORT_SOURCE_FILE`: access, modification, attribute change, removal)
+  and alert mode, in 64- and 32-bit programs (`tests/xlink/ports.c`).
 * illumos: `mmapobj` (how `ld.so.1` maps libraries), fast traps
   (`int $0xd2`: `gethrtime`, `gettimeofday`), LWPs (`lwp_create` held
   until `lwp_continue`, park/unpark, `lwp_wait`), the kernel side of
@@ -787,8 +793,11 @@ Not done yet (roughly in order of importance):
   `PCUNKILL`, watchpoints on larger areas than the debug registers cover
   or on the kernel's accesses outside system calls; `usage`, `xmap`; door
   unreferenced notifications (`DOOR_UNREF`),
-  setting privileges (accepted, no effect), event ports, `lwp_suspend`
-  of a running LWP.
+  setting privileges (accepted, no effect), `lwp_suspend` of a running
+  LWP; event ports for timers, asynchronous I/O and message queues
+  (`PORT_SOURCE_TIMER`, `_AIO`, `_MQ`), file watches that are noticed
+  rather than looked for every 100 ms, and a port's own `poll` seeing
+  ready descriptors (it sees only queued user events and alerts).
 * BSD kqueue: `EVFILT_AIO`, `EVFILT_FS`, `EVFILT_EMPTY`, OpenBSD's
   `EVFILT_DEVICE`/`EXCEPT`, `NOTE_TRACK`; files and vnodes are checked
   every 100 ms rather than notified; a kqueue is shared with a forked child

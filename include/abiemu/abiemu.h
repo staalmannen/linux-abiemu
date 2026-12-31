@@ -333,6 +333,7 @@ static inline int abi_get_lsigset(struct abi_ctx *ctx, u64 *set,
 
 /* Generic helpers */
 int abi_errno(const struct abi_personality *p, long err);
+int abi_errno_result(const struct abi_personality *p, long err);
 
 struct kstat;
 int abi_stat_fd(int fd, struct kstat *st);

@@ -310,6 +310,8 @@ long il_lwp_sema_trywait(struct abi_ctx *ctx);
 long il_lwp_sema_post(struct abi_ctx *ctx);
 long il_lwp_sema_timedwait(struct abi_ctx *ctx);
 long il_lwp_rwlock_sys(struct abi_ctx *ctx);
+int il_get_ts(unsigned long uaddr, struct __kernel_timespec *k);
+long il_port(struct abi_ctx *ctx);
 void illumos_lwp_fork_child(struct abi_ctx *parent, struct pt_regs *child);
 void illumos_lwp_fork_task(struct abi_ctx *parent, struct task_struct *child);
 void illumos_lwp_fork_return(struct pt_regs *regs);

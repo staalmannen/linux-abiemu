@@ -838,6 +838,21 @@ int abi_errno(const struct abi_personality *p, long err)
 }
 EXPORT_SYMBOL_GPL(abi_errno);
 
+/*
+ * The same for a result register: errors below 35 are numbered as in
+ * Linux on every system here; one above with no mapping becomes EIO.
+ * (A mapping to the same number, such as illumos' ETIME, is kept.)
+ */
+int abi_errno_result(const struct abi_personality *p, long err)
+{
+	unsigned int e = -err;
+
+	if (e < p->nerrno && p->errno_map[e])
+		return p->errno_map[e];
+	return e < 35 ? e : EIO;
+}
+EXPORT_SYMBOL_GPL(abi_errno_result);
+
 /* The system call is over; hand the result to the foreign program. */
 static void abi_finish(struct abi_ctx *ctx, long ret, const char *how)
 {

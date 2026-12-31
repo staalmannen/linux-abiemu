@@ -142,10 +142,7 @@ static void illumos_set_result(struct abi_ctx *ctx, long ret)
 	struct pt_regs *regs = ctx->regs;
 
 	if (abi_is_error(ret)) {
-		int err = abi_errno(ctx->pers, ret);
-
-		if (err == -ret && err > 34)	/* no SVR4 equivalent */
-			err = EIO;
+		int err = abi_errno_result(ctx->pers, ret);
 		regs->ax = err;
 		regs->flags |= X86_EFLAGS_CF;
 	} else {

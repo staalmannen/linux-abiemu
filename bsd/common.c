@@ -134,10 +134,7 @@ void abi_bsd_set_result(struct abi_ctx *ctx, long ret)
 
 #ifdef ABI_ARCH_ARM64
 	if (abi_is_error(ret)) {
-		int err = abi_errno(ctx->pers, ret);
-
-		if (err == -ret && err >= 35)
-			err = EIO;
+		int err = abi_errno_result(ctx->pers, ret);
 		regs->regs[0] = err;
 		regs->pstate |= ABI_PSR_C;
 	} else {
@@ -152,10 +149,7 @@ void abi_bsd_set_result(struct abi_ctx *ctx, long ret)
 #elif defined(ABI_ARCH_MIPS)
 	/* v0, with a3 set for an error (and v1 a second value) */
 	if (abi_is_error(ret)) {
-		int err = abi_errno(ctx->pers, ret);
-
-		if (err == -ret && err >= 35)
-			err = EIO;
+		int err = abi_errno_result(ctx->pers, ret);
 		regs->regs[2] = err;
 		regs->regs[7] = 1;
 	} else {
@@ -171,10 +165,7 @@ void abi_bsd_set_result(struct abi_ctx *ctx, long ret)
 #elif defined(ABI_ARCH_SPARC)
 	/* %o0, with the carry set for an error (and %o1 a second value) */
 	if (abi_is_error(ret)) {
-		int err = abi_errno(ctx->pers, ret);
-
-		if (err == -ret && err >= 35)
-			err = EIO;
+		int err = abi_errno_result(ctx->pers, ret);
 		regs->u_regs[UREG_I0] = err;
 		regs->tstate |= ABI_TSTATE_CARRY;
 	} else {
@@ -192,10 +183,7 @@ void abi_bsd_set_result(struct abi_ctx *ctx, long ret)
 #elif defined(ABI_ARCH_PPC)
 	/* r3, with CR0[SO] set for an error (and r4 a second value) */
 	if (abi_is_error(ret)) {
-		int err = abi_errno(ctx->pers, ret);
-
-		if (err == -ret && err >= 35)
-			err = EIO;
+		int err = abi_errno_result(ctx->pers, ret);
 		regs->gpr[3] = err;
 		regs->ccr |= ABI_PPC_SO;
 	} else {
@@ -216,10 +204,7 @@ void abi_bsd_set_result(struct abi_ctx *ctx, long ret)
 #elif defined(ABI_ARCH_RISCV)
 	/* a0, with t0 1 for an error and 0 otherwise (a1 a second value) */
 	if (abi_is_error(ret)) {
-		int err = abi_errno(ctx->pers, ret);
-
-		if (err == -ret && err >= 35)
-			err = EIO;
+		int err = abi_errno_result(ctx->pers, ret);
 		regs->a0 = err;
 		if (!abi_bsd_ops(ctx)->rv_pc_err)
 			regs->t0 = 1;
@@ -232,11 +217,8 @@ void abi_bsd_set_result(struct abi_ctx *ctx, long ret)
 	}
 #else
 	if (abi_is_error(ret)) {
-		int err = abi_errno(ctx->pers, ret);
-
-		/* a Linux errno nobody has a BSD equivalent for */
-		if (err == -ret && err >= 35)
-			err = EIO;
+		/* (a Linux errno nobody has a BSD equivalent for: EIO) */
+		int err = abi_errno_result(ctx->pers, ret);
 		regs->ax = err;
 		regs->flags |= X86_EFLAGS_CF;
 	} else {

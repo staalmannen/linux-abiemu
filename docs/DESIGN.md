@@ -1536,6 +1536,31 @@ task's own copy of the TLS descriptors and sets its `%gs` selector,
 which the context switch loads before it first runs. The rest of
 `/proc` for 32-bit programs is still to come.
 
+## illumos event ports
+
+`illumos/port.c`. A port is an anonymous-inode descriptor with a queue
+of user events, a list of associations and an alert. Descriptor
+associations are one-shot, as on illumos: `port_get` calls each
+associated file's `poll` and reports and drops the ready ones. To wait,
+it registers on the wait queues of every associated file and of the
+port with the kernel's `poll_wqueues`, as `select` does, and sleeps
+until one of them wakes it, a new association or event arrives, or the
+time is up; then it looks again. File watches compare the times from
+`stat` with those given (or those at association) and report a missing
+or replaced file as `FILE_DELETE`. Nothing notifies them, so a getter
+with file watches looks every 100 ms.
+
+`port` is a two-result call (`SE_64RVAL`): `port_getn` returns the count
+and, on a timeout, `ETIME` as the second result rather than as an error.
+A 32-bit program gets the two in two registers; a 64-bit one in one
+64-bit register laid out as illumos' `rval_t`, so the first result is
+the low half on x86 and the high half on SPARC, even for
+`port_create`'s descriptor.
+
+Error numbers that a personality maps to the same value as Linux's (for
+illumos `ENOSTR`, `ENODATA`, `ETIME`, `ENOSR`) are kept; only unmapped
+ones above 34 become `EIO` (`abi_errno_result`).
+
 ## illumos doors
 
 `illumos/door.c` does doors in the module. A door is a file of a small
