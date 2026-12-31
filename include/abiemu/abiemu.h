@@ -577,12 +577,15 @@ struct abi_linux_sigframe {
 	struct ucontext		uc;
 };
 
+/* (riscv64 as well, with ra at the vdso's rt_sigreturn, and all of it there) */
+#ifdef ABI_ARCH_ARM64
 /*
  * What is always there: Linux pushes only as much of __reserved as it has
  * records for, so near the top of a stack the whole struct is not mapped.
  */
 #define ABI_SIGFRAME_COPY \
 	offsetof(struct abi_linux_sigframe, uc.uc_mcontext.__reserved)
+#endif
 #endif
 
 #ifndef ABI_SIGFRAME_COPY

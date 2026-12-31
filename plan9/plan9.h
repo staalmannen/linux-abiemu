@@ -47,6 +47,15 @@ static inline void p9_ksys_args(struct pt_regs *r, unsigned long a0,
 	r->gpr[3] = a0; r->gpr[4] = a1; r->gpr[5] = a2;
 	r->gpr[6] = a3; r->gpr[7] = a4;
 }
+#elif defined(ABI_ARCH_RISCV)
+#define P9_KSYS(name)	"__riscv_sys_" name
+static inline void p9_ksys_args(struct pt_regs *r, unsigned long a0,
+				unsigned long a1, unsigned long a2,
+				unsigned long a3, unsigned long a4)
+{
+	r->orig_a0 = r->a0 = a0; r->a1 = a1; r->a2 = a2;
+	r->a3 = a3; r->a4 = a4;
+}
 #elif defined(ABI_ARCH_M68K)
 /*
  * no syscall wrappers on m68k either; p9_ksym() finds the sys_*() in
@@ -122,6 +131,15 @@ static inline long p9_ksys_call(void *fn, const struct pt_regs *r)
 #define P9_UTZERO	0x1000UL
 #define P9_DATARND	0x1000UL
 #define P9_TOS_PAGE	((64UL << 30) - PAGE_SIZE)
+#elif defined(ABI_ARCH_RISCV)
+/*
+ * riscv64 binaries (jl, of APExp; 9front has none): as arm64's, with the
+ * next free magic number.  64 GB is in reach of Sv39 too.
+ */
+#define P9_MAGIC	0x8e17		/* _MAGIC(HDR_MAGIC, 30) */
+#define P9_UTZERO	0x10000UL
+#define P9_DATARND	0x10000UL
+#define P9_TOS_PAGE	((64UL << 30) - PAGE_SIZE)
 #elif defined(ABI_ARCH_MIPS) || defined(ABI_ARCH_M68K)
 /*
  * no 64-bit Plan 9 programs on mips: 9front has no mips64 compiler;
@@ -190,7 +208,8 @@ static inline long p9_ksys_call(void *fn, const struct pt_regs *r)
 #define P9_TOS386_PID	48
 
 /*
- * a call's result: in RARG (AX, R0, R3), but in R1 on mips, sign-extended
+ * a call's result: in RARG (AX, R0, R3; on riscv R8, which is s0, and not
+ * Linux's a0), but in R1 on mips, sign-extended
  * as an o32 task's registers must be; on power as it is, -1 included
  * (not Linux's positive errno with CR0.SO)
  */
@@ -201,6 +220,8 @@ static inline void p9_set_ret(struct pt_regs *regs, unsigned long v)
 #elif defined(ABI_ARCH_PPC)
 	regs->gpr[3] = abi_user32(regs) ? (long)(s32)v : v;
 	regs->ccr &= ~ABI_PPC_SO;
+#elif defined(ABI_ARCH_RISCV)
+	regs->s0 = v;
 #else
 	abi_regs_set_ret(regs, v);
 #endif
@@ -300,6 +321,13 @@ struct p9_ureg {
 	u64	r[32];
 };
 #define P9_UREG_SP(u)	((u)->r[1])
+#elif defined(ABI_ARCH_RISCV)
+/* APExp's /riscv64/include/ureg.h: r[0] is the pc, r[2] the sp */
+struct p9_ureg {
+	u64	r[32];
+	u64	status, cause, tval;
+};
+#define P9_UREG_SP(u)	((u)->r[2])
 #elif defined(ABI_ARCH_MIPS)
 /*
  * /spim/include/ureg.h: status, pc, sp, cause, badvaddr, tlbvirt, hi,
