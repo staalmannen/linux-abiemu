@@ -145,7 +145,7 @@ int semop(int id, struct sembuf *ops, unsigned long n);
 int semctl(int id, int num, int cmd, ...);
 int msgget(long key, int flags);
 int msgsnd(int id, const void *msg, unsigned long size, int flags);
-long msgrcv(int id, void *msg, unsigned long size, long type, int flags);
+long msgrcv(int id, void *msg, unsigned long size, long type, int flags);	/* (OpenBSD: int) */
 int msgctl(int id, int cmd, struct msqid_ds *buf);
 int fork(void);
 int getpid(void);
@@ -179,7 +179,9 @@ static void check(int ok, const char *what)
 /* a time of now, or within a minute of it */
 static int recent(bsd_time_t t)
 {
-	bsd_time_t now = time(0);
+	bsd_time_t now = 0;
+
+	time(&now);		/* (a 32-bit powerpc time_t comes back in r3:r4) */
 
 	return t <= now && t > now - 60;
 }
@@ -274,9 +276,9 @@ static void test_msg(void)
 	      ds.msg_lspid == getpid() && recent(ds.msg_stime),
 	      "msg id structure");
 	m.type = 0; m.text[0] = 0;
-	check(msgrcv(id, &m, sizeof(m.text), 0, 0) == 4 && m.type == 7 &&
+	check((int)msgrcv(id, &m, sizeof(m.text), 0, 0) == 4 && m.type == 7 &&
 	      !strcmp(m.text, "abc"), "msgrcv");
-	check(msgrcv(id, &m, sizeof(m.text), 0, IPC_NOWAIT) == -1,
+	check((int)msgrcv(id, &m, sizeof(m.text), 0, IPC_NOWAIT) == -1,
 	      "msgrcv empty queue");
 	check(msgctl(id, IPC_STAT, &ds) == 0 && ds.msg_qnum == 0,
 	      "msg queue empty");

@@ -521,6 +521,11 @@ long bsd_sys_semctl(struct abi_ctx *ctx)
 		if (get_user(v, (s32 __user *)ua))
 			return -EFAULT;
 		arg = (u32)v;
+		/* a 64-bit big-endian kernel takes it from the union's
+		 * memory image: the upper half */
+		if (IS_ENABLED(CONFIG_64BIT) && IS_ENABLED(CONFIG_CPU_BIG_ENDIAN) &&
+		    !abi_user32(ctx->regs))
+			arg <<= 32;
 		break;
 	}
 	case GETALL:		/* unsigned short *array */

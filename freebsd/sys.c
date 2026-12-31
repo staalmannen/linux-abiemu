@@ -243,6 +243,28 @@ static long freebsd_sys_fstatfs(struct abi_ctx *ctx)
 	return freebsd_statfs_post(ctx, abi_bsd_statfs(ctx->args[0], 0, gap));
 }
 
+/* getfsstat(buf, bufsize, mode): the root, the only one reported */
+static long freebsd_sys_getfsstat(struct abi_ctx *ctx)
+{
+	char __user *root;
+	void __user *gap;
+	long ret;
+
+	if (!ctx->args[0])
+		return 1;
+	if (ctx->args[1] < sizeof(struct freebsd_statfs))
+		return 0;
+	root = abi_gap_str(ctx, "/");
+	gap = abi_gap(ctx, sizeof(struct statfs));
+	if (!root)
+		return -EFAULT;
+	ctx->args[1] = ctx->args[0];	/* where the post routine stores */
+	ctx->priv[0] = (unsigned long)gap;
+	ret = freebsd_statfs_post(ctx, abi_bsd_statfs(-1, (unsigned long)root,
+						      gap));
+	return ret ?: 1;
+}
+
 /* F_DUP2FD is FreeBSD's own; record locks are not translated yet. */
 static long freebsd_sys_fcntl(struct abi_ctx *ctx)
 {
@@ -1034,6 +1056,7 @@ const struct abi_sysent freebsd_sysent[] = {
 	S(clock_settime) = ABI_EMUL("clock_settime", 2, freebsd_sys_clock_settime),
 	S(settimeofday)	= ABI_EMUL("settimeofday", 2, bsd_sys_settimeofday),
 	S(utimes)	= ABI_EMUL("utimes", 2, bsd_sys_utimes),
+	S(getfsstat)	= ABI_EMUL("getfsstat", 3, freebsd_sys_getfsstat),
 	/* System V IPC */
 	S(semget)	= ABI_EMUL("semget", 3, bsd_sys_semget),
 	S(semop)	= ABI_EMUL("semop", 3, bsd_sys_semop),

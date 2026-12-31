@@ -35,7 +35,7 @@ else
 fi
 echo "== misc"
 expr 3 + 4; hostname; date +%Y; test -d /bin && echo isdir; echo $$ > /dev/null; pwd; cd /usr && pwd
-df / 2>&1 | head -3; df / 2>/dev/null | awk 'NR == 2 { print "df on:", $NF, ($2 > 0 ? "sized" : "empty") }'
+df / 2>&1 | sed 3q; df / 2>/dev/null | sed -n -E '2s|^[^ ]+ +[1-9][0-9]* .* /$|df on: / sized|p'
 stty -a < /dev/console 2>&1 | head -2
 kenv 2>&1 | head -1; nproc; uuidgen | wc -c 2>&1; id 2>&1; ls /usr/bin | head -20 | tr '\n' ' '
 echo; echo "== here-doc"
