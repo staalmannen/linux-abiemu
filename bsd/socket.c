@@ -230,12 +230,33 @@ static long bsd_socket_post(struct abi_ctx *ctx, long ret)
 /*
  * socket(), socketpair()
  */
+/*
+ * The BSDs number the socket types 1 stream, 2 datagram, 3 raw, 4 rdm,
+ * 5 seqpacket; so does Linux, except on mips (stream 2, datagram 1).
+ */
+static const u8 bsd_socktypes[] = {
+	[1] = SOCK_STREAM, [2] = SOCK_DGRAM, [3] = SOCK_RAW, [4] = SOCK_RDM,
+	[5] = SOCK_SEQPACKET,
+};
+
+static int bsd_socktype_out(int lt)
+{
+	int i;
+
+	for (i = 1; i < ARRAY_SIZE(bsd_socktypes); i++)
+		if (bsd_socktypes[i] == lt)
+			return i;
+	return lt;
+}
+
 static int bsd_socket_type(struct abi_ctx *ctx, unsigned int type)
 {
 	const struct abi_bsd_ops *ops = abi_bsd_ops(ctx);
 	int t = type & ~(ops->sock_cloexec | ops->sock_nonblock);
 
 	t &= 0xff;		/* drop NetBSD SOCK_NOSIGPIPE, OpenBSD SOCK_DNS... */
+	if (t > 0 && t < ARRAY_SIZE(bsd_socktypes))
+		t = bsd_socktypes[t];
 	if (type & ops->sock_cloexec)
 		t |= SOCK_CLOEXEC;
 	if (type & ops->sock_nonblock)
@@ -926,12 +947,14 @@ static long bsd_getsockopt_post(struct abi_ctx *ctx, long ret)
 {
 	int v;
 
-	if (ret || ctx->priv[0] != 1)
+	if (ret || !ctx->priv[0])
 		return ret;
-	/* SO_ERROR holds an errno, SO_TYPE needs no change */
+	/* SO_ERROR holds an errno, SO_TYPE a type (different on mips) */
 	if (get_user(v, (int __user *)ctx->args[3]))
 		return -EFAULT;
-	if (v)
+	if (ctx->priv[0] == 2)
+		v = bsd_socktype_out(v);
+	else if (v)
 		v = abi_errno(ctx->pers, -v);
 	return put_user(v, (int __user *)ctx->args[3]) ? -EFAULT : 0;
 }
@@ -958,7 +981,8 @@ long bsd_sys_getsockopt(struct abi_ctx *ctx)
 
 	if (!bsd_sockopt(ctx, &level, &name))
 		return -ENOPROTOOPT;
-	ctx->priv[0] = level == SOL_SOCKET && name == SO_ERROR;
+	ctx->priv[0] = level != SOL_SOCKET ? 0 : name == SO_ERROR ? 1 :
+		       name == SO_TYPE ? 2 : 0;
 	ctx->post = bsd_getsockopt_post;
 	return abi_native5(ctx, __NR_getsockopt, ctx->args[0], level, name,
 			   ctx->args[3], ctx->args[4]);
