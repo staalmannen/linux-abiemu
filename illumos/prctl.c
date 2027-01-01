@@ -52,13 +52,6 @@
 #include <abiemu/bsd.h>
 #include "illumos.h"
 
-/* task_work_add(): sparc64 kernels do not export it, the core finds it */
-#ifdef ABI_ARCH_SPARC
-#define il_task_work_add	abi_task_work_add
-#else
-#define il_task_work_add	task_work_add
-#endif
-
 static DEFINE_XARRAY(ilctls);
 static DEFINE_MUTEX(ilctls_lock);		/* creating and removing */
 

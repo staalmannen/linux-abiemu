@@ -532,7 +532,9 @@ Working (tested):
   ways, results too big for the caller's buffer in a new mapping, more
   server threads when they run out, `door_info`, `door_ucred`,
   `door_revoke`, `door_bind`, `door_setparam`, and `fattach`/`fdetach`
-  (`stat` shows `S_IFDOOR`). `ucred_get()` and `getpeerucred()` (the
+  (`stat` shows `S_IFDOOR`), and the calls that tell a server nobody
+  else holds its door any more (`DOOR_UNREF`, `DOOR_UNREF_MULTI`).
+  `ucred_get()` and `getpeerucred()` (the
   process at the other end of a Unix socket, which `pfiles` shows as
   "peer:"). `privsys` and `zone` answer as much as libc's
   `ucred_*` and `priv_*` need (the global zone; root holds every
@@ -794,8 +796,8 @@ Working (tested):
 Not done yet (roughly in order of importance):
 * illumos: signal stops for a signal taken by `sigwait()`, watchpoints on
   larger areas than the debug registers cover
-  or on the kernel's accesses outside system calls; door
-  unreferenced notifications (`DOOR_UNREF`),
+  or on the kernel's accesses outside system calls; privilege sets in
+  `door_ucred()`, cancelling a server thread whose caller gave up,
   setting privileges (accepted, no effect), `lwp_suspend` of a running
   LWP; event ports for timers, asynchronous I/O and message queues
   (`PORT_SOURCE_TIMER`, `_AIO`, `_MQ`), file watches that are noticed

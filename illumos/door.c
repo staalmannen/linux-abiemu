@@ -17,8 +17,14 @@
  * Server threads wait in the pool of their process (or of a
  * DOOR_PRIVATE door they bound to with door_bind()).  Descriptors are
  * passed as on illumos: the file itself goes along, DOOR_RELEASE
- * closes the sender's.  Not done: unreferenced notifications
- * (door_unref() just waits), door_ucred() privilege sets.
+ * closes the sender's.  Not done: door_ucred() privilege sets.
+ *
+ * Unreferenced notifications (DOOR_UNREF, DOOR_UNREF_MULTI): when closing
+ * a descriptor leaves one reference to the door, its server procedure is
+ * called with DOOR_UNREF_DATA, by a thread of libc's that waits in
+ * door_unref().  References are the counts of the door's open files and
+ * the paths it is attached to.  A close is seen by the files' ->flush,
+ * before the count drops, so task work looks at the count afterwards.
  */
 #include <linux/fs.h>
 #include <linux/fs_context.h>
@@ -35,6 +41,7 @@
 #include <linux/sched/signal.h>
 #include <linux/sched/task.h>
 #include <linux/wait.h>
+#include <linux/task_work.h>
 #include "illumos.h"
 
 #define DOOR_CREATE	0
@@ -70,6 +77,7 @@
 #define DOOR_RELEASE		0x40000
 
 #define DOOR_QUERY		(-2)
+#define DOOR_UNREF_DATA		1	/* data_ptr of a notification */
 
 #define DOOR_PARAM_DESC_MAX	1
 #define DOOR_PARAM_DATA_MAX	2
@@ -172,6 +180,10 @@ struct il_dpool {
 	struct list_head	calls;
 	int			waiting;
 	wait_queue_head_t	wq;
+	/* process pools: the process's DOOR_UNREF doors (no references) */
+	struct list_head	udoors;
+	wait_queue_head_t	uwq;	/* door_unref() */
+	struct task_struct	*uthread;	/* (only compared) */
 };
 
 struct il_door {
@@ -183,6 +195,22 @@ struct il_door {
 	u32			attr;
 	bool			revoked;
 	size_t			desc_max, data_min, data_max;
+	/* unreferenced notifications; under door_lock */
+	struct list_head	files;		/* il_dfile */
+	int			nmounts;	/* paths it is attached to */
+	int			active;		/* calls being made */
+	struct il_dpool		*upool;		/* the server's process pool */
+	struct list_head	unode;		/* in upool->udoors */
+	bool			dropping;	/* a close: look at the count */
+	bool			unref;		/* to be notified */
+};
+
+/* an open file of a door: its private_data */
+struct il_dfile {
+	struct list_head	node;
+	struct file		*file;
+	struct il_door		*door;
+	bool			flushed;	/* its last close was seen */
 };
 
 enum { CALL_QUEUED, CALL_TAKEN, CALL_DONE };
@@ -197,6 +225,7 @@ struct il_dcall {
 	/* arguments */
 	void			*data;
 	size_t			size;
+	bool			unref;		/* a notification, no data */
 	struct file		**files;
 	unsigned int		nfiles;
 	struct pid		*client;
@@ -238,6 +267,8 @@ static struct il_dpool *pool_new(pid_t key)
 	p->key = key;
 	INIT_LIST_HEAD(&p->calls);
 	init_waitqueue_head(&p->wq);
+	INIT_LIST_HEAD(&p->udoors);
+	init_waitqueue_head(&p->uwq);
 	return p;
 }
 
@@ -284,7 +315,11 @@ static void door_release(struct kref *k)
 {
 	struct il_door *d = container_of(k, struct il_door, ref);
 
+	spin_lock(&door_lock);
+	list_del(&d->unode);
+	spin_unlock(&door_lock);
 	pool_put(d->pool);
+	pool_put(d->upool);
 	put_pid(d->owner);
 	kfree(d);
 }
@@ -293,6 +328,90 @@ static void door_put(struct il_door *d)
 {
 	if (d)
 		kref_put(&d->ref, door_release);
+}
+
+static struct il_door *file_door(struct file *f)
+{
+	return ((struct il_dfile *)f->private_data)->door;
+}
+
+/*
+ * Unreferenced doors
+ */
+
+/* the references to @d: descriptors, files in flight, paths (door_lock) */
+static unsigned long door_refs(struct il_door *d)
+{
+	unsigned long n = d->nmounts;
+	struct il_dfile *df;
+
+	list_for_each_entry(df, &d->files, node)
+		n += file_count(df->file);
+	return n;
+}
+
+/* a reference is about to go: if it is the last but one, notify (door_lock) */
+static void unref_drop(struct il_door *d)
+{
+	if ((d->attr & (DOOR_UNREF | DOOR_UNREF_MULTI)) && door_refs(d) > 1)
+		d->dropping = true;
+}
+
+/* references have gone, or a call has ended (door_lock) */
+static void unref_check(struct il_door *d)
+{
+	if (!d->dropping || d->active || door_refs(d) != 1)
+		return;
+	d->dropping = false;
+	d->attr &= ~DOOR_UNREF;		/* once; DOOR_UNREF_MULTI stays */
+	d->unref = true;
+	wake_up(&d->upool->uwq);
+}
+
+struct unref_work {
+	struct callback_head	cb;
+	struct il_door		*door;
+};
+
+static void unref_work_fn(struct callback_head *cb)
+{
+	struct unref_work *w = container_of(cb, struct unref_work, cb);
+
+	spin_lock(&door_lock);
+	unref_check(w->door);
+	spin_unlock(&door_lock);
+	door_put(w->door);
+	kfree(w);
+}
+
+/* closing a descriptor, also by exec or exit: the reference goes next */
+static int door_flush(struct file *file, fl_owner_t id)
+{
+	struct il_door *d = file_door(file);
+	struct unref_work *w;
+	bool drop;
+
+	if (!(READ_ONCE(d->attr) & (DOOR_UNREF | DOOR_UNREF_MULTI)))
+		return 0;
+	spin_lock(&door_lock);
+	if (file_count(file) == 1)
+		((struct il_dfile *)file->private_data)->flushed = true;
+	unref_drop(d);
+	drop = d->dropping;
+	spin_unlock(&door_lock);
+	if (!drop)
+		return 0;
+	w = kmalloc(sizeof(*w), GFP_KERNEL);
+	if (!w)
+		return 0;
+	init_task_work(&w->cb, unref_work_fn);
+	kref_get(&d->ref);
+	w->door = d;
+	if (il_task_work_add(current, &w->cb, TWA_RESUME)) {
+		door_put(d);
+		kfree(w);
+	}
+	return 0;
 }
 
 static void files_put(struct file **f, unsigned int n)
@@ -307,6 +426,31 @@ static void files_put(struct file **f, unsigned int n)
 	kfree(f);
 }
 
+/* ... passed along, but not received: for a door, a reference less */
+static void files_drop(struct file **f, unsigned int n)
+{
+	unsigned int i;
+
+	for (i = 0; f && i < n; i++) {
+		struct il_door *d;
+
+		if (!f[i] || f[i]->f_op != &door_fops)
+			continue;
+		d = file_door(f[i]);
+		kref_get(&d->ref);
+		spin_lock(&door_lock);
+		unref_drop(d);
+		spin_unlock(&door_lock);
+		fput(f[i]);
+		f[i] = NULL;
+		spin_lock(&door_lock);
+		unref_check(d);
+		spin_unlock(&door_lock);
+		door_put(d);
+	}
+	files_put(f, n);
+}
+
 static void call_release(struct kref *k)
 {
 	struct il_dcall *c = container_of(k, struct il_dcall, ref);
@@ -314,8 +458,8 @@ static void call_release(struct kref *k)
 	door_put(c->door);
 	kvfree(c->data);
 	kvfree(c->rdata);
-	files_put(c->files, c->nfiles);
-	files_put(c->rfiles, c->nrfiles);
+	files_drop(c->files, c->nfiles);
+	files_drop(c->rfiles, c->nrfiles);
 	if (c->server)
 		put_task_struct(c->server);
 	put_pid(c->client);
@@ -338,10 +482,16 @@ static struct il_door *door_get(int fd)
 	if (!f)
 		return NULL;
 	if (f->f_op == &door_fops) {
-		d = f->private_data;
+		d = file_door(f);
 		kref_get(&d->ref);
 	}
 	fput(f);
+	if (d && READ_ONCE(d->dropping)) {
+		/* another thread's close may have counted our reference */
+		spin_lock(&door_lock);
+		unref_check(d);
+		spin_unlock(&door_lock);
+	}
 	return d;
 }
 
@@ -393,9 +543,18 @@ struct door_fs_ctx {
 
 static void door_evict(struct inode *inode)
 {
+	struct il_door *d = inode->i_private;
+
 	truncate_inode_pages_final(&inode->i_data);
 	clear_inode(inode);
-	door_put(inode->i_private);
+	if (d && inode->i_generation) {		/* an attached path's root */
+		spin_lock(&door_lock);
+		unref_drop(d);
+		d->nmounts--;
+		unref_check(d);
+		spin_unlock(&door_lock);
+	}
+	door_put(d);
 }
 
 static const struct super_operations door_sops = {
@@ -466,6 +625,10 @@ static int door_get_tree(struct fs_context *fc)
 		err = -ENOMEM;
 		goto out;
 	}
+	inode->i_generation = 1;	/* counted, see door_evict() */
+	spin_lock(&door_lock);
+	d->nmounts++;
+	spin_unlock(&door_lock);
 	dput(fc->root);
 	fc->root = root;
 out:
@@ -524,27 +687,53 @@ static struct file_system_type door_fs_type = {
 	.kill_sb		= kill_anon_super,
 };
 
+static int door_file_init(struct file *file, struct il_door *d)
+{
+	struct il_dfile *df = kmalloc(sizeof(*df), GFP_KERNEL);
+
+	if (!df)
+		return -ENOMEM;
+	kref_get(&d->ref);
+	df->door = d;
+	df->file = file;
+	file->private_data = df;
+	spin_lock(&door_lock);
+	list_add(&df->node, &d->files);
+	spin_unlock(&door_lock);
+	return 0;
+}
+
 /* opening an fattach()ed path */
 static int door_open(struct inode *inode, struct file *file)
 {
 	struct il_door *d = inode->i_private;
 
-	if (!d)
-		return -ENXIO;
-	kref_get(&d->ref);
-	file->private_data = d;
-	return 0;
+	return d ? door_file_init(file, d) : -ENXIO;
 }
 
 static int door_file_release(struct inode *inode, struct file *file)
 {
-	door_put(file->private_data);
+	struct il_dfile *df = file->private_data;
+
+	if (!df)
+		return 0;
+	spin_lock(&door_lock);
+	list_del(&df->node);
+	/* one that went without a close, as in a Unix socket's queue */
+	if (!df->flushed && (df->door->attr & (DOOR_UNREF | DOOR_UNREF_MULTI)) &&
+	    door_refs(df->door) == 1)
+		df->door->dropping = true;
+	unref_check(df->door);
+	spin_unlock(&door_lock);
+	door_put(df->door);
+	kfree(df);
 	return 0;
 }
 
 static const struct file_operations door_fops = {
 	.owner		= THIS_MODULE,
 	.open		= door_open,
+	.flush		= door_flush,
 	.release	= door_file_release,
 	.llseek		= noop_llseek,
 };
@@ -563,13 +752,19 @@ static int door_fd(struct il_door *d)
 
 	if (!inode)
 		return -ENOMEM;
+	__module_get(THIS_MODULE);	/* the last fput() puts it */
 	f = alloc_file_pseudo(inode, door_mnt, "[door]", O_RDWR, &door_fops);
 	if (IS_ERR(f)) {
+		module_put(THIS_MODULE);
 		iput(inode);
 		return PTR_ERR(f);
 	}
-	kref_get(&d->ref);
-	f->private_data = d;
+	fd = door_file_init(f, d);
+	if (fd) {
+		f->private_data = NULL;
+		fput(f);
+		return fd;
+	}
 	fd = get_unused_fd_flags(0);
 	if (fd < 0) {
 		fput(f);
@@ -640,7 +835,7 @@ static long desc_give(struct file **f, unsigned int n, struct il_door_desc *dd)
 		dd[i].d_attributes = DOOR_DESCRIPTOR;
 		dd[i].d_descriptor = fd;
 		if (f[i]->f_op == &door_fops) {
-			struct il_door *d = f[i]->private_data;
+			struct il_door *d = file_door(f[i]);
 
 			dd[i].d_attributes |= d->attr & DOOR_ATTR_MASK;
 			if (door_mine(d))
@@ -665,7 +860,9 @@ static long door_create(struct abi_ctx *ctx)
 	struct il_door *d;
 	long fd;
 
-	if (attr & ~DOOR_CREATE_MASK)
+	if ((attr & ~DOOR_CREATE_MASK) ||
+	    (attr & (DOOR_UNREF | DOOR_UNREF_MULTI)) ==
+	    (DOOR_UNREF | DOOR_UNREF_MULTI))
 		return -EINVAL;
 	d = kzalloc(sizeof(*d), GFP_KERNEL);
 	if (!d)
@@ -678,10 +875,20 @@ static long door_create(struct abi_ctx *ctx)
 	d->attr = attr;
 	d->desc_max = attr & DOOR_REFUSE_DESC ? 0 : INT_MAX;
 	d->data_max = SIZE_MAX;
+	INIT_LIST_HEAD(&d->files);
+	INIT_LIST_HEAD(&d->unode);
 	d->pool = attr & DOOR_PRIVATE ? pool_new(0) : pool_mine();
-	if (!d->pool) {
+	if (d->pool && (attr & (DOOR_UNREF | DOOR_UNREF_MULTI)))
+		d->upool = pool_mine();
+	if (!d->pool ||
+	    (attr & (DOOR_UNREF | DOOR_UNREF_MULTI) && !d->upool)) {
 		door_put(d);
 		return -ENOMEM;
+	}
+	if (d->upool) {
+		spin_lock(&door_lock);
+		list_add_tail(&d->unode, &d->upool->udoors);
+		spin_unlock(&door_lock);
 	}
 	fd = door_fd(d);
 	door_put(d);
@@ -704,6 +911,10 @@ static void info_fill(struct il_door *d, struct il_door_info *di)
 		di->di_attributes |= DOOR_LOCAL;
 	if (d->revoked)
 		di->di_attributes |= DOOR_REVOKED;
+	spin_lock(&door_lock);
+	if (door_refs(d) <= 1)
+		di->di_attributes |= DOOR_IS_UNREF;
+	spin_unlock(&door_lock);
 	di->di_uniquifier = d->id;
 }
 
@@ -761,7 +972,7 @@ static long door_revoke(struct abi_ctx *ctx)
 	}
 	spin_unlock(&door_lock);
 	door_put(d);
-	return 0;
+	return close_fd(ctx->args[0]);	/* as illumos does */
 }
 
 static bool server_gone(struct il_dcall *c)
@@ -835,13 +1046,91 @@ static long call_results(struct il_dcall *c, struct il_door_arg *a,
 	return copy_to_user(uarg, a, sizeof(*a)) ? -EFAULT : 0;
 }
 
+/* have a server thread take @c, and wait until it is done */
+static long call_run(struct il_dcall *c)
+{
+	struct il_door *d = c->door;
+	bool sig = false;
+	long err;
+
+	spin_lock(&door_lock);
+	if (d->revoked) {
+		spin_unlock(&door_lock);
+		return -EBADF;
+	}
+	d->active++;
+	kref_get(&c->ref);		/* the queue's */
+	list_add_tail(&c->node, &d->pool->calls);
+	wake_up(&d->pool->wq);
+
+	for (;;) {
+		long r;
+
+		spin_unlock(&door_lock);
+		if (sig)
+			r = wait_event_killable_timeout(c->wq,
+					READ_ONCE(c->state) == CALL_DONE, HZ);
+		else
+			r = wait_event_interruptible_timeout(c->wq,
+					READ_ONCE(c->state) == CALL_DONE, HZ);
+		spin_lock(&door_lock);
+		if (c->state == CALL_DONE) {
+			err = c->err;
+			break;
+		}
+		if (r < 0 && (c->state == CALL_QUEUED || fatal_signal_pending(current))) {
+			/* not taken yet: withdraw it; else the server's results go */
+			if (c->state == CALL_QUEUED) {
+				list_del_init(&c->node);
+				call_put(c);
+			}
+			c->state = CALL_DONE;
+			err = -EINTR;
+			break;
+		}
+		if (r < 0)
+			sig = true;	/* being served: wait on */
+		if (r == 0 && server_gone(c)) {
+			bool queued = c->state == CALL_QUEUED;
+
+			if (queued) {
+				list_del_init(&c->node);
+				call_put(c);
+			}
+			err = queued ? -EBADF : -EINTR;
+			call_fail(c, err);
+			break;
+		}
+	}
+	d->active--;
+	unref_check(d);
+	spin_unlock(&door_lock);
+	return err;
+}
+
+static struct il_dcall *call_new(struct il_door *d)	/* takes the reference */
+{
+	struct il_dcall *c = kzalloc(sizeof(*c), GFP_KERNEL);
+
+	if (!c) {
+		door_put(d);
+		return NULL;
+	}
+	kref_init(&c->ref);
+	INIT_LIST_HEAD(&c->node);
+	init_waitqueue_head(&c->wq);
+	c->door = d;
+	c->client = get_pid(task_tgid(current));
+	c->cred = get_current_cred();
+	return c;
+}
+
 static long door_call(struct abi_ctx *ctx)
 {
 	void __user *uarg = (void __user *)ctx->args[1];
 	struct il_door_arg a = {};
 	struct il_dcall *c;
 	struct il_door *d;
-	bool sig = false;
 	long err;
 
 	d = door_get(ctx->args[0]);
@@ -878,17 +1167,9 @@ static long door_call(struct abi_ctx *ctx)
 		door_put(d);
 		return -E2BIG;
 	}
-	c = kzalloc(sizeof(*c), GFP_KERNEL);
-	if (!c) {
-		door_put(d);
+	c = call_new(d);
+	if (!c)
 		return -ENOMEM;
-	}
-	kref_init(&c->ref);
-	INIT_LIST_HEAD(&c->node);
-	init_waitqueue_head(&c->wq);
-	c->door = d;
-	c->client = get_pid(task_tgid(current));
-	c->cred = get_current_cred();
 	c->size = a.data_size;
 	if (c->size) {
 		c->data = vmemdup_user(u64_to_user_ptr(a.data_ptr), c->size);
@@ -903,58 +1184,7 @@ static long door_call(struct abi_ctx *ctx)
 		goto out;
 	c->nfiles = a.desc_num;
 
-	spin_lock(&door_lock);
-	if (d->revoked) {
-		spin_unlock(&door_lock);
-		err = -EBADF;
-		goto out;
-	}
-	kref_get(&c->ref);		/* the queue's */
-	list_add_tail(&c->node, &d->pool->calls);
-	wake_up(&d->pool->wq);
-	spin_unlock(&door_lock);
-
-	for (;;) {
-		long r;
-
-		if (sig)
-			r = wait_event_killable_timeout(c->wq,
-					READ_ONCE(c->state) == CALL_DONE, HZ);
-		else
-			r = wait_event_interruptible_timeout(c->wq,
-					READ_ONCE(c->state) == CALL_DONE, HZ);
-		spin_lock(&door_lock);
-		if (c->state == CALL_DONE) {
-			spin_unlock(&door_lock);
-			break;
-		}
-		if (r < 0 && (c->state == CALL_QUEUED || fatal_signal_pending(current))) {
-			/* not taken yet: withdraw it; else the server's results go */
-			if (c->state == CALL_QUEUED) {
-				list_del_init(&c->node);
-				call_put(c);
-			}
-			c->state = CALL_DONE;
-			spin_unlock(&door_lock);
-			err = -EINTR;
-			goto out;
-		}
-		if (r < 0)
-			sig = true;	/* being served: wait on */
-		if (r == 0 && server_gone(c)) {
-			bool queued = c->state == CALL_QUEUED;
-
-			if (queued) {
-				list_del_init(&c->node);
-				call_put(c);
-			}
-			call_fail(c, queued ? -EBADF : -EINTR);
-			spin_unlock(&door_lock);
-			break;
-		}
-		spin_unlock(&door_lock);
-	}
-	err = c->err ?: call_results(c, &a, uarg);
+	err = call_run(c) ?: call_results(c, &a, uarg);
 out:
 	call_put(c);
 	return err;
@@ -1011,7 +1241,7 @@ static void return_results(struct il_dcall *c, struct abi_ctx *ctx)
 	}
 	spin_unlock(&door_lock);
 	kvfree(rdata);
-	files_put(rfiles, n);
+	files_drop(rfiles, n);
 }
 
 /* lay the call out on the server's stack, as illumos' door_layout() */
@@ -1054,6 +1284,8 @@ static long dispatch(struct abi_ctx *ctx, struct il_dcall *c, int nservers,
 		dr.data_ptr = datap;
 		dr.data_size = c->size;
 	}
+	if (c->unref)
+		dr.data_ptr = DOOR_UNREF_DATA;
 	if (info_needed) {
 		struct il_door_info di;
 
@@ -1328,12 +1560,76 @@ static long door_ucred(struct abi_ctx *ctx)
 	return err;
 }
 
-/* door_unref(): unreferenced notifications are not delivered; wait */
+/* a door of @p to notify about, with a reference (door_lock) */
+static struct il_door *unref_next(struct il_dpool *p)
+{
+	struct il_door *d;
+
+	list_for_each_entry(d, &p->udoors, unode) {
+		if (d->unref && kref_get_unless_zero(&d->ref)) {
+			d->unref = false;
+			return d;
+		}
+	}
+	return NULL;
+}
+
+/*
+ * door_unref(): a thread of libc's, one per process, that makes the
+ * notifying calls, as the client of each.  Returns only for a signal.
+ */
 static long door_unrefsys(struct abi_ctx *ctx)
 {
-	DECLARE_WAIT_QUEUE_HEAD_ONSTACK(wq);
+	struct il_dpool *p = pool_mine();
+	struct il_door *d;
+	struct il_dcall *c;
+	long err;
 
-	wait_event_interruptible(wq, false);
+	if (!p)
+		return -ENOMEM;
+	spin_lock(&door_lock);
+	if (p->uthread) {
+		spin_unlock(&door_lock);
+		pool_put(p);
+		return -EALREADY;
+	}
+	p->uthread = current;
+	for (;;) {
+		d = unref_next(p);
+		if (!d) {
+			DEFINE_WAIT(wait);
+
+			prepare_to_wait(&p->uwq, &wait, TASK_INTERRUPTIBLE);
+			spin_unlock(&door_lock);
+			if (!signal_pending(current))
+				schedule();
+			finish_wait(&p->uwq, &wait);
+			spin_lock(&door_lock);
+			if (signal_pending(current))
+				break;
+			continue;
+		}
+		spin_unlock(&door_lock);
+		c = call_new(d);
+		err = -ENOMEM;
+		if (c) {
+			c->unref = true;
+			kref_get(&d->ref);
+			err = call_run(c);
+			spin_lock(&door_lock);
+			if (err == -EINTR && !c->server)
+				d->unref = true;	/* not taken: again */
+			spin_unlock(&door_lock);
+			call_put(c);
+			door_put(d);
+		}
+		spin_lock(&door_lock);
+		if (signal_pending(current))
+			break;
+	}
+	p->uthread = NULL;
+	spin_unlock(&door_lock);
+	pool_put(p);
 	return -EINTR;
 }
 

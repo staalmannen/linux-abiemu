@@ -285,6 +285,13 @@ unsigned int il_oflags_from_linux(unsigned int f);
 size_t illumos_fill_prpriv(struct task_struct *t, void *buf);
 long il_zone(struct abi_ctx *ctx);
 /* door.c */
+/* task_work_add(): sparc64 kernels do not export it, the core finds it */
+#ifdef ABI_ARCH_SPARC
+#define il_task_work_add	abi_task_work_add
+#else
+#define il_task_work_add	task_work_add
+#endif
+
 long il_door(struct abi_ctx *ctx);
 long il_mount(struct abi_ctx *ctx);
 long il_umount2(struct abi_ctx *ctx);

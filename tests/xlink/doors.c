@@ -49,6 +49,12 @@ typedef struct ucred_s ucred_t;
 
 #define DOOR_LOCAL	0x04
 #define DOOR_REVOKED	0x08
+#define DOOR_UNREF	0x01
+#define DOOR_PRIVATE	0x02
+#define DOOR_UNREF_MULTI 0x10
+#define DOOR_IS_UNREF	0x20
+#define DOOR_UNREF_DATA	((char *)1)
+#define EINVAL		22
 #define DOOR_DESCRIPTOR	0x10000
 #define DOOR_RELEASE	0x40000
 #define DOOR_PARAM_DATA_MAX 2
@@ -64,6 +70,12 @@ extern int door_call(int, door_arg_t *);
 extern int door_return(char *, size_t, door_desc_t *, unsigned int);
 extern int door_info(int, door_info_t *);
 extern int door_revoke(int);
+extern int door_bind(int);
+typedef void (*server_func_t)(door_info_t *);
+extern server_func_t door_server_create(server_func_t);
+extern int thr_create(void *, size_t, void *(*)(void *), void *, long,
+		      unsigned int *);
+#define THR_DETACHED	0x40
 extern int door_setparam(int, int, size_t);
 extern int door_ucred(ucred_t **);
 extern uid_t ucred_geteuid(const ucred_t *);
@@ -74,6 +86,7 @@ extern int fdetach(const char *);
 extern int printf(const char *, ...);
 extern int open(const char *, int, ...);
 extern int close(int);
+extern int dup(int);
 extern ssize_t read(int, void *, size_t);
 extern ssize_t write(int, const void *, size_t);
 extern int pipe(int *);
@@ -229,6 +242,155 @@ static int client(void)
 	return bad;
 }
 
+/*
+ * Unreferenced notifications: the server procedure is called with
+ * DOOR_UNREF_DATA once closing a descriptor leaves one.
+ */
+static volatile int nunref, unref_is, ncalls;
+
+static void unref_serve(void *c, char *argp, size_t n, door_desc_t *dp,
+			unsigned int nd)
+{
+	door_info_t di;
+
+	if (argp == DOOR_UNREF_DATA) {
+		unref_is = n == 0 && nd == 0 && !dp &&
+			   door_info(*(int *)c, &di) == 0 &&
+			   (di.di_attributes & DOOR_IS_UNREF);
+		nunref++;
+		door_return(0, 0, 0, 0);
+	}
+	ncalls++;
+	if (n == 4)			/* "slow" */
+		usleep(400000);
+	door_return("ok", 2, 0, 0);
+}
+
+static int unrefs(int n)	/* @n of them, and no more */
+{
+	int i;
+
+	for (i = 0; i < 400 && nunref < n; i++)
+		usleep(5000);
+	usleep(60000);
+	return nunref == n;
+}
+
+static int client_of(int d, const char *req)
+{
+	char rb[16];
+	door_arg_t a;
+	pid_t pid = fork();
+
+	if (pid == 0)
+		_exit(call(d, req, rb, sizeof(rb), &a) || !is(&a, "ok"));
+	return pid;
+}
+
+static int ended(pid_t pid)
+{
+	int st = -1;
+
+	return waitpid(pid, &st, 0) == pid && st == 0;
+}
+
+/* server threads for a private door must bind to it themselves */
+static volatile int priv = -1;
+static server_func_t old_server;
+
+static void *priv_thread(void *arg)
+{
+	while (priv < 0)
+		usleep(1000);
+	if (door_bind(priv) == 0)
+		door_return(0, 0, 0, 0);
+	return 0;
+}
+
+static void priv_server(door_info_t *di)
+{
+	if (di)
+		thr_create(0, 0, priv_thread, 0, THR_DETACHED, 0);
+	else
+		old_server(di);
+}
+
+static void unref_tests(void)
+{
+	static int d, e;
+	door_info_t di;
+	pid_t pid;
+	int fd, p[2];
+	char b;
+
+	ok("DOOR_UNREF with _MULTI: EINVAL",
+	   door_create(unref_serve, &d, DOOR_UNREF | DOOR_UNREF_MULTI) == -1 &&
+	   errno == EINVAL);
+
+	d = door_create(unref_serve, &d, DOOR_UNREF);
+	ok("DOOR_UNREF: unreferenced, not notified yet",
+	   door_info(d, &di) == 0 && (di.di_attributes & DOOR_IS_UNREF) &&
+	   (di.di_attributes & DOOR_UNREF) && unrefs(0));
+	e = dup(d);
+	ok("dup: referenced", door_info(d, &di) == 0 &&
+	   !(di.di_attributes & DOOR_IS_UNREF));
+	fd = dup(d);
+	close(fd);
+	ok("close of one of three: no notification", unrefs(0));
+	close(e);
+	ok("close of one of two: notified", unrefs(1) && unref_is);
+	e = dup(d);
+	close(e);
+	ok("... once only, and the flag is gone", unrefs(1) &&
+	   door_info(d, &di) == 0 && !(di.di_attributes & DOOR_UNREF));
+	close(d);
+
+	nunref = 0;
+	d = door_create(unref_serve, &d, DOOR_UNREF_MULTI);
+	pipe(p);
+	pid = fork();			/* its descriptor is a reference */
+	if (pid == 0) {
+		close(p[1]);
+		read(p[0], &b, 1);
+		_exit(0);
+	}
+	close(p[0]);
+	ok("a child has the door: no notification", unrefs(0));
+	close(p[1]);
+	ok("DOOR_UNREF_MULTI: the child exits", ended(pid) && unrefs(1));
+	pid = client_of(d, "call");
+	ok("a client calls and exits: again", ended(pid) && unrefs(2) &&
+	   ncalls == 1);
+	e = dup(d);
+	pid = client_of(d, "slow");
+	usleep(100000);
+	close(e);
+	ok("closed during a call: not yet", nunref == 2);
+	ok("... but after it", ended(pid) && unrefs(3));
+
+	/* a path is a reference; so is its opened file */
+	fd = open(PATH, O_RDWR | O_CREAT, 0644);
+	close(fd);
+	ok("fattach", fattach(d, PATH) == 0);
+	fd = open(PATH, O_RDONLY);
+	close(fd);
+	ok("attached: no notification", unrefs(3));
+	ok("fdetach: notified", fdetach(PATH) == 0 && unrefs(4));
+	unlink(PATH);
+	door_revoke(d);
+
+	nunref = 0;
+	old_server = door_server_create(priv_server);
+	d = door_create(unref_serve, &d, DOOR_UNREF | DOOR_PRIVATE);
+	priv = d;
+	close(dup(d));
+	ok("DOOR_PRIVATE: notified", unrefs(1));
+	e = dup(d);
+	door_revoke(d);
+	ok("a revoked door is not", unrefs(1));
+	close(e);
+}
+
 int main(void)
 {
 	char rbuf[64];
@@ -324,8 +486,10 @@ int main(void)
 	ok("door_revoke", door_revoke(d) == 0);
 	ok("call after revoke: EBADF",
 	   call(d, "up x", rbuf, sizeof(rbuf), &a) == -1 && errno == EBADF);
-	ok("door_info: revoked",
-	   door_info(d, &di) == 0 && (di.di_attributes & DOOR_REVOKED));
+	ok("... which closed the descriptor",
+	   door_info(d, &di) == -1 && errno == EBADF && close(d) == -1);
+
+	unref_tests();
 out:
 	printf("RESULT doors: %s\n", fails ? "FAIL" : "PASS");
 	return 0;

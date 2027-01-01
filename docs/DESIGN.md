@@ -1606,7 +1606,26 @@ passes no size (libproc's `Psyscall()`, which runs it in the target for
 reports `ngroups_max` as 256 and a ucred holds at most that many:
 Linux's 65536 made `UCRED_SIZE` larger than the 4 KiB `Psyscall()` takes.
 
-Not done: unreferenced notifications (`door_unref` waits forever);
+Unreferenced notifications (`DOOR_UNREF`, once; `DOOR_UNREF_MULTI`, each
+time): when closing a descriptor leaves one reference to the door, its
+server procedure is called with `DOOR_UNREF_DATA` (1) as the data
+pointer. The references are the sum of `file_count()` over the door's
+open files (kept in a list) plus the paths it is attached to. Linux
+tells a file about every close (`->flush`, also at exec and exit), but
+before the count drops, so the flush only marks the door and adds task
+work that looks at the count on the way back to user space. Dropping a
+descriptor that was in flight and ending an attachment are checked
+where they happen. If calls are active, the end of the last one checks
+again. The notification is an ordinary call, made by the thread libc
+parks in `door_unref()` (one per process), so it runs in the door's own
+pool; a `DOOR_PRIVATE` door with no bound thread waits, as on illumos.
+`door_info` reports `DOOR_IS_UNREF` from the same count. A transient
+reference (another thread in the middle of a system call on the
+descriptor) can hide the last close until the next use of the door.
+
+`door_revoke` also closes the descriptor it is given, as on illumos.
+
+Not done: privilege sets in `door_ucred`;
 cancelling the server thread when its caller gives up.
 
 ## illumos /proc
