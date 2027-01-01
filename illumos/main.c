@@ -400,6 +400,7 @@ static struct abi_personality illumos_personality = {
 	.nerrno		= ARRAY_SIZE(illumos_errno),
 	.decode		= illumos_decode,
 	.set_result	= illumos_set_result,
+	.no_result	= ilctl_sig_check,
 	.fork_child	= illumos_fork_child,
 	.fork_task	= illumos_lwp_fork_task,
 	.fork_return	= illumos_lwp_fork_return,

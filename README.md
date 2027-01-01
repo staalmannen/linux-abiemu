@@ -551,7 +551,9 @@ Working (tested):
   `xmap`), `ptime` and `prstat -m` (from `usage` and `lwp/N/lwpusage`),
   `pargs`, `pcred`, `pflags`, `psig`, `ptree`, `pwdx`, `pfiles`, `truss` (also `-c`, `-f`,
   `-p` and `-u`) and `mdb` (breakpoints, `::step`, `::wp`, `-p`), through
-  breakpoints (`PCREAD`/`PCWRITE`, `PR_BPTADJ`), single steps (`PRSTEP`)
+  signal stops (`PCSTRACE`, `PCUNKILL`; also for signals ignored, or
+  blocked when sent), breakpoints (`PCREAD`/`PCWRITE`, `PR_BPTADJ`),
+  single steps (`PRSTEP`)
   and watchpoints (`PCWATCH`, with the x86 debug registers: up to 4
   aligned pieces of 1 to 8 bytes, stopping after a read or write and
   before an instruction runs).
@@ -790,8 +792,8 @@ Working (tested):
   tools) needs; `copy_file_range` between file systems.
 
 Not done yet (roughly in order of importance):
-* illumos: stops for signals that are blocked or ignored when sent,
-  `PCUNKILL`, watchpoints on larger areas than the debug registers cover
+* illumos: signal stops for a signal taken by `sigwait()`, watchpoints on
+  larger areas than the debug registers cover
   or on the kernel's accesses outside system calls; door
   unreferenced notifications (`DOOR_UNREF`),
   setting privileges (accepted, no effect), `lwp_suspend` of a running

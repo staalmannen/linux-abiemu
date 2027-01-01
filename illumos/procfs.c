@@ -765,8 +765,8 @@ static void greg_to_regs(struct task_struct *t, const u64 *g, bool entry)
 #endif
 
 /* lock_task_sighand(), which modules cannot call */
-static struct sighand_struct *sighand_lock(struct task_struct *t,
-					   unsigned long *flags)
+struct sighand_struct *illumos_sighand_lock(struct task_struct *t,
+					    unsigned long *flags)
 {
 	struct sighand_struct *sh;
 
@@ -1115,7 +1115,7 @@ static void fill_lwpstatus(struct task_struct *t, struct il_lwpstatus *l)
 	} else if (num == 1) {
 		l->pr_flags = PR_ASLEEP;
 	}
-	sh = sighand_lock(t, &flags);
+	sh = illumos_sighand_lock(t, &flags);
 	if (sh) {
 		illumos_sigset_from_linux(t->pending.signal.sig[0], l->pr_lwppend);
 		illumos_sigset_from_linux(t->blocked.sig[0], l->pr_lwphold);
@@ -1236,7 +1236,7 @@ static void fill_pstatus(struct task_struct *t, struct il_pstatus *p)
 	rcu_read_unlock();
 	p->pr_pgid = task_pgrp_vnr(t);
 	p->pr_sid = task_session_vnr(t);
-	sh = sighand_lock(t, &flags);
+	sh = illumos_sighand_lock(t, &flags);
 	if (sh) {
 		illumos_sigset_from_linux(t->signal->shared_pending.signal.sig[0],
 					  p->pr_sigpend);
@@ -2825,7 +2825,15 @@ static int ctl_op(struct ctlfile *cf, long code, const void *arg)
 			err = kill_pid(cf->pid, illumos_sig_to_linux(a), 1);
 		break;
 	case PCUNKILL:
-		break;			/* not done: accepted */
+		t = only ? only : get_pid_task(cf->pid, PIDTYPE_PID);
+		if (!t) {
+			err = -ENOENT;
+			break;
+		}
+		err = ilctl_unkill(c, t, a, only != NULL);
+		if (!only)
+			put_task_struct(t);
+		break;
 	case PCSET:
 	case PCUNSET:
 		a &= IL_PR_FORK | IL_PR_RLC | IL_PR_KLC | IL_PR_ASYNC |

@@ -261,7 +261,7 @@ run-bsdnet:
 XL_PROGS = xlink/pthreads-freebsd xlink/pthreads32-omnios xlink/sockets32-omnios xlink/doors32-omnios xlink/kqueue-freebsd xlink/pshared-freebsd \
 	xlink/robust-freebsd xlink/time-freebsd xlink/time-netbsd \
 	xlink/sysvipc-freebsd xlink/sysvipc-netbsd xlink/nosigpipe-freebsd xlink/nosigpipe-netbsd \
-	xlink/pthreads-netbsd xlink/pshared-netbsd xlink/pthreads-illumos xlink/pshared-illumos xlink/pshared32-omnios xlink/ports-illumos xlink/ports32-omnios \
+	xlink/pthreads-netbsd xlink/pshared-netbsd xlink/pthreads-illumos xlink/pshared-illumos xlink/pshared32-omnios xlink/ports-illumos xlink/ports32-omnios xlink/sigstop-illumos xlink/sigstop32-omnios \
 	xlink/sockets-illumos xlink/doors-illumos xlink/procfs-illumos \
 	xlink/procctl-illumos
 run-threads:

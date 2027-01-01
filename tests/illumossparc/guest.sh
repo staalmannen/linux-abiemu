@@ -75,6 +75,7 @@ check "ptime 32" "*real*[0-9].[0-9]*user*sys*" /usr/bin/sh -c '/usr/bin/ptime -p
 check "pldd 64" "*libc.so.1*" /usr/bin/sh -c '/usr/bin/sparcv9/ksh93 -c "/usr/bin/pldd \$\$"'
 check "truss" "*execve*nanosleep*_exit*" /usr/bin/truss /usr/bin/sleep 1
 check "truss -f" "*vfork*execve*_exit*" /usr/bin/truss -f /usr/bin/sh -c '/usr/bin/true; /usr/bin/true'
+check "truss: an ignored SIGCLD" "*Received signal #18, SIGCLD*default*" /usr/bin/truss -t!all /usr/bin/sh -c '/usr/bin/true; /usr/bin/true; :'
 check "truss -p" "*nanosleep*_exit*" /usr/bin/sh -c '/usr/bin/sleep 3 & /usr/bin/sleep 1; /usr/bin/truss -p $!'
 check "mdb 32" "*stop at main*main+4*" /usr/bin/sh -c '/usr/bin/mdb /usr/bin/sleep < /tmp/mdb.in'
 check "mdb 64" "*stop at main*main+4*" /usr/bin/sh -c '/usr/bin/sparcv9/mdb /usr/bin/sparcv9/ksh93 < /tmp/mdb.in'

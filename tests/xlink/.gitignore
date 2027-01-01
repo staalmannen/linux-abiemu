@@ -33,3 +33,5 @@ pshared-illumos
 pshared32-omnios
 ports-illumos
 ports32-omnios
+sigstop-illumos
+sigstop32-omnios

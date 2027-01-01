@@ -62,6 +62,8 @@ check "32-bit truss -f follows a fork child" "$out" "*forkx(FORK_NOSIGCHLD)*retu
 out=$(/usr/bin/truss -f -t execve,forksys,exit /usr/bin/sh -c '/usr/bin/echo f2; /usr/bin/true' 2>&1)
 check "32-bit truss -f: vforkx decoded" "$out" "*vforkx(0)*returning as child*"
 # attach and detach: the target must be left running, not stopped
+# an ignored signal is reported too, as on illumos
+check "truss: an ignored SIGCLD" "$(/usr/bin/truss -t!all /usr/bin/sh -c '/usr/bin/true; /usr/bin/true; :' 2>&1)" "*Received signal #18, SIGCLD*\[default\]*"
 /usr/bin/truss -p $P > /dev/null 2>&1 &
 T=$!
 sleep 1

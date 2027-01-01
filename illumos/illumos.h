@@ -130,6 +130,8 @@ struct ilctl {
 	int			nwriters;	/* ctl files open for writing */
 	unsigned long		sigq;		/* bit sig-1: stop work queued */
 	unsigned long		sigdlv;		/* ... and the signal taken first */
+	unsigned long		sigign;		/* ... for a signal ignored */
+	unsigned long		sigok;		/* stopped for, now to be taken */
 	/* the agent LWP (PCAGENT), see ilctl_agent_create() */
 	int			ag_state;	/* IL_AG_* */
 	pid_t			ag_tid;		/* the agent, global tid */
@@ -221,6 +223,10 @@ int ilctl_lwp_fault_info(struct ilctl *c, struct task_struct *t,
 			 kernel_siginfo_t *info, int *trapno, u64 *pc);
 int ilctl_set_sig(struct ilctl *c, struct task_struct *t, int isig,
 		  const kernel_siginfo_t *info);
+int ilctl_unkill(struct ilctl *c, struct task_struct *t, int isig, bool lwp);
+void ilctl_sig_check(void);
+struct sighand_struct *illumos_sighand_lock(struct task_struct *t,
+					    unsigned long *flags);
 int ilctl_clear(struct ilctl *c, struct task_struct *t, bool sig);
 bool ilctl_drop_delivery(int lsig);
 int ilctl_sig_init(void);

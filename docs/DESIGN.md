@@ -1665,6 +1665,23 @@ way out, with the frame built), stops there, and a cleared signal makes
 putting back a one-shot handler that taking it reset. The fast trap
 (`int $0xd2`, a `SIGSEGV` that `illumos_trap()` emulates) never stops.
 
+Ignored and blocked signals stop a process too, as on illumos, where
+tracing a signal keeps it from being discarded (`truss` reports each
+`SIGCLD`). The `signal_generate` probe sees an ignored signal with the
+result `TRACE_SIGNAL_IGNORED`: the same work stops the thread, and the
+signal is gone afterwards; one such stop per signal number is queued at a
+time. A signal blocked when sent queues nothing. Only a system call can
+unblock it, so `ilctl_sig_check()` looks for traced signals that are
+pending and unblocked at the end of each call, which includes
+`sigreturn`, `setcontext()` and a `sigsuspend()` about to be restarted
+(the personality's `no_result` hook). That is before `get_signal()`, so
+the stop also comes before a default action that ends the process.
+`sigok` marks a signal that had its stop, so that its delivery does not
+make another. `PCUNKILL` takes a pending signal off the target's queue;
+its queue entry can only be freed by `dequeue_signal()`, which works on
+the caller, so the entry is moved there and dequeued. The signal an LWP
+is stopped for is no longer pending on illumos, and `PCUNKILL` leaves it.
+
 `setcontext()` on a ucontext that is not one of our signal frames (libc
 replays a signal it held back in a critical section from its own copy)
 loads the registers and signal mask from it directly.
@@ -1761,9 +1778,8 @@ way out to user mode (`ilctl_watch_thread()`), before it runs any code of
 its own. They go at
 the last close of the ctl files and at exec, as on illumos.
 
-Not done: stops for signals blocked or ignored when sent (illumos stops
-when they are taken), `PCSFPREG`,
-`PCUNKILL` (accepted, no effect), `PR_FORK`, `pr_ttydev`.
+Not done: a signal stop for a signal that `sigwait()` and its relatives
+take (Linux has no tracepoint there), `PR_FORK`, `pr_ttydev`.
 
 `usage` and `lwp/N/lwpusage` (`prusage_t`, read by `ptime` and `prstat
 -m`) give the CPU times, faults, context switches and characters moved,

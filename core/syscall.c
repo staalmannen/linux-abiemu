@@ -863,6 +863,8 @@ static void abi_finish(struct abi_ctx *ctx, long ret, const char *how)
 	abi_regs_skip(regs);
 	if (!(ctx->flags & ABI_F_NORESULT))
 		ctx->pers->set_result(ctx, ret);
+	else if (ctx->pers->no_result)
+		ctx->pers->no_result();
 #ifdef ABI_ARCH_SPARC
 	/* the BSDs' SYSCALL_G2RFLAG: on success, return to that address */
 	if (ctx->sv_gret && !(regs->tstate & ABI_TSTATE_CARRY) &&
@@ -1290,6 +1292,8 @@ void abi_sys_exit(void *data, struct pt_regs *regs, long ret)
 			abi_back_up(ctx, regs);
 			if (abi_trace >= ABI_TRACE_CALLS)
 				abi_trace_call(ctx, ret, " (restart)");
+			if (ctx->pers->no_result)
+				ctx->pers->no_result();
 			return;
 		}
 		ret = -EINTR;
