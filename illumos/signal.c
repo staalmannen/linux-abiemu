@@ -242,7 +242,8 @@ static long illumos_do_sigmask(struct abi_ctx *ctx, int how, const u32 *set,
 	ctx->priv[0] = (unsigned long)gold;
 	ctx->priv[1] = ret_how;
 	ctx->post = illumos_sigprocmask_post;
-	return abi_native4(ctx, __NR_rt_sigprocmask, set ? how - 1 : 0,
+	return abi_native4(ctx, __NR_rt_sigprocmask,
+			   set ? ABI_SIG_HOW(how) : SIG_BLOCK,
 			   (unsigned long)gset, (unsigned long)gold, 8);
 }
 
