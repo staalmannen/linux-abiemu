@@ -1725,6 +1725,10 @@ static ssize_t gen_fdinfo(struct task_struct *t, int fd, void **out)
 	}
 	p->pr_fd = fd;
 	p->pr_mode = ino->i_mode;
+	if (illumos_is_door_dev(ino->i_sb->s_dev))
+		p->pr_mode = (p->pr_mode & ~S_IFMT) | 0xd000;	/* S_IFDOOR */
+	else if (illumos_file_is_port(f))
+		p->pr_mode = (p->pr_mode & ~S_IFMT) | 0xe000;	/* S_IFPORT */
 	p->pr_ino = ino->i_ino;
 	p->pr_size = i_size_read(ino);
 	p->pr_offset = (f->f_mode & FMODE_LSEEK) ? f->f_pos : -1;
@@ -2069,7 +2073,7 @@ static void siginfo_to32(const u8 *in, s32 *o)
 
 	memset(o, 0, 128);
 	o[0] = a[0]; o[1] = a[1]; o[2] = a[2];
-	switch (a[0]) {
+	switch (a[1] <= 0 ? 0 : a[0]) {		/* (0: sent by a process) */
 	case 4: case 5: case 8: case 10: case 11:	/* faults */
 		o[3] = a[LO(4)];		/* addr */
 		o[4] = a[6];			/* trapno */
@@ -2083,8 +2087,8 @@ static void siginfo_to32(const u8 *in, s32 *o)
 		break;
 	default:
 		o[3] = a[4];			/* pid */
-		o[4] = a[5];			/* uid */
-		o[5] = a[6];			/* value (sival_int) */
+		o[4] = a[6];			/* uid */
+		o[5] = a[8];			/* value (sival_int) */
 	}
 #undef LO
 }

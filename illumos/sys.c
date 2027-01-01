@@ -6,6 +6,8 @@
 #include <linux/module.h>
 #include <linux/uaccess.h>
 #include <linux/fs.h>
+#include <linux/falloc.h>
+#include <linux/compat.h>
 #include <linux/file.h>
 #include <linux/stat.h>
 #include <linux/statfs.h>
@@ -359,9 +361,19 @@ static long il_sysconfig(struct abi_ctx *ctx)
 	case 11:
 	case 45:	return num_possible_cpus();
 	case 12:	return num_online_cpus();
+	case 13:	return 4096;			/* AIO_LISTIO_MAX */
+	case 14:	return -1;			/* AIO_MAX: no limit */
+	case 15:	return 0;			/* AIO_PRIO_DELTA_MAX */
+	case 16:	return INT_MAX;			/* DELAYTIMER_MAX */
+	case 17:	return -1;			/* MQ_OPEN_MAX: no limit */
+	case 18:	return 32;			/* MQ_PRIO_MAX */
 	case 19:	return SIGRTMAX - SIGRTMIN - 1;
+	case 20:	return INT_MAX;			/* SEM_NSEMS_MAX */
+	case 21:	return INT_MAX;			/* SEM_VALUE_MAX */
+	case 22:	return min_t(u64, rlimit(RLIMIT_SIGPENDING), INT_MAX);
 	case 23:	return 42;			/* SIGRTMIN */
 	case 24:	return 73;			/* SIGRTMAX */
+	case 25:	return IL_TIMER_MAX;
 	case 26:
 	case 27:	return totalram_pages();
 	case 42:	return PID_MAX_DEFAULT;
@@ -906,10 +918,27 @@ static long il_fstatvfs(struct abi_ctx *ctx)
 	return il_put_statvfs(&fd_file(f)->f_path, (void __user *)ctx->args[1]);
 }
 
+/* abi_stat_fd(), with the type illumos gives an event port */
+static int il_stat_fd(int fd, struct kstat *k)
+{
+	int err = abi_stat_fd(fd, k);
+	struct file *f;
+
+	if (err || (k->mode & S_IFMT) == S_IFDIR)
+		return err;
+	f = fget_raw(fd);
+	if (f) {
+		if (illumos_file_is_port(f))
+			k->mode = (k->mode & ~S_IFMT) | 0xe000;	/* S_IFPORT */
+		fput(f);
+	}
+	return 0;
+}
+
 static long il_fstat(struct abi_ctx *ctx)
 {
 	struct kstat k;
-	int err = abi_stat_fd(ctx->args[0], &k);
+	int err = il_stat_fd(ctx->args[0], &k);
 
 	return err ?: il_put_stat(&k, (void __user *)ctx->args[1]);
 }
@@ -938,7 +967,7 @@ static long il_fstatat(struct abi_ctx *ctx)
 {
 	if (!ctx->args[1]) {
 		struct kstat k;
-		int err = abi_stat_fd(ctx->args[0], &k);
+		int err = il_stat_fd(ctx->args[0], &k);
 
 		return err ?: il_put_stat(&k, (void __user *)ctx->args[2]);
 	}
@@ -1001,11 +1030,286 @@ static long il_getfl_post(struct abi_ctx *ctx, long ret)
 	return ret < 0 ? ret : il_oflags_from_linux(ret);
 }
 
+#ifdef CONFIG_X86_64
+#define IL_NR_FCNTL64		(ABI_NR_I386 + __NR_ia32_fcntl64)
+#define IL_NR_FTRUNCATE64	(ABI_NR_I386 + __NR_ia32_ftruncate64)
+#define IL_NR_FLOCK(ctx)	(abi_user32((ctx)->regs) ? \
+				 ABI_NR_I386 + __NR_ia32_flock : __NR_flock)
+#define IL_PAIR0(v)		lower_32_bits(v)
+#define IL_PAIR1(v)		upper_32_bits(v)
+#else	/* sparc64: calls that only the 32-bit table has */
+#define IL_NR_FCNTL64		155
+#define IL_NR_FTRUNCATE64	84
+#define IL_NR_FLOCK(ctx)	__NR_flock
+#define IL_PAIR0(v)		upper_32_bits(v)
+#define IL_PAIR1(v)		lower_32_bits(v)
+#endif
+
+/*
+ * struct flock, as F_SETLK and F_FREESP take it: two shorts, l_start,
+ * l_len, l_sysid, l_pid.  32-bit programs have one with 32-bit offsets
+ * and, under other command numbers, one with 64-bit offsets, aligned to
+ * 4 bytes on x86 and to 8 on sparc.
+ */
+struct il_lock {
+	s16	type, whence;
+	s64	start, len;
+};
+
+enum { IL_FLOCK_64, IL_FLOCK_32, IL_FLOCK_32LF };
+
+#ifdef CONFIG_X86_64
+#define IL_LF_START	4
+#else
+#define IL_LF_START	8
+#endif
+/* l_start, l_len, l_sysid (and l_pid after it) */
+static const u8 il_flock_off[][3] = {
+	[IL_FLOCK_64]	= { 8, 16, 24 },
+	[IL_FLOCK_32]	= { 4, 8, 12 },
+	[IL_FLOCK_32LF]	= { IL_LF_START, IL_LF_START + 8, IL_LF_START + 16 },
+};
+
+static int il_get_flock(unsigned long arg, int model, struct il_lock *l)
+{
+	const u8 *off = il_flock_off[model];
+	s16 tw[2];
+	s32 v[2];
+
+	if (copy_from_user(tw, (void __user *)arg, sizeof(tw)))
+		return -EFAULT;
+	l->type = tw[0];
+	l->whence = tw[1];
+	if (model == IL_FLOCK_32) {
+		if (copy_from_user(v, (void __user *)(arg + off[0]), sizeof(v)))
+			return -EFAULT;
+		l->start = v[0];
+		l->len = v[1];
+		return 0;
+	}
+	return copy_from_user(&l->start, (void __user *)(arg + off[0]), 8) ||
+	       copy_from_user(&l->len, (void __user *)(arg + off[1]), 8) ?
+	       -EFAULT : 0;
+}
+
+static int il_put_flock(unsigned long arg, int model, const struct il_lock *l,
+			s32 pid)
+{
+	const u8 *off = il_flock_off[model];
+	s16 tw[2] = { l->type, l->whence };
+	s32 id[2] = { 0, pid };
+
+	if (copy_to_user((void __user *)arg, tw, sizeof(tw)))
+		return -EFAULT;
+	if (l->type == 3)	/* not locked: the rest stays as it was */
+		return 0;
+	if (model == IL_FLOCK_32) {
+		s32 v[2] = { l->start, l->len };
+
+		if (l->start > S32_MAX || l->len > S32_MAX)
+			return -EOVERFLOW;
+		if (copy_to_user((void __user *)(arg + off[0]), v, sizeof(v)))
+			return -EFAULT;
+	} else if (copy_to_user((void __user *)(arg + off[0]), &l->start, 8) ||
+		   copy_to_user((void __user *)(arg + off[1]), &l->len, 8)) {
+		return -EFAULT;
+	}
+	return copy_to_user((void __user *)(arg + off[2]), id, sizeof(id)) ?
+	       -EFAULT : 0;
+}
+
+/* illumos numbers the types F_RDLCK 1, F_WRLCK 2, F_UNLCK 3 */
+static const s16 il_lock_types[] = { F_RDLCK, F_WRLCK, F_UNLCK };
+
+static long il_getlk_post(struct abi_ctx *ctx, long ret)
+{
+	struct il_lock l = { 0 };
+	s32 pid;
+	int i;
+
+	if (ret)
+		return ret;
+	if (abi_user32(ctx->regs)) {
+		struct compat_flock64 fl;
+
+		if (copy_from_user(&fl, (void __user *)ctx->priv[0], sizeof(fl)))
+			return -EFAULT;
+		l = (struct il_lock){ fl.l_type, fl.l_whence, fl.l_start,
+				      fl.l_len };
+		pid = fl.l_pid;
+	} else {
+		struct flock fl;
+
+		if (copy_from_user(&fl, (void __user *)ctx->priv[0], sizeof(fl)))
+			return -EFAULT;
+		l = (struct il_lock){ fl.l_type, fl.l_whence, fl.l_start,
+				      fl.l_len };
+		pid = fl.l_pid;
+	}
+	for (i = 0; i < 3; i++)
+		if (l.type == il_lock_types[i])
+			break;
+	l.type = i + 1;
+	return il_put_flock(ctx->args[2], ctx->priv[1], &l, pid);
+}
+
+/* record locks; op 0: get, 1: set, 2: set and wait */
+static long il_setlk(struct abi_ctx *ctx, int model, int op, bool ofd)
+{
+	static const int cmds[2][3] = { { F_GETLK, F_SETLK, F_SETLKW },
+				{ F_OFD_GETLK, F_OFD_SETLK, F_OFD_SETLKW } };
+	void __user *g = abi_gap(ctx, sizeof(struct flock));
+	struct il_lock l;
+	int err;
+
+	err = il_get_flock(ctx->args[2], model, &l);
+	if (err)
+		return err;
+	if (l.type < 1 || l.type > 3)
+		return -EINVAL;
+	l.type = il_lock_types[l.type - 1];
+	if (op == 0) {
+		ctx->priv[0] = (unsigned long)g;
+		ctx->priv[1] = model;
+		ctx->post = il_getlk_post;
+	}
+	if (abi_user32(ctx->regs)) {
+		static const int cmds64[3] = { F_GETLK64, F_SETLK64,
+					       F_SETLKW64 };
+		struct compat_flock64 fl;
+
+		memset(&fl, 0, sizeof(fl));
+		fl.l_type = l.type;
+		fl.l_whence = l.whence;
+		fl.l_start = l.start;
+		fl.l_len = l.len;
+		if (copy_to_user(g, &fl, sizeof(fl)))
+			return -EFAULT;
+		return abi_native3(ctx, IL_NR_FCNTL64, ctx->args[0],
+				   ofd ? cmds[1][op] : cmds64[op],
+				   (unsigned long)g);
+	} else {
+		struct flock fl;
+
+		memset(&fl, 0, sizeof(fl));
+		fl.l_type = l.type;
+		fl.l_whence = l.whence;
+		fl.l_start = l.start;
+		fl.l_len = l.len;
+		if (copy_to_user(g, &fl, sizeof(fl)))
+			return -EFAULT;
+		return abi_native3(ctx, __NR_fcntl, ctx->args[0],
+				   cmds[ofd][op], (unsigned long)g);
+	}
+}
+
+/* flock() */
+static long il_flock(struct abi_ctx *ctx, int model, bool wait)
+{
+	struct il_lock l;
+	int err, op;
+
+	err = il_get_flock(ctx->args[2], model, &l);
+	if (err)
+		return err;
+	switch (l.type) {
+	case 1: op = LOCK_SH; break;
+	case 2: op = LOCK_EX; break;
+	case 3: op = LOCK_UN; break;
+	default: return -EINVAL;
+	}
+	return abi_native2(ctx, IL_NR_FLOCK(ctx), ctx->args[0],
+			   op | (wait ? 0 : LOCK_NB));
+}
+
+/*
+ * F_FREESP: ftruncate() is this with l_len 0; else the bytes of the range
+ * become zeroes, and a range that reaches the end of the file is cut off.
+ * F_ALLOCSP: posix_fallocate().
+ */
+static long il_space(struct abi_ctx *ctx, int model, bool alloc)
+{
+	struct il_lock l;
+	struct file *f;
+	loff_t size;
+	long ret;
+
+	ret = il_get_flock(ctx->args[2], model, &l);
+	if (ret)
+		return ret;
+	f = fget(ctx->args[0]);
+	if (!f)
+		return -EBADF;
+	size = i_size_read(file_inode(f));
+	ret = -EINVAL;
+	if (!S_ISREG(file_inode(f)->i_mode))
+		goto out;
+	ret = -EBADF;
+	if (!(f->f_mode & FMODE_WRITE))
+		goto out;
+	ret = -EINVAL;
+	if (l.whence == SEEK_CUR)
+		l.start += f->f_pos;
+	else if (l.whence == SEEK_END)
+		l.start += size;
+	else if (l.whence != SEEK_SET)
+		goto out;
+	if (l.len < 0) {
+		l.start += l.len;
+		l.len = -l.len;
+	}
+	if (l.start < 0 || l.len < 0)
+		goto out;
+	if (alloc) {
+		if (l.len)
+			ret = vfs_fallocate(f, 0, l.start, l.len);
+		if (ret == -EOPNOTSUPP)
+			ret = -EINVAL;
+		goto out;
+	}
+	if (l.len && l.len < size - l.start) {
+		ret = vfs_fallocate(f, FALLOC_FL_PUNCH_HOLE |
+				    FALLOC_FL_KEEP_SIZE, l.start, l.len);
+		if (ret == -EOPNOTSUPP)
+			ret = -EINVAL;
+		goto out;
+	}
+	fput(f);
+	if (l.len && l.start >= size)
+		return 0;	/* past the end: nothing to free */
+	if (!abi_user32(ctx->regs))
+		return abi_native2(ctx, __NR_ftruncate, ctx->args[0], l.start);
+	return abi_native3(ctx, IL_NR_FTRUNCATE64, ctx->args[0],
+			   IL_PAIR0(l.start), IL_PAIR1(l.start));
+out:
+	fput(f);
+	return ret;
+}
+
 static long il_fcntl(struct abi_ctx *ctx)
 {
 	unsigned long fd = ctx->args[0], arg = ctx->args[2];
+	int cmd = (int)ctx->args[1], model = IL_FLOCK_64;
 
-	switch ((int)ctx->args[1]) {
+	if (abi_user32(ctx->regs)) {
+		model = IL_FLOCK_32;
+		switch (cmd) {		/* the ones with 64-bit offsets */
+		case 27: cmd = 11; break;	/* F_FREESP64 */
+		case 28: cmd = 10; break;	/* F_ALLOCSP64 */
+		case 33: cmd = 14; break;	/* F_GETLK64 */
+		case 34: cmd = 6; break;	/* F_SETLK64 */
+		case 35: cmd = 7; break;	/* F_SETLKW64 */
+		case 44: cmd = 42; break;	/* F_SETLK64_NBMAND */
+		case 50: cmd = 47; break;	/* F_OFD_GETLK64 */
+		case 51: cmd = 48; break;	/* F_OFD_SETLK64 */
+		case 52: cmd = 49; break;	/* F_OFD_SETLKW64 */
+		case 55: cmd = 53; break;	/* F_FLOCK64 */
+		case 56: cmd = 54; break;	/* F_FLOCKW64 */
+		}
+		if (cmd != (int)ctx->args[1])
+			model = IL_FLOCK_32LF;
+	}
+	switch (cmd) {
 	case 0:  return abi_native3(ctx, __NR_fcntl, fd, F_DUPFD, arg);
 	case 1:  return abi_native3(ctx, __NR_fcntl, fd, F_GETFD, 0);
 	case 2:  return abi_native3(ctx, __NR_fcntl, fd, F_SETFD, arg);
@@ -1019,6 +1323,17 @@ static long il_fcntl(struct abi_ctx *ctx)
 	case 24: return abi_native3(ctx, __NR_fcntl, fd, F_SETOWN, arg);
 	case 37: return abi_native3(ctx, __NR_fcntl, fd, F_DUPFD_CLOEXEC, arg);
 	case 36: return abi_native3(ctx, __NR_dup3, fd, arg, O_CLOEXEC);
+	case 6:				/* F_SETLK */
+	case 42: return il_setlk(ctx, model, 1, false);	/* F_SETLK_NBMAND */
+	case 7:  return il_setlk(ctx, model, 2, false);	/* F_SETLKW */
+	case 14: return il_setlk(ctx, model, 0, false);	/* F_GETLK */
+	case 47: return il_setlk(ctx, model, 0, true);	/* F_OFD_GETLK */
+	case 48: return il_setlk(ctx, model, 1, true);	/* F_OFD_SETLK */
+	case 49: return il_setlk(ctx, model, 2, true);	/* F_OFD_SETLKW */
+	case 53: return il_flock(ctx, model, false);	/* F_FLOCK */
+	case 54: return il_flock(ctx, model, true);	/* F_FLOCKW */
+	case 10: return il_space(ctx, model, true);	/* F_ALLOCSP */
+	case 11: return il_space(ctx, model, false);	/* F_FREESP */
 	}
 	return -EINVAL;
 }
@@ -1309,7 +1624,7 @@ static long il_brk(struct abi_ctx *ctx)
 /*
  * Time
  */
-static int il_clockid(unsigned int id)
+int illumos_clockid(unsigned int id)
 {
 	switch (id) {
 	case 1:	return CLOCK_PROCESS_CPUTIME_ID;	/* CLOCK_VIRTUAL */
@@ -1323,7 +1638,7 @@ static int il_clockid(unsigned int id)
 
 static long il_clock_gettime(struct abi_ctx *ctx)
 {
-	int id = il_clockid(ctx->args[0]);
+	int id = illumos_clockid(ctx->args[0]);
 
 	return id < 0 ? -EINVAL :
 		abi_native2(ctx, __NR_clock_gettime, id, ctx->args[1]);
@@ -1446,6 +1761,20 @@ const struct abi_sysent illumos_sysent[] = {
 	S(lwp_sema_timedwait) = ABI_EMUL("lwp_sema_timedwait", 3, il_lwp_sema_timedwait),
 	S(lwp_rwlock_sys) = ABI_EMUL("lwp_rwlock_sys", 3, il_lwp_rwlock_sys),
 	S(port)		= ABI_EMUL("port", 6, il_port),
+	S(sigqueue)	= ABI_EMUL("sigqueue", 5, illumos_sys_sigqueue),
+	S(sigtimedwait)	= ABI_EMUL("sigtimedwait", 3, illumos_sys_sigtimedwait),
+	S(signotify)	= ABI_EMUL("signotify", 3, il_signotify),
+	S(upanic)	= ABI_EMUL("upanic", 2, illumos_sys_upanic),
+	S(kaio)		= ABI_EMUL("kaio", 6, il_kaio),
+	S(timer_create)	= ABI_EMUL("timer_create", 3, il_timer),
+	S(timer_delete)	= ABI_EMUL("timer_delete", 1, il_timer),
+	S(timer_settime) = ABI_EMUL("timer_settime", 4, il_timer),
+	S(timer_gettime) = ABI_EMUL("timer_gettime", 2, il_timer),
+	S(timer_getoverrun) = ABI_EMUL("timer_getoverrun", 1, il_timer),
+	S(setitimer)	= ABI_EMUL("setitimer", 3, il_setitimer),
+	S(getitimer)	= ABI_EMUL("getitimer", 2, il_getitimer),
+	S(clock_getres)	= ABI_EMUL("clock_getres", 2, il_clock_getres),
+	S(clock_settime) = ABI_EMUL("clock_settime", 2, il_clock_settime),
 	S(mmapobj)	= ABI_EMUL("mmapobj", 5, il_mmapobj),
 	S(door)		= ABI_EMUL("door", 6, il_door),
 	S(mount)	= ABI_EMUL("mount", 6, il_mount),
@@ -1652,7 +1981,7 @@ static long il32_stat_path(int dfd, unsigned long path, bool follow,
 static long il32_stat_fd(unsigned int fd, unsigned long buf, bool big)
 {
 	struct kstat k;
-	int err = abi_stat_fd(fd, &k);
+	int err = il_stat_fd(fd, &k);
 
 	return err ?: il32_put_stat(&k, (void __user *)buf, big);
 }
@@ -2071,6 +2400,21 @@ const struct abi_sysent illumos_sysent32[] = {
 	S(lwp_sema_timedwait) = ABI_EMUL("lwp_sema_timedwait", 3, il_lwp_sema_timedwait),
 	S(lwp_rwlock_sys) = ABI_EMUL("lwp_rwlock_sys", 3, il_lwp_rwlock_sys),
 	S(port)		= ABI_EMUL("port", 6, il_port),
+	S(sigqueue)	= ABI_EMUL("sigqueue", 5, illumos_sys_sigqueue),
+	S(sigtimedwait)	= ABI_EMUL("sigtimedwait", 3, illumos_sys_sigtimedwait),
+	S(sigresend)	= ABI_EMUL("sigresend", 3, illumos_sys_sigresend),
+	S(signotify)	= ABI_EMUL("signotify", 3, il_signotify),
+	S(upanic)	= ABI_EMUL("upanic", 2, illumos_sys_upanic),
+	S(kaio)		= ABI_EMUL("kaio", 6, il_kaio),
+	S(timer_create)	= ABI_EMUL("timer_create", 3, il_timer),
+	S(timer_delete)	= ABI_EMUL("timer_delete", 1, il_timer),
+	S(timer_settime) = ABI_EMUL("timer_settime", 4, il_timer),
+	S(timer_gettime) = ABI_EMUL("timer_gettime", 2, il_timer),
+	S(timer_getoverrun) = ABI_EMUL("timer_getoverrun", 1, il_timer),
+	S(setitimer)	= ABI_EMUL("setitimer", 3, il_setitimer),
+	S(getitimer)	= ABI_EMUL("getitimer", 2, il_getitimer),
+	S(clock_getres)	= ABI_EMUL("clock_getres", 2, il_clock_getres),
+	S(clock_settime) = ABI_EMUL("clock_settime", 2, il_clock_settime),
 	S(lwp_cond_wait) = ABI_EMUL("lwp_cond_wait", 4, il_lwp_cond_wait),
 	S(lwp_mutex_timedlock) = ABI_EMUL("lwp_mutex_timedlock", 3, il_lwp_mutex_timedlock),
 	S(lwp_mutex_wakeup) = ABI_EMUL("lwp_mutex_wakeup", 2, il_lwp_mutex_wakeup),

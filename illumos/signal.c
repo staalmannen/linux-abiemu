@@ -11,6 +11,7 @@
 #include <uapi/linux/wait.h>
 #include <asm/unistd.h>
 #ifdef CONFIG_X86_64
+#include <asm/unistd_32_ia32.h>
 #include <asm/segment.h>
 #include <asm/sigcontext.h>
 #else
@@ -18,6 +19,37 @@
 #endif
 
 #include "illumos.h"
+
+/*
+ * si_code: how a signal was sent has other numbers (SI_LWP -1, SI_QUEUE
+ * -2, SI_TIMER -3, SI_ASYNCIO -4, SI_MESGQ -5); the kernel's own reasons
+ * are the same.
+ */
+static int il_sicode(int code)
+{
+	if (code > 0)
+		return code;
+	switch (code) {
+	case SI_TKILL:		return -1;
+	case SI_QUEUE:		return -2;
+	case SI_TIMER:		return -3;
+	case SI_ASYNCIO:	return -4;
+	case SI_MESGQ:		return -5;
+	}
+	return 0;
+}
+
+static int il_sicode_to_linux(int code)
+{
+	switch (code) {
+	case -1:	return SI_TKILL;
+	case -2:	return SI_QUEUE;
+	case -3:	return SI_TIMER;
+	case -4:	return SI_ASYNCIO;
+	case -5:	return SI_MESGQ;
+	}
+	return code < 0 ? SI_USER : code;
+}
 
 #define IL_NSIG		74	/* incl. real time signals 42..73 */
 #define IL_SIGRTMIN	42
@@ -294,7 +326,6 @@ static long illumos_sigpending_post(struct abi_ctx *ctx, long ret)
 		-EFAULT : 0;
 }
 
-/* sigpending(int flag, sigset_t *set): flag 1 = pending, 2 = fillset */
 /*
  * sigresend(int sig, siginfo_t *info, sigset_t *mask): libc holds a
  * signal back while it is in a critical section, with every signal
@@ -304,7 +335,7 @@ static long illumos_sigpending_post(struct abi_ctx *ctx, long ret)
 long illumos_sys_sigresend(struct abi_ctx *ctx)
 {
 	int sig = ctx->args[0], lsig = illumos_sig_to_linux(sig);
-	struct { s32 signo, code, err, pad, pid, uid; u64 value; } si;
+	struct { s32 signo, code, err, pad, pid, pad2, uid; u64 value; } si;
 	kernel_siginfo_t ki;
 	u32 mask[4];
 	sigset_t set;
@@ -315,21 +346,28 @@ long illumos_sys_sigresend(struct abi_ctx *ctx)
 	ki.si_signo = lsig;
 	ki.si_code = SI_USER;
 	if (ctx->args[1]) {
-		if (copy_from_user(&si, (void __user *)ctx->args[1], sizeof(si)))
+		if (abi_user32(ctx->regs)) {
+			s32 v[6];	/* signo, code, errno, pid, uid, value */
+
+			if (copy_from_user(v, (void __user *)ctx->args[1],
+					   sizeof(v)))
+				return -EFAULT;
+			si.signo = v[0];
+			si.code = v[1];
+			si.pid = v[3];
+			si.uid = v[4];
+			ki.si_int = v[5];	/* (not si_ptr's high half) */
+		} else if (copy_from_user(&si, (void __user *)ctx->args[1],
+					  sizeof(si))) {
 			return -EFAULT;
+		}
 		if (si.signo != sig)
 			return -EINVAL;
-		switch (si.code) {
-		case -2: ki.si_code = SI_QUEUE; break;
-		case -3: ki.si_code = SI_TIMER; break;
-		case -4: ki.si_code = SI_ASYNCIO; break;
-		case -5: ki.si_code = SI_MESGQ; break;
-		case -1: ki.si_code = SI_TKILL; break;
-		default: ki.si_code = si.code < 0 ? SI_USER : si.code;
-		}
+		ki.si_code = il_sicode_to_linux(si.code);
 		ki.si_pid = si.pid;
 		ki.si_uid = si.uid;
-		ki.si_ptr = (void __user *)si.value;
+		if (!abi_user32(ctx->regs))
+			ki.si_ptr = (void __user *)si.value;
 	}
 	if (copy_from_user(mask, (void __user *)ctx->args[2], sizeof(mask)))
 		return -EFAULT;
@@ -339,6 +377,22 @@ long illumos_sys_sigresend(struct abi_ctx *ctx)
 	return send_sig_info(lsig, &ki, current);
 }
 
+/*
+ * upanic(const char *msg, size_t len): libc gives up; the process dies of
+ * SIGABRT whatever it does with that signal (force_sig() sees to it when
+ * the signal is blocked).
+ */
+long illumos_sys_upanic(struct abi_ctx *ctx)
+{
+	sigset_t set;
+
+	sigfillset(&set);
+	sigprocmask(SIG_BLOCK, &set, NULL);
+	force_sig(SIGABRT);
+	return 0;
+}
+
+/* sigpending(int flag, sigset_t *set): flag 1 = pending, 2 = fillset */
 long illumos_sys_sigpending(struct abi_ctx *ctx)
 {
 	void __user *g = abi_gap(ctx, sizeof(u64));
@@ -408,7 +462,8 @@ long illumos_sys_sigaltstack(struct abi_ctx *ctx)
 struct illumos_siginfo {
 	int	il_signo, il_code, il_errno, il_pad;
 	union {
-		struct { s32 pid; u32 uid; u64 value; } kill;
+		/* (aligned like cld, with which illumos has it in a union) */
+		struct { s32 pid; s32 pad; u32 uid; u64 value; } kill;
 		struct { s32 pid; s32 ctid; s64 utime; int status; s64 stime; } cld;
 		struct { u64 addr; int trapno; u64 pc; } fault;
 		u8 _pad[240];
@@ -422,7 +477,17 @@ static void illumos_siginfo_from_linux(const kernel_siginfo_t *info,
 	memset(si, 0, sizeof(*si));
 	si->il_signo = illumos_sig_from_linux(lsig);
 	si->il_errno = info->si_errno;
-	si->il_code = info->si_code;
+	si->il_code = il_sicode(info->si_code);
+	if (info->si_code == SI_TIMER) {	/* the timer's id, overruns */
+		si->kill.pid = task_tgid_vnr(current);
+		si->kill.uid = from_kuid_munged(current_user_ns(), current_uid());
+		si->kill.value = (unsigned long)info->si_ptr;
+		if (si->kill.value == IL_TIMER_SELF)	/* (an int) */
+			*(s32 *)&si->kill.value = IL_TIMER_MAX + info->si_tid;
+		return;
+	}
+	if (info->si_code <= 0)
+		lsig = 0;		/* sent: who and the value */
 	switch (lsig) {
 	case SIGSEGV: case SIGBUS: case SIGILL: case SIGFPE: case SIGTRAP:
 		si->fault.addr = (unsigned long)info->si_addr;
@@ -446,6 +511,8 @@ static void illumos_siginfo_from_linux(const kernel_siginfo_t *info,
 void illumos_siginfo_fill(const kernel_siginfo_t *info, int lsig, void *out)
 {
 	static_assert(sizeof(struct illumos_siginfo) == 256);
+	static_assert(offsetof(struct illumos_siginfo, kill.uid) == 24);
+	static_assert(offsetof(struct illumos_siginfo, kill.value) == 32);
 	illumos_siginfo_from_linux(info, out, lsig, 0);
 }
 
@@ -894,8 +961,16 @@ static void il32_siginfo_from_linux(const s32 *l, s32 *si, int lsig,
 {
 	memset(si, 0, 128);
 	si[0] = illumos_sig_from_linux(lsig);
-	si[1] = l[2];			/* si_code */
+	si[1] = il_sicode(l[2]);	/* si_code */
 	si[2] = l[1];			/* si_errno */
+	if (l[2] == SI_TIMER) {		/* the timer's id, overruns */
+		si[3] = task_tgid_vnr(current);
+		si[4] = from_kuid_munged(current_user_ns(), current_uid());
+		si[5] = l[5] == IL_TIMER_SELF32 ? IL_TIMER_MAX + l[3] : l[5];
+		return;
+	}
+	if (l[2] <= 0)
+		lsig = 0;		/* sent: who and the value */
 	switch (lsig) {
 	case SIGSEGV: case SIGBUS: case SIGILL: case SIGFPE: case SIGTRAP:
 		si[3] = l[3];		/* si_addr */
@@ -912,6 +987,125 @@ static void il32_siginfo_from_linux(const s32 *l, s32 *si, int lsig,
 		si[4] = l[4];		/* uid */
 		si[5] = l[5];		/* sigval */
 	}
+}
+
+/*
+ * Queued signals with a value: sigqueue(), mq_notify()'s and libc's
+ * asynchronous I/O; and sigtimedwait(), which libc's sigwait(),
+ * sigwaitinfo() and sigtimedwait() use.
+ */
+#ifdef CONFIG_X86_64
+#define NR(ctx, n)	(abi_user32((ctx)->regs) ? \
+			 ABI_NR_I386 + __NR_ia32_##n : __NR_##n)
+#else
+#define NR(ctx, n)	(__NR_##n)
+#endif
+
+/* the signal, si_code and value of the siginfo_t at @u */
+int illumos_get_sigval(unsigned long u, int *signo, int *code, u64 *value)
+{
+	s32 w[10];		/* 32-bit: the value is at 20, else at 32 */
+
+	if (copy_from_user(w, (void __user *)u, sizeof(w)))
+		return -EFAULT;
+	*signo = w[0];
+	*code = w[1];
+	if (abi_user32(current_pt_regs()))
+		*value = (u32)w[5];
+	else
+		memcpy(value, &w[8], sizeof(*value));
+	return 0;
+}
+
+long illumos_queue_signal(struct abi_ctx *ctx, int pid, int signo, int code,
+			  int spid, u32 suid, u64 value)
+{
+	int lsig = signo ? illumos_sig_to_linux(signo) : 0;
+	void __user *g = abi_gap(ctx, sizeof(struct siginfo));
+	s32 l[8] = {};
+
+	if (signo < 0 || lsig < 0 || (signo && !lsig))
+		return -EINVAL;
+	l[0] = lsig;
+	l[2] = il_sicode_to_linux(code);
+	if (abi_user32(ctx->regs)) {
+		l[3] = spid;
+		l[4] = suid;
+		l[5] = value;
+	} else {
+		l[4] = spid;
+		l[5] = suid;
+		memcpy(&l[6], &value, sizeof(value));
+	}
+	if (!g || clear_user(g, sizeof(struct siginfo)) ||
+	    copy_to_user(g, l, sizeof(l)))
+		return -EFAULT;
+	return abi_native3(ctx, NR(ctx, rt_sigqueueinfo), pid, lsig,
+			   (unsigned long)g);
+}
+
+/* sigqueue(pid, signo, union sigval, si_code, block) */
+long illumos_sys_sigqueue(struct abi_ctx *ctx)
+{
+	int code = ctx->args[3];
+
+	/* (SI_LWP and the kernel's own codes cannot be queued) */
+	if ((int)ctx->args[0] <= 0 || code > -2 || code < -5)
+		return -EINVAL;
+	return illumos_queue_signal(ctx, ctx->args[0], ctx->args[1], code,
+			task_tgid_vnr(current),
+			from_kuid_munged(current_user_ns(), current_uid()),
+			ctx->args[2]);
+}
+
+static long il_sigtimedwait_post(struct abi_ctx *ctx, long ret)
+{
+	void __user *u = (void __user *)ctx->args[1];
+	struct illumos_siginfo *si;
+	kernel_siginfo_t info;
+	s32 l[32], si32[32];
+	long err = 0;
+
+	if (ret <= 0)
+		return ret;
+	if (!u)
+		return illumos_sig_from_linux(ret);
+	if (abi_user32(ctx->regs)) {
+		if (copy_from_user(l, (void __user *)ctx->priv[0], sizeof(l)))
+			return -EFAULT;
+		il32_siginfo_from_linux(l, si32, ret, 0);
+		if (copy_to_user(u, si32, sizeof(si32)))
+			return -EFAULT;
+	} else {
+		if (copy_from_user(&info, (void __user *)ctx->priv[0],
+				   sizeof(info)))
+			return -EFAULT;
+		si = kmalloc(sizeof(*si), GFP_KERNEL);
+		if (!si)
+			return -ENOMEM;
+		illumos_siginfo_from_linux(&info, si, ret, 0);
+		err = copy_to_user(u, si, sizeof(*si)) ? -EFAULT : 0;
+		kfree(si);
+	}
+	return err ?: illumos_sig_from_linux(ret);
+}
+
+/* sigtimedwait(const sigset_t *, siginfo_t *, const timespec_t *) */
+long illumos_sys_sigtimedwait(struct abi_ctx *ctx)
+{
+	u64 __user *gset = abi_gap_sigset(ctx);
+	void __user *g = abi_gap(ctx, sizeof(struct siginfo));
+	u32 set[4];
+
+	if (copy_from_user(set, (void __user *)ctx->args[0], sizeof(set)))
+		return -EFAULT;
+	if (!gset || !g ||
+	    abi_put_lsigset(ctx, illumos_sigset_to_linux(set), gset))
+		return -EFAULT;
+	ctx->priv[0] = (unsigned long)g;
+	ctx->post = il_sigtimedwait_post;
+	return abi_native4(ctx, NR(ctx, rt_sigtimedwait), (unsigned long)gset,
+			   (unsigned long)g, ctx->args[2], 8);
 }
 
 /*

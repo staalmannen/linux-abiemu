@@ -325,6 +325,42 @@ long il_lwp_sema_timedwait(struct abi_ctx *ctx);
 long il_lwp_rwlock_sys(struct abi_ctx *ctx);
 int il_get_ts(unsigned long uaddr, struct __kernel_timespec *k);
 long il_port(struct abi_ctx *ctx);
+bool illumos_file_is_port(const struct file *f);
+
+/* timers that notify an event port (timer.c), as its port sees them */
+struct ilport_tq {
+	struct list_head	timers, fired;
+	wait_queue_head_t	*wq;
+};
+struct ilport_tq *ilport_tq_get(int fd, struct file **fp);
+void iltimer_port_init(struct ilport_tq *q, wait_queue_head_t *wq);
+void iltimer_port_close(struct ilport_tq *q);
+bool iltimer_next(struct ilport_tq *q, int *events, u64 *object, u64 *user);
+unsigned int iltimer_count(struct ilport_tq *q);
+
+/* ids below are port timers', above Linux's; also _SC_TIMER_MAX */
+#define IL_TIMER_MAX	256
+/* the value of a timer made without a sigevent: its own id, put in when
+ * the signal is delivered (Linux tells it then) */
+#define IL_TIMER_SELF	0x6162695f74696d65ULL
+#define IL_TIMER_SELF32	0x7449696d
+
+int illumos_clockid(unsigned int id);
+long il_timer(struct abi_ctx *ctx);
+long il_setitimer(struct abi_ctx *ctx);
+long il_getitimer(struct abi_ctx *ctx);
+long il_clock_getres(struct abi_ctx *ctx);
+long il_clock_settime(struct abi_ctx *ctx);
+long il_signotify(struct abi_ctx *ctx);
+long il_kaio(struct abi_ctx *ctx);
+void illumos_timer_exit(void);
+
+int illumos_get_sigval(unsigned long u, int *signo, int *code, u64 *value);
+long illumos_queue_signal(struct abi_ctx *ctx, int pid, int signo, int code,
+			  int spid, u32 suid, u64 value);
+long illumos_sys_sigqueue(struct abi_ctx *ctx);
+long illumos_sys_sigtimedwait(struct abi_ctx *ctx);
+long illumos_sys_upanic(struct abi_ctx *ctx);
 void illumos_lwp_fork_child(struct abi_ctx *parent, struct pt_regs *child);
 void illumos_lwp_fork_task(struct abi_ctx *parent, struct task_struct *child);
 void illumos_lwp_fork_return(struct pt_regs *regs);

@@ -35,3 +35,7 @@ ports-illumos
 ports32-omnios
 sigstop-illumos
 sigstop32-omnios
+timers-illumos
+timers32-omnios
+filelock-illumos
+filelock32-omnios

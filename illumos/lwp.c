@@ -275,6 +275,44 @@ static int il_unpark(u32 id)
 }
 
 /*
+ * libc brackets each wait with set_parking_flag(1) and (0), which set
+ * sc_park in the page that schedctl() shares with the kernel.  Without
+ * that page (il_schedctl()) the second is an unpark of itself: if it
+ * comes before the wait, because a signal is to be taken, the wait must
+ * return EINTR at once; after the wait it means nothing.  Were it kept
+ * for the next wait, that would return at once as well and libc, which
+ * takes this for a spurious wakeup, would go round and round.
+ */
+struct il_parking {
+	bool	waited;		/* since the last unpark of itself */
+	bool	cancel;		/* the next wait returns EINTR */
+};
+
+static void il_unpark_self(void)
+{
+	struct il_parking *pk = abi_task_priv(sizeof(*pk));
+
+	if (pk) {
+		pk->cancel = !pk->waited;
+		pk->waited = false;
+	}
+}
+
+/* a wait with the flag begins: false if it is not to sleep */
+static bool il_park_begin(void)
+{
+	struct il_parking *pk = abi_task_priv(sizeof(*pk));
+	bool cancel;
+
+	if (!pk)
+		return true;
+	cancel = pk->cancel;
+	pk->cancel = false;
+	pk->waited = true;
+	return !cancel;
+}
+
+/*
  * lwp_park(0, timespec *rel, id): unpark id, then park until unparked;
  * the time left is written back.  1: unpark(id), 2: unpark_all(ids, n).
  */
@@ -316,6 +354,8 @@ long il_lwp_park(struct abi_ctx *ctx)
 	case 4:		/* the old libthread spelling of 0 */
 		if (ctx->args[2])
 			il_unpark(ctx->args[2]);
+		if (!il_park_begin())
+			return -EINTR;
 		uts = (void __user *)ctx->args[1];
 		if (!uts)
 			return abi_lwp_park(NULL, false, CLOCK_MONOTONIC);
@@ -343,6 +383,10 @@ long il_lwp_park(struct abi_ctx *ctx)
 			return -EFAULT;
 		return ret;
 	case 1:
+		if (il_vtid(ctx->args[1]) == task_pid_vnr(current)) {
+			il_unpark_self();
+			return 0;
+		}
 		return il_unpark(ctx->args[1]);
 	case 2: {
 		u32 __user *ids = (void __user *)ctx->args[1];
@@ -578,6 +622,8 @@ long il_lwp_cond_wait(struct abi_ctx *ctx)
 	ret = il_mutex_release(ctx->args[1]);
 	if (ret)
 		return ret;
+	if ((int)ctx->args[3] && !il_park_begin())
+		return -EINTR;
 	ret = abi_kcv_wait(cv, seq, ctx->args[2] ? &ts : NULL, false,
 			   CLOCK_MONOTONIC);
 	return ret == -ETIMEDOUT ? -ETIME : ret;
@@ -664,6 +710,7 @@ long il_lwp_sema_timedwait(struct abi_ctx *ctx)
 	unsigned long sp = ctx->args[0];
 	struct timespec64 ts, end, now;
 	long ret;
+	bool cancel;
 	u32 seq;
 
 	if (ctx->args[1]) {
@@ -673,6 +720,7 @@ long il_lwp_sema_timedwait(struct abi_ctx *ctx)
 		ktime_get_ts64(&now);
 		end = timespec64_add(now, ts);
 	}
+	cancel = (int)ctx->args[2] && !il_park_begin();
 	for (;;) {
 		seq = abi_kcv_seq(sp);
 		if (put_user((u8)1, (u8 __user *)(sp + S_WAITERS)))
@@ -680,6 +728,8 @@ long il_lwp_sema_timedwait(struct abi_ctx *ctx)
 		ret = il_sema_try(sp);
 		if (ret != -EBUSY)
 			return ret;
+		if (cancel)
+			return -EINTR;
 		if (ctx->args[1]) {
 			ktime_get_ts64(&now);
 			ts = timespec64_sub(end, now);

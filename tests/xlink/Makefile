@@ -12,8 +12,8 @@ OM = $(ROOTS)/omnios
 
 PROGS = $(if $(wildcard $(FB)/lib/libthr.so.3),pthreads-freebsd kqueue-freebsd pshared-freebsd robust-freebsd) \
 	$(if $(wildcard $(NB)/usr/lib/libpthread.so.1),pthreads-netbsd pshared-netbsd) \
-	$(if $(wildcard $(IL)/lib/amd64/libc.so.1),pthreads-illumos sockets-illumos doors-illumos procfs-illumos procctl-illumos pshared-illumos ports-illumos sigstop-illumos) \
-	$(if $(wildcard $(OM)/lib/libc.so.1),pthreads32-omnios sockets32-omnios doors32-omnios pshared32-omnios ports32-omnios sigstop32-omnios) \
+	$(if $(wildcard $(IL)/lib/amd64/libc.so.1),pthreads-illumos sockets-illumos doors-illumos procfs-illumos procctl-illumos pshared-illumos ports-illumos sigstop-illumos timers-illumos filelock-illumos) \
+	$(if $(wildcard $(OM)/lib/libc.so.1),pthreads32-omnios sockets32-omnios doors32-omnios pshared32-omnios ports32-omnios sigstop32-omnios timers32-omnios filelock32-omnios) \
 	$(if $(wildcard $(FB)/lib/libc.so.7),time-freebsd sysvipc-freebsd nosigpipe-freebsd) \
 	$(if $(wildcard $(NB)/usr/lib/libc.so.12),time-netbsd sysvipc-netbsd nosigpipe-netbsd)
 
@@ -207,8 +207,8 @@ PROGSS64 = $(if $(wildcard $(OBS64)/usr/lib/libpthread.so.*),sparc64/pthreads-op
 	$(if $(wildcard $(NBS64)/usr/lib/libpthread.so.1),sparc64/pthreads-netbsd sparc64/time-netbsd sparc64/sysvipc-netbsd sparc64/nosigpipe-netbsd sparc64/pshared-netbsd)
 
 ILS64 = $(ROOTS)/illumossparc
-PROGSS64 += $(if $(wildcard $(ILS64)/lib/sparcv9/libc.so.1),$(foreach p,pthreads sockets doors watch pshared ports sigstop,sparc64/$(p)-illumos))
-PROGSS64 += $(if $(wildcard $(ILS64)/lib/libc.so.1),$(foreach p,pthreads sockets doors watch pshared ports sigstop,sparc64/$(p)32-illumos))
+PROGSS64 += $(if $(wildcard $(ILS64)/lib/sparcv9/libc.so.1),$(foreach p,pthreads sockets doors watch pshared ports sigstop timers filelock,sparc64/$(p)-illumos))
+PROGSS64 += $(if $(wildcard $(ILS64)/lib/libc.so.1),$(foreach p,pthreads sockets doors watch pshared ports sigstop timers filelock,sparc64/$(p)32-illumos))
 sparc64: $(PROGSS64)
 
 # illumos sparcv9 (fetch-roots.sh roots illumossparc): ld.so.1 as the
@@ -414,7 +414,7 @@ pthreads-illumos: pthreads.c
 	   $(IL)/usr/lib/amd64/crtn.o
 	printf '\006' | dd of=$@ bs=1 seek=7 conv=notrunc status=none
 
-pshared-illumos ports-illumos sigstop-illumos: %-illumos: %.c
+pshared-illumos ports-illumos sigstop-illumos timers-illumos filelock-illumos: %-illumos: %.c
 	$(CC) $(CFLAGS) -DOS_ILLUMOS -c $*.c -o $@.o
 	ld -o $@ -no-pie --dynamic-linker=/usr/lib/amd64/ld.so.1 \
 	   --hash-style=sysv $(IL)/usr/lib/amd64/crt1.o \
@@ -422,7 +422,7 @@ pshared-illumos ports-illumos sigstop-illumos: %-illumos: %.c
 	   $(IL)/usr/lib/amd64/crtn.o
 	printf '\006' | dd of=$@ bs=1 seek=7 conv=notrunc status=none
 
-pshared32-omnios ports32-omnios sigstop32-omnios: %32-omnios: %.c start-illumos32.S
+pshared32-omnios ports32-omnios sigstop32-omnios timers32-omnios filelock32-omnios: %32-omnios: %.c start-illumos32.S
 	$(CC) -m32 $(CFLAGS) -DOS_ILLUMOS -c $*.c -o $@.o
 	$(CC) -m32 -c start-illumos32.S -o start-illumos32.o
 	ld -m elf_i386 -o $@ -no-pie --dynamic-linker=/usr/lib/ld.so.1 \

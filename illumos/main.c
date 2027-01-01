@@ -452,6 +452,7 @@ static void __exit abi_illumos_exit(void)
 	abi_unregister_personality(&illumos_personality);
 	ilctl_sig_exit();
 	illumos_proc_exit();
+	illumos_timer_exit();
 	illumos_door_exit();
 	ilctl_exit();
 }

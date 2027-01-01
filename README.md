@@ -522,7 +522,19 @@ Working (tested):
   `port_dissociate`): user events, one-shot descriptor events (a blocked
   `port_get` wakes when a watched descriptor becomes ready), file watches
   (`PORT_SOURCE_FILE`: access, modification, attribute change, removal)
-  and alert mode, in 64- and 32-bit programs (`tests/xlink/ports.c`).
+  and alert mode, in 64- and 32-bit programs (`tests/xlink/ports.c`);
+  also the events of timers, asynchronous I/O and message queues.
+* illumos timers and queued signals: `timer_create` with a signal, a
+  thread or a port event, overrun counts, `setitimer`, `clock_getres`,
+  `sigqueue`, `sigtimedwait`/`sigwaitinfo`; libc's own asynchronous I/O
+  (`aio_read`, `lio_listio`, `aio_suspend`, ...) and message queues
+  (`mq_open`, `mq_send`, `mq_notify`, ...) work with every kind of
+  notification (`tests/xlink/timers.c`).
+* illumos `fcntl` locks (`F_SETLK`, `F_SETLKW`, `F_GETLK`, the `F_OFD_`
+  ones, `lockf`, `flock`) and file space (`F_FREESP`, which is how
+  `ftruncate` and `truncate` work there, and `F_ALLOCSP`:
+  `posix_fallocate`), with 32- and 64-bit offsets
+  (`tests/xlink/filelock.c`).
 * illumos: `mmapobj` (how `ld.so.1` maps libraries), fast traps
   (`int $0xd2`: `gethrtime`, `gettimeofday`), LWPs (`lwp_create` held
   until `lwp_continue`, park/unpark, `lwp_wait`), the kernel side of
@@ -799,10 +811,10 @@ Not done yet (roughly in order of importance):
   or on the kernel's accesses outside system calls; privilege sets in
   `door_ucred()`, cancelling a server thread whose caller gave up,
   setting privileges (accepted, no effect), `lwp_suspend` of a running
-  LWP; event ports for timers, asynchronous I/O and message queues
-  (`PORT_SOURCE_TIMER`, `_AIO`, `_MQ`), file watches that are noticed
-  rather than looked for every 100 ms, and a port's own `poll` seeing
-  ready descriptors (it sees only queued user events and alerts).
+  LWP; event port file watches that are noticed rather than looked for
+  every 100 ms, and a port's own `poll` seeing ready descriptors (it sees
+  only queued events, timers and alerts); share reservations
+  (`fcntl(F_SHARE)`); `mq_notify` signals from a sender of another uid.
 * BSD kqueue: `EVFILT_AIO`, `EVFILT_FS`, `EVFILT_EMPTY`, OpenBSD's
   `EVFILT_DEVICE`/`EXCEPT`, `NOTE_TRACK`; files and vnodes are checked
   every 100 ms rather than notified; a kqueue is shared with a forked child

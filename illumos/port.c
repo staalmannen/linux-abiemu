@@ -20,8 +20,10 @@
  *  - PORT_SOURCE_ALERT: port_alert() puts the port in alert mode, in
  *    which every port_get returns the alert event at once.
  *
- * Timers, asynchronous I/O and message queues (PORT_SOURCE_TIMER, _AIO,
- * _MQ) cannot be bound to a port.
+ *  - PORT_SOURCE_TIMER: timers with SIGEV_PORT, see timer.c.
+ *  - PORT_SOURCE_AIO, PORT_SOURCE_MQ: libc does asynchronous I/O and
+ *    message queues in user space and queues their events with
+ *    port_dispatch().
  */
 #include <linux/kernel.h>
 #include <linux/uaccess.h>
@@ -47,12 +49,16 @@
 #define PORT_ALERT		7
 #define PORT_DISPATCH		8
 #define PORT_SYS_NOPORT		0x100
+#define PORT_SYS_NOSHARE	0x200	/* only for this process */
 #define PORT_CODE_MASK		0xff
 #define PORT_MAX_LIST		8192
 
+#define PORT_SOURCE_AIO		1
+#define PORT_SOURCE_TIMER	2
 #define PORT_SOURCE_USER	3
 #define PORT_SOURCE_FD		4
 #define PORT_SOURCE_ALERT	5
+#define PORT_SOURCE_MQ		6
 #define PORT_SOURCE_FILE	7
 
 #define PORT_ALERT_SET		0x01
@@ -78,6 +84,7 @@ struct ilport_ev {
 	struct list_head	node;
 	int			events;
 	u16			source;
+	pid_t			tgid;		/* whose, 0 for anybody */
 	u64			object, user;
 };
 
@@ -99,6 +106,7 @@ struct ilport {
 	unsigned int		nq;
 	struct list_head	assoc;		/* struct ilport_assoc */
 	unsigned int		nfile;
+	struct ilport_tq	tq;		/* timers */
 	wait_queue_head_t	wq;
 	bool			alert;
 	int			alert_events;
@@ -132,7 +140,7 @@ static __poll_t ilport_poll(struct file *f, poll_table *pt)
 
 	poll_wait(f, &p->wq, pt);
 	/* no lock: a port may be associated with itself, polled under it */
-	if (READ_ONCE(p->nq) || READ_ONCE(p->alert))
+	if (READ_ONCE(p->nq) || READ_ONCE(p->alert) || iltimer_count(&p->tq))
 		m = EPOLLIN | EPOLLRDNORM;
 	return m;
 }
@@ -150,6 +158,7 @@ static int ilport_release(struct inode *ino, struct file *f)
 	struct ilport_assoc *a, *an;
 	struct ilport_ev *e, *en;
 
+	iltimer_port_close(&p->tq);
 	list_for_each_entry_safe(e, en, &p->q, node)
 		kfree(e);
 	list_for_each_entry_safe(a, an, &p->assoc, node)
@@ -180,6 +189,18 @@ static struct ilport *ilport_get(int fd, struct file **fp)
 	return f->private_data;
 }
 
+bool illumos_file_is_port(const struct file *f)
+{
+	return f->f_op == &ilport_fops;
+}
+
+struct ilport_tq *ilport_tq_get(int fd, struct file **fp)
+{
+	struct ilport *p = ilport_get(fd, fp);
+
+	return IS_ERR(p) ? ERR_CAST(p) : &p->tq;
+}
+
 static long ilport_create(void)
 {
 	struct ilport *p = kzalloc(sizeof(*p), GFP_KERNEL);
@@ -191,6 +212,7 @@ static long ilport_create(void)
 	INIT_LIST_HEAD(&p->q);
 	INIT_LIST_HEAD(&p->assoc);
 	init_waitqueue_head(&p->wq);
+	iltimer_port_init(&p->tq, &p->wq);
 	fd = anon_inode_getfd("[port]", &ilport_fops, p, O_RDWR);
 	if (fd < 0)
 		kfree(p);
@@ -198,7 +220,7 @@ static long ilport_create(void)
 }
 
 static int ilport_send(struct ilport *p, int source, int events, u64 object,
-		       u64 user)
+		       u64 user, bool noshare)
 {
 	struct ilport_ev *e = kmalloc(sizeof(*e), GFP_KERNEL);
 
@@ -206,6 +228,7 @@ static int ilport_send(struct ilport *p, int source, int events, u64 object,
 		return -EAGAIN;
 	e->events = events;
 	e->source = source;
+	e->tgid = noshare ? task_tgid_nr(current) : 0;
 	e->object = object;
 	e->user = user;
 	mutex_lock(&p->lock);
@@ -390,7 +413,7 @@ static unsigned int ilport_collect(struct ilport *p, struct ilport_ev *out,
 				   unsigned int max, poll_table *pt, bool peek)
 {
 	struct ilport_assoc *a, *an;
-	struct ilport_ev *e, *en;
+	struct ilport_ev *e, *en, t;
 	unsigned int n = 0;
 	int ev;
 
@@ -407,6 +430,8 @@ static unsigned int ilport_collect(struct ilport *p, struct ilport_ev *out,
 	list_for_each_entry_safe(e, en, &p->q, node) {
 		if (!peek && n == max)
 			break;
+		if (e->tgid && e->tgid != task_tgid_nr(current))
+			continue;
 		n++;
 		if (peek)
 			continue;
@@ -414,6 +439,13 @@ static unsigned int ilport_collect(struct ilport *p, struct ilport_ev *out,
 		list_del(&e->node);
 		p->nq--;
 		kfree(e);
+	}
+	if (peek)
+		n += iltimer_count(&p->tq);
+	while (!peek && n < max &&
+	       iltimer_next(&p->tq, &t.events, &t.object, &t.user)) {
+		t.source = PORT_SOURCE_TIMER;
+		out[n++] = t;
 	}
 	list_for_each_entry_safe(a, an, &p->assoc, node) {
 		if (!peek && n == max)
@@ -605,7 +637,7 @@ static long ilport_sendn(struct abi_ctx *ctx)
 			err = PTR_ERR(p);
 		} else {
 			err = ilport_send(p, PORT_SOURCE_USER, ctx->args[4], 0,
-					  ctx->args[5]);
+					  ctx->args[5], false);
 			fput(f);
 		}
 		if (put_user(err ? abi_errno(ctx->pers, err) : 0, errs + i))
@@ -689,7 +721,7 @@ static long il_port1(struct abi_ctx *ctx, u32 *v2)
 		break;
 	case PORT_SEND:
 		ret = ilport_send(p, PORT_SOURCE_USER, (int)ctx->args[2], 0,
-				  ctx->args[3]);
+				  ctx->args[3], false);
 		break;
 	case PORT_ALERT:
 		ret = 0;
@@ -710,7 +742,15 @@ static long il_port1(struct abi_ctx *ctx, u32 *v2)
 		if (!ret)
 			wake_up_interruptible_all(&p->wq);
 		break;
-	case PORT_DISPATCH:	/* AIO and MQ sources: not bound to ports */
+	case PORT_DISPATCH:	/* (port, source, events, object, user) */
+		if ((int)ctx->args[2] == PORT_SOURCE_AIO ||
+		    (int)ctx->args[2] == PORT_SOURCE_MQ)
+			ret = ilport_send(p, (int)ctx->args[2],
+					  (int)ctx->args[3], ctx->args[4],
+					  ctx->args[5], op & PORT_SYS_NOSHARE);
+		else
+			ret = -EINVAL;
+		break;
 	default:
 		ret = -EINVAL;
 	}

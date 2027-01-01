@@ -1550,6 +1550,25 @@ time is up; then it looks again. File watches compare the times from
 or replaced file as `FILE_DELETE`. Nothing notifies them, so a getter
 with file watches looks every 100 ms.
 
+Timers are `illumos/timer.c`. Those that send a signal, or nothing, are
+Linux POSIX timers, whose numbers the program sees plus 256. Those that
+report to a port are an `hrtimer` of the module each, numbered below 256:
+libc indexes an array of `sysconf(_SC_TIMER_MAX)` entries with them
+(`SIGEV_THREAD` timers, which are port timers with a thread of libc's
+that waits on a port of its own). Such a timer fires once and marks its
+port; the next expirations are counted from the clock when the event is
+collected, as `portev_events`.
+
+Asynchronous I/O and message queues live in illumos' libc (threads; a
+file in `/tmp` mapped by all users of a queue). It needs four things of
+the kernel: `port_dispatch`, to queue the event; `sigqueue` with a given
+`si_code`; `signotify`, which registers a signal under an id that another
+process can then trigger (on illumos whatever its uid; here only if it
+could also `kill` the one that registered); and `kaio`, kernel
+asynchronous I/O, to fail. `kaio` must fail with illumos' `ENOTSUP`, and
+for a list of requests also set each request's error to `EBADFD`:
+`lio_listio` starts only the requests that are marked so.
+
 `port` is a two-result call (`SE_64RVAL`): `port_getn` returns the count
 and, on a timeout, `ETIME` as the second result rather than as an error.
 A 32-bit program gets the two in two registers; a 64-bit one in one
@@ -1560,6 +1579,28 @@ the low half on x86 and the high half on SPARC, even for
 Error numbers that a personality maps to the same value as Linux's (for
 illumos `ENOSTR`, `ENODATA`, `ETIME`, `ENOSR`) are kept; only unmapped
 ones above 34 become `EIO` (`abi_errno_result`).
+
+## illumos signals and waits: two details of libc
+
+libc holds back a signal that arrives in a critical section, blocks all
+others, and later calls `sigresend` to take it again with the same
+siginfo and the old mask. A `siginfo_t` of a 64-bit program has `si_uid`
+at 24 and `si_value` at 32, not straight after `si_pid`, as the union
+they are in also holds a `clock_t`.
+
+Around each wait libc sets and clears a "parking" flag in a page shared
+with the kernel (`schedctl`). There is none here, and then libc clears
+the flag with an `lwp_unpark` of itself. Before the wait that means
+"return `EINTR` at once"; after it, nothing. So `illumos/lwp.c` notes
+whether the thread has waited since. An unpark kept from after one wait
+made the next return at once, which libc takes for a spurious wakeup: it
+waited again, unparked itself again, and used all of a CPU.
+
+`fcntl` takes illumos' `struct flock` in three layouts (64-bit; 32-bit;
+32-bit with 64-bit offsets, under other command numbers) and passes
+Linux's own. libc's `ftruncate` is `F_FREESP` with a length of 0. With a
+length it zeroes the range (a hole), or cuts the file if the range
+reaches its end.
 
 ## illumos doors
 
